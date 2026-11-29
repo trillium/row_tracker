@@ -411,6 +411,33 @@ cmd_last() {
   exit 0
 }
 
+# cmd_timestamps — `row timestamps [N]`: the last N (default 14) logged entries, each with the gap since the
+# entry before it, so a missed or doubled row stands out. Read-only.
+cmd_timestamps() {
+  local n="${2:-14}"
+  case "$n" in ''|*[!0-9]*) echo "ERROR: count must be a number: $n" >&2; exit 1 ;; esac
+  [ -f "$ROWS_FILE" ] || { echo "no rows logged yet" >&2; exit 1; }
+  python3 - "$ROWS_FILE" "$n" << 'PY'
+import sys, re
+from datetime import datetime
+ts = [l.strip() for l in open(sys.argv[1]) if re.match(r"^\d{4}-\d\d-\d\dT", l.strip())]
+n = int(sys.argv[2])
+if not ts:
+    sys.exit("no rows logged yet")
+def gap(a, b):
+    s = int((b - a).total_seconds()); d, s = divmod(s, 86400); h, s = divmod(s, 3600); m = s // 60
+    return (f"{d}d " if d else "") + f"{h}h {m:02d}m"
+rows = ts[-(n + 1):]
+start = 1 if len(rows) > n else 0
+prev = datetime.fromisoformat(rows[0]) if start else None
+for s in rows[start:]:
+    cur = datetime.fromisoformat(s)
+    print(f"{s}  {gap(prev, cur) if prev else '-':>10}")
+    prev = cur
+PY
+  exit 0
+}
+
 # ~~ 6. Subcommand dispatch (thin; bodies live in cmd_* above) ~~
 case "${1:-}" in
   pomodoro) cmd_pomodoro "$@" ;;
@@ -418,6 +445,7 @@ case "${1:-}" in
   path) cmd_path "$@" ;;
   year) cmd_year "$@" ;;
   last) cmd_last ;;
+  timestamps) cmd_timestamps "$@" ;;
 esac
 
 # ~~ 7. Main flow: parse args, validate, log, report ~~
@@ -445,6 +473,7 @@ SUBCOMMANDS:
   pomodoro           Show current Pomodoro timer state
   post-slack         Post last row's stats to Slack without logging
   last               Print the last logged row timestamp
+  timestamps [N]     Last N (default 14) timestamps with the gap since the previous one
   path               Output the path of the code dir
   year [YYYY]        Full-year day list plus each streak and its end day
 
