@@ -1,0 +1,23 @@
+# Test fixtures
+
+Pose tracks (`.pose.csv`, the format `row form` saves beside each session) read
+by MediaPipe's heavy pose model from **"PFA Rowing Video"**, a U.S. Navy video
+published on DVIDS (video 888121) as a work of the U.S. federal government, in
+the public domain. A Navy instructor demonstrates the stroke from the side and
+then four common mistakes.
+
+| File | Video seconds | Crop (x,y,w,h) | What the video shows |
+| --- | --- | --- | --- |
+| `navy-demo-stroke.pose.csv` | 100-110.5 | none (1920x1080) | one slow teaching stroke |
+| `navy-lunge.pose.csv` | 155-163.5 | 300,196,1320,728 | "lunging at the catch", 2 strokes |
+| `navy-back-early.pose.csv` | 164-172.5 | 300,196,1320,728 | "opening the back early", 2 strokes |
+| `navy-knees-early.pose.csv` | 183-191.5 | 300,196,1320,728 | "bending knees too early", 2 strokes |
+
+The mistake clips play inside a frame of the video, hence the crop; a red X
+drawn over the first second of each sometimes pulls the wrist landmarks off
+the hands, so their handle-path readings are not used in the tests.
+
+Each was read with the checker's own pose reader (`rowform.pose`, heavy
+model) and written with `rowform.track.write_csv`, as `row form VIDEO --start S
+--end E --crop ...` saves it. Where a test expects a time or a verdict, it was
+read by eye from the video frames, not taken from the checker's output.
