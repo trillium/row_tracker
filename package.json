@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "eslint .",
     "test": "jest",
-    "test:sh": "bash tests/streak_test.sh"
+    "test:sh": "bash tests/streak_test.sh",
+    "test:form": "uv run --project form pytest"
   },
   "dependencies": {
     "@headlessui/react": "2.2.8",

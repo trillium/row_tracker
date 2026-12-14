@@ -1,5 +1,27 @@
 # row_tracker — Changelog
 
+## 2026-12-13 — rowing form checker (`row form`)
+
+Files: form/, row.sh, .gitignore, package.json, AGENTS.md, CHANGELOG.md
+
+Added `row form`, a side-view form checker built on single-camera MediaPipe
+pose. It finds each stroke (catch, finish, next catch) from the handle's travel
+and scores it pass/fail on seven starter rules: catch position, drive order,
+finish position, recovery order, rhythm, handle path and consistency.
+
+- `row form VIDEO` scores a recording (`--annotate out.mp4` draws the tracked
+  body and each verdict on the video); `row form live` scores a camera or a
+  stream address as you row, one line per stroke, then the full report.
+- Each session is saved in `form/sessions/` (git-ignored: body measurements
+  stay local), linked to the nearest row in `rows.txt`; `row form report`
+  prints it again.
+- The `row` report adds a "Form:" line on days with a saved session. Nothing
+  about form is sent to Slack.
+
+Verified: `npm run test:form` (pose tracks from a public-domain Navy rowing
+video), `npm run test:sh`; end-to-end runs on recorded clips and on a clip
+streamed in real time to `row form live`. Usage: `form/README.md`.
+
 ## 2026-08-20 — session 7bac7085
 
 Files: row.sh, tests/streak_test.sh

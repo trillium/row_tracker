@@ -43,3 +43,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# form checker (form/): the Python environment, and scored sessions — those
+# measure a person's body and stay on this computer (the repo is public).
+/form/.venv/
+/form/sessions/
+__pycache__/
+.pytest_cache/

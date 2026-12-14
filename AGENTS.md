@@ -14,7 +14,14 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `year_pace`, `slack_text`/`slack_post`) → §5 `cmd_*` subcommands →
   §6 dispatch → §7 main log flow. Call `row --help` for subcommands.
 - Bash tests for the streak rule: `npm run test:sh` (runs `tests/streak_test.sh`).
-  Jest (`npm test`) covers the `src/` web view only.
+  Jest (`npm test`) covers the `src/` web view only. `row.sh` needs macOS
+  `date -j`; where a GNU `date` comes first on PATH, run tests with
+  `PATH=/usr/bin:/bin:$PATH`.
+- The form checker (`row form`) is a Python add-on in `form/`, run through uv;
+  `form/README.md` covers usage, rules and layout. Its sessions
+  (`form/sessions/`) measure a person's body: git-ignored, never committed or
+  posted. Tests: `npm run test:form` (`uv run --project form pytest`), on real
+  pose tracks in `form/tests/fixtures/`, no camera needed.
 
 ## Maintaining this file
 

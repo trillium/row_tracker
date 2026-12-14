@@ -1,0 +1,20 @@
+[project]
+name = "rowform"
+version = "0.1.0"
+description = "Rowing form checker for row_tracker: side-view pose, per-stroke pass/fail"
+requires-python = ">=3.10"
+dependencies = [
+    "mediapipe>=1.4",
+    "numpy>=1.26",
+    "opencv-contrib-python>=4.9",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
