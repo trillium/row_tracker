@@ -5,6 +5,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROWS_FILE="$SCRIPT_DIR/rows.txt"
 SLACK_CREDS="$SCRIPT_DIR/.slack-creds"
+# Form checker (form/, Python): scored sessions are local only — they measure
+# a person's body and the repo is public, so form/sessions/ is git-ignored.
+FORM_DIR="$SCRIPT_DIR/form"
+FORM_SESSIONS="$FORM_DIR/sessions"
 RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; RST=$'\033[0m'
 
 # ── Streak computation: the rest-day bank rule ───────────────────────────────
@@ -438,6 +442,28 @@ PY
   exit 0
 }
 
+# cmd_form — `row form ...`: the rowing form checker in form/ (see form/README.md).
+# Scores each stroke of a side-view video, a saved pose track or a live camera
+# on seven rules, saves the session in form/sessions/ linked to the nearest
+# row in rows.txt, and prints the report. Needs uv (it manages the Python
+# environment with MediaPipe on first run).
+cmd_form() {
+  shift
+  if ! command -v uv > /dev/null 2>&1; then
+    echo "ERROR: row form needs uv (https://docs.astral.sh/uv/): brew install uv" >&2
+    exit 1
+  fi
+  exec uv run --quiet --project "$FORM_DIR" python -m rowform \
+    --sessions-dir "$FORM_SESSIONS" --rows-file "$ROWS_FILE" "$@"
+}
+
+# form_line — the day's form result for the report, or nothing. Standard-library
+# Python only, so the report never waits on uv or MediaPipe; any failure is silent.
+form_line() {
+  [ -d "$FORM_SESSIONS" ] || return 0
+  python3 -I "$FORM_DIR/rowform/daily.py" "$FORM_SESSIONS" "$1" 2> /dev/null || true
+}
+
 # ~~ 6. Subcommand dispatch (thin; bodies live in cmd_* above) ~~
 case "${1:-}" in
   pomodoro) cmd_pomodoro "$@" ;;
@@ -446,6 +472,7 @@ case "${1:-}" in
   year) cmd_year "$@" ;;
   last) cmd_last ;;
   timestamps) cmd_timestamps "$@" ;;
+  form) cmd_form "$@" ;;
 esac
 
 # ~~ 7. Main flow: parse args, validate, log, report ~~
@@ -476,6 +503,9 @@ SUBCOMMANDS:
   timestamps [N]     Last N (default 14) timestamps with the gap since the previous one
   path               Output the path of the code dir
   year [YYYY]        Full-year day list plus each streak and its end day
+  form VIDEO         Score each stroke's form in a side-view video
+  form live          Score form live from the camera (q to stop)
+  form report        Print the latest form session again (row form --help for all)
 
 EXAMPLES:
   row                              # Dry run with current time, plus the last logged run
@@ -489,6 +519,8 @@ EXAMPLES:
   row path                         # Output the path of the code dir
   row year                         # Full current year with streaks
   row year 2026                    # Full 2026 with streaks
+  row form erg.mov                 # Form check a side-view video of a row
+  row form live                    # Form check live from the camera (q to stop)
 EOF
 }
 
@@ -711,6 +743,11 @@ elif [ "$DIFF" -lt 0 ]; then
   echo "📉 $((-DIFF)) rows behind pace (1/day)"
 else
   echo "📊 Exactly on pace (1/day)"
+fi
+# The day's form check result, when `row form` saved a session that day.
+FORM_LINE=$(form_line "${TIMESTAMP:0:10}")
+if [ -n "$FORM_LINE" ]; then
+  echo "$FORM_LINE"
 fi
 
 # Bare-`row` addition (only): the last logged run, appended to the report —

@@ -1,0 +1,284 @@
+"""Command line for the form checker; row.sh runs it as `row form ...`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from . import daily
+from .kinematics import compute
+from .report import render, stroke_line, stroke_panel, use_color
+from .rules import score
+from .session import (
+    DEFAULT_SESSIONS_DIR,
+    Session,
+    camera_info,
+    file_time,
+    link_row,
+    local_now,
+    save,
+    view_warnings,
+)
+from .strokes import segment
+from .track import JOINT_NAMES, PoseTrack, TrackBuilder, read_csv, write_csv
+
+# How much recent video the live view re-scores to find the stroke that just
+# finished: long enough for two slow strokes.
+LIVE_WINDOW_S = 15.0
+
+
+def analyse(track: PoseTrack, side: str | None, source: str, model: str, recorded_at: str,
+            rows_file: str | None) -> Session:
+    k = compute(track, side)
+    if not np.isfinite(k.cm_per_px):
+        raise SystemExit("No body found in the video: is the rower in frame?")
+    strokes = segment(k.handle_cm)
+    results = score(k, strokes)
+    return Session(
+        recorded_at=recorded_at,
+        source=source,
+        model=model,
+        camera=camera_info(k),
+        strokes=results,
+        warnings=view_warnings(k, len(results)),
+        row=link_row(recorded_at, rows_file),
+    )
+
+
+def _finish(session: Session, track: PoseTrack, args: argparse.Namespace) -> None:
+    data = session.to_dict()
+    if args.json:
+        print(json.dumps(data, indent=1))
+    else:
+        print(render(data, detail=args.detail, color=use_color()))
+    if not args.no_save:
+        path = save(session, args.sessions_dir)
+        if getattr(args, "save_track", True):
+            write_csv(track, path.with_suffix(".pose.csv"))
+        if not args.json:
+            print(f"\nSaved {path}")
+
+
+def cmd_video(args: argparse.Namespace) -> None:
+    from .pose import Crop, PoseExtractor, video_frames
+
+    crop = Crop.parse(args.crop) if args.crop else None
+    builder = None
+    frames = 0
+    with PoseExtractor(args.model) as extractor:
+        for t, frame in video_frames(args.path, args.start, args.end, crop):
+            if builder is None:
+                h, w = frame.shape[:2]
+                builder = TrackBuilder(w, h, {"source": Path(args.path).name, "model": args.model})
+            builder.add(t, extractor.process(t, frame))
+            frames += 1
+            if frames % 150 == 0:
+                print(f"  ... {t:.0f} s read", file=sys.stderr, flush=True)
+    if builder is None:
+        raise SystemExit(f"No frames read from {args.path}")
+    track = builder.build()
+    session = analyse(track, args.side, Path(args.path).name, args.model,
+                      args.at or file_time(args.path), args.rows_file)
+    _finish(session, track, args)
+    if args.annotate:
+        annotate(args.path, track, session, args.annotate, args.start, args.end, crop)
+        print(f"Annotated video: {args.annotate}")
+
+
+def cmd_track(args: argparse.Namespace) -> None:
+    track = read_csv(args.path)
+    session = analyse(track, args.side, track.meta.get("source", Path(args.path).name),
+                      track.meta.get("model", "saved track"), args.at or file_time(args.path), args.rows_file)
+    args.save_track = False
+    _finish(session, track, args)
+
+
+def cmd_live(args: argparse.Namespace) -> None:
+    import cv2
+
+    from .overlay import GREEN, RED, YELLOW, draw_panel, draw_pose, side_points
+    from .pose import Crop, PoseExtractor, camera_frames, camera_source
+
+    crop = Crop.parse(args.crop) if args.crop else None
+    source = camera_source(args.camera)
+    recorded_at = local_now()
+    builder = None
+    reported_until = -1.0
+    count = 0
+    last_lines = ["Row when ready - strokes are scored as they finish"]
+    last_color = YELLOW
+    color = use_color()
+    print("Live form check: press q in the video window (or Ctrl-C) to stop.", flush=True)
+    try:
+        with PoseExtractor(args.model) as extractor:
+            for t, frame in camera_frames(source, crop, args.seconds):
+                if builder is None:
+                    h, w = frame.shape[:2]
+                    builder = TrackBuilder(w, h, {"source": f"camera {args.camera}", "model": args.model})
+                lm = extractor.process(t, frame)
+                builder.add(t, lm)
+                # Re-score the recent window twice a second; report strokes not yet shown.
+                if len(builder) % 15 == 0 and t > 3.0:
+                    tail = builder.build_tail(LIVE_WINDOW_S)
+                    try:
+                        k = compute(tail, args.side)
+                        found = score(k, segment(k.handle_cm))
+                    except ValueError:
+                        found = []
+                    for s in found:
+                        if s.t_catch > reported_until + 0.3:
+                            count += 1
+                            s.number = count
+                            reported_until = s.t_catch
+                            print(stroke_line(s, color), flush=True)
+                            last_lines = stroke_panel(s)
+                            last_color = GREEN if s.passed else RED
+                if not args.no_window:
+                    if lm is not None:
+                        side = args.side or _visible_side(lm)
+                        draw_pose(frame, side_points(lm[:, 0:2], JOINT_NAMES, side))
+                    draw_panel(frame, [
+                        (f"Strokes scored: {count}", YELLOW),
+                        *[(text, last_color) for text in last_lines],
+                        ("q: stop and show the report", YELLOW),
+                    ])
+                    cv2.imshow("row form", frame)
+                    if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                        break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if not args.no_window:
+            cv2.destroyAllWindows()
+    if builder is None or len(builder) < 2:
+        raise SystemExit("No video came from the camera.")
+    track = builder.build()
+    print()
+    session = analyse(track, args.side, f"camera {args.camera}", args.model, recorded_at, args.rows_file)
+    _finish(session, track, args)
+
+
+def _visible_side(landmarks: np.ndarray) -> str:
+    vis = {side: np.nanmean([landmarks[JOINT_NAMES.index(f"{side}_{j}"), 2] for j in ("shoulder", "hip", "knee", "ankle")])
+           for side in ("left", "right")}
+    return "left" if vis["left"] >= vis["right"] else "right"
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    if args.session:
+        path = Path(args.session)
+    else:
+        files = sorted(Path(args.sessions_dir).glob("*.json"))
+        if not files:
+            raise SystemExit(f"No saved sessions in {args.sessions_dir}")
+        path = max(files, key=lambda p: json.loads(p.read_text()).get("recorded_at", ""))
+    data = json.loads(path.read_text())
+    print(render(data, detail=args.detail, color=use_color()))
+
+
+def cmd_today(args: argparse.Namespace) -> None:
+    day = args.day or local_now()[:10]
+    line = daily.summary_line(args.sessions_dir, day)
+    print(line or f"No form sessions recorded on {day}.")
+
+
+def annotate(video: str, track: PoseTrack, session: Session, out: str, start: float,
+             end: float | None, crop) -> None:
+    """Writes the video again with the tracked side drawn and each stroke's verdict."""
+    import cv2
+
+    from .overlay import GREEN, RED, YELLOW, draw_panel, draw_pose, side_points
+    from .pose import video_frames
+
+    k = compute(track, session.camera["side"])
+    writer = None
+    strokes = session.strokes
+    for i, (t, frame) in enumerate(video_frames(video, start, end, crop)):
+        if i >= len(track):
+            break
+        if writer is None:
+            h, w = frame.shape[:2]
+            fps = session.camera["fps"] or 30.0
+            writer = cv2.VideoWriter(out, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+        draw_pose(frame, side_points(track.xy[i], JOINT_NAMES, k.side))
+        lines = [(f"knee {k.knee[i]:.0f}  torso {k.lean[i]:+.0f}  elbow {k.elbow[i]:.0f}", YELLOW)]
+        done = [s for s in strokes if s.t_next_catch <= track.t[i]]
+        current = next((s for s in strokes if s.t_catch <= track.t[i] < s.t_next_catch), None)
+        if current is not None:
+            phase = "drive" if track.t[i] < current.t_finish else "recovery"
+            lines.append((f"stroke {current.number}: {phase}", YELLOW))
+        if done:
+            last = done[-1]
+            lines += [(text, GREEN if last.passed else RED) for text in stroke_panel(last)]
+        draw_panel(frame, lines)
+        writer.write(frame)
+    if writer is not None:
+        writer.release()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="row form",
+        description="Rowing form checker: side-view pose, each stroke scored pass/fail on seven rules.",
+    )
+    p.add_argument("--sessions-dir", default=str(DEFAULT_SESSIONS_DIR), help=argparse.SUPPRESS)
+    p.add_argument("--rows-file", default=None, help=argparse.SUPPRESS)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def scoring(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--side", choices=["left", "right"], help="body side facing the camera (default: detected)")
+        sp.add_argument("--detail", action="store_true", help="print every measured angle for every stroke")
+        sp.add_argument("--json", action="store_true", help="print the session as JSON instead of the report")
+        sp.add_argument("--no-save", action="store_true", help="do not save the session")
+        sp.add_argument("--at", help="when the rowing happened (ISO 8601), to link the session to a logged row")
+
+    v = sub.add_parser("video", help="score a recorded side-view video")
+    v.add_argument("path")
+    v.add_argument("--start", type=float, default=0.0, help="start at this many seconds")
+    v.add_argument("--end", type=float, default=None, help="stop at this many seconds")
+    v.add_argument("--crop", help="x,y,width,height in pixels: score only this part of the frame")
+    v.add_argument("--model", default="heavy", choices=["lite", "full", "heavy"], help="pose model (default heavy)")
+    v.add_argument("--annotate", metavar="OUT.mp4", help="also write the video with the pose and verdicts drawn")
+    scoring(v)
+    v.set_defaults(func=cmd_video)
+
+    lv = sub.add_parser("live", help="score strokes live from a camera")
+    lv.add_argument("--camera", default="0",
+                    help="camera number (default 0), or a stream address such as a phone camera app's rtsp:// URL")
+    lv.add_argument("--crop", help="x,y,width,height in pixels")
+    lv.add_argument("--model", default="full", choices=["lite", "full", "heavy"], help="pose model (default full)")
+    lv.add_argument("--seconds", type=float, default=None, help="stop after this many seconds")
+    lv.add_argument("--no-window", action="store_true", help="no preview window; stop with Ctrl-C")
+    scoring(lv)
+    lv.set_defaults(func=cmd_live)
+
+    tr = sub.add_parser("track", help="re-score a saved pose track (.pose.csv)")
+    tr.add_argument("path")
+    scoring(tr)
+    tr.set_defaults(func=cmd_track)
+
+    rp = sub.add_parser("report", help="print a saved session's report (default: the latest)")
+    rp.add_argument("session", nargs="?")
+    rp.add_argument("--detail", action="store_true")
+    rp.set_defaults(func=cmd_report)
+
+    td = sub.add_parser("today", help="one-line summary of a day's sessions")
+    td.add_argument("--day", help="YYYY-MM-DD (default today)")
+    td.set_defaults(func=cmd_today)
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    commands = {"video", "live", "track", "report", "today", "-h", "--help"}
+    # `row form clip.mp4` is short for `row form video clip.mp4`.
+    first = next((i for i, a in enumerate(argv) if not a.startswith("--")
+                  and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)
+    if first is not None and argv[first] not in commands:
+        argv.insert(first, "track" if argv[first].endswith(".csv") else "video")
+    args = build_parser().parse_args(argv)
+    args.func(args)
