@@ -1,0 +1,135 @@
+# Rowing form checker (`row form`)
+
+An add-on to the `row` command: point a camera at the side of the rowing
+machine, and it scores every stroke pass/fail on seven starter rules, using
+single-camera pose estimation (MediaPipe). It runs on a recorded video or live
+from a camera, prints a simple report, saves the session next to the row it
+belongs to in `rows.txt`, and adds one line to the daily `row` report.
+
+```
+row form erg.mov              # score a recorded side-view video
+row form live                 # score live from the camera; q (or Ctrl-C) stops
+row form report               # print the latest saved session again
+row form today                # one line on today's sessions
+row form --help               # every option
+```
+
+## Setup
+
+It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
+creates `form/.venv` with MediaPipe, OpenCV and numpy, and downloads the pose
+model (about 30 MB for the heavy model used on videos, 9 MB for the full model
+used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
+
+## Recording
+
+- Put the camera side-on to the rower, level with the seat, far enough back
+  that the whole body, the handle and the footplate stay in frame through the
+  whole stroke. The report warns when the camera looks angled.
+- Only the rower in frame: the pose model follows one person.
+- Even light, the rower's near side facing the camera, 30 frames a second or
+  more. A phone on a tripod is enough.
+- Row a few minutes at an easy rate. Rhythm is only judged at 24 strokes a
+  minute or below, and consistency needs at least four strokes.
+
+## Commands
+
+`row form VIDEO` (short for `row form video VIDEO`) reads the video, scores
+each complete stroke (catch, finish, next catch) and prints a grid of the
+seven rules for every stroke, then each rule's tally and its most common miss.
+
+| Option | |
+| --- | --- |
+| `--start S`, `--end S` | score only part of the video (seconds) |
+| `--crop x,y,w,h` | score only this part of the frame (pixels) |
+| `--annotate out.mp4` | also write the video with the tracked body, angles and each stroke's verdict drawn on it |
+| `--side left\|right` | the body side facing the camera (detected by default) |
+| `--detail` | print every measured angle and time for every stroke |
+| `--json` | print the session as JSON instead |
+| `--at 2026-12-13T07:30:00-08:00` | when the rowing happened (default: the file's creation time), to link the logged row |
+| `--no-save` | do not save the session |
+| `--model lite\|full\|heavy` | pose model (default heavy: slower, steadiest) |
+
+`row form live` reads the camera (`--camera 0` by default; `--camera 1` for
+another one, or a stream address such as a phone camera app's
+`rtsp://...` URL). It shows the video with the tracked body and prints one line
+as each stroke finishes; when you stop it, it prints the whole report and saves
+the session. `--seconds N` stops on its own, `--no-window` runs without the
+video window. macOS asks once for camera access for your terminal app.
+
+`row form track FILE.pose.csv` re-scores a saved pose track without the camera
+model, for example after changing a threshold.
+
+`row form report [SESSION.json]` prints a saved session again (the latest by
+default); `row form today [--day YYYY-MM-DD]` prints the day's summary line.
+
+## The `row` report
+
+When a form session was saved on the day being reported, `row` adds a line
+under its stats:
+
+```
+Form: 3/12 strokes passed every rule · weakest: drive order 5/12
+```
+
+The line is read with the system `python3` from the saved session files, so
+the report never waits on MediaPipe. Form results are never sent to Slack.
+
+## Sessions are private
+
+Each session is saved as `form/sessions/<time>-<source>.json`, with the pose
+track beside it as `.pose.csv`. They measure a person's body, so the folder is
+ignored by git and stays on this computer; the repository is public. The
+session links to the nearest row logged in `rows.txt` on the same day.
+
+## The rules
+
+All numbers live in `Thresholds` in `rowform/rules.py`. Where a rule says
+"about", the knee angle may be up to 5 degrees short, roughly what a single
+camera's knee estimate is good to.
+
+| # | Rule | How it is measured |
+| --- | --- | --- |
+| 1 | Catch: shins within 10° of vertical, torso 20-30° forward, elbows > 160° | at the catch, the frame where the handle is closest to the feet |
+| 2 | Drive order: knees reach about 150° before the torso swings back; elbows straight until the knees pass about 160° | the knee angle when the torso leaves its most forward angle of the drive for good (by more than 3°), and when the elbows bend below 160° for good |
+| 3 | Finish: knees > 170°, torso 20-30° behind vertical, wrists between the belly button and the lower ribs | at the finish, the frame where the handle is farthest from the feet; the wrist's height along the hip-to-shoulder line, 0.25-0.70 of the way up |
+| 4 | Recovery order: arms straighten, then the torso tips forward, before the knees bend more than about 20° | the time after the finish of each event; the torso counts as tipped once it is 10° forward |
+| 5 | Rhythm: recovery 1.5-2.5 times the drive, at easy rates | drive is catch to finish, recovery finish to next catch; not judged above 24 strokes a minute |
+| 6 | Handle path: wrist height within a few cm during the drive | the spread of the wrist's height over the middle 80% of the drive, between its 10th and 90th percentiles, within 5 cm |
+| 7 | Consistency: stroke length and catch/finish angles barely vary (Cerne et al. 2013) | each stroke against the session's median: length within 5%, catch and finish knee and torso angles within 5° |
+
+A rule whose body part could not be seen (the rower left the frame or was
+hidden for over half a drive or recovery) is shown as `-`, not judged, rather
+than failed.
+
+## How it works
+
+1. `rowform.pose` runs MediaPipe's pose landmarker on each frame and keeps 17
+   landmarks (`rowform.track`, saved as `.pose.csv`).
+2. `rowform.kinematics` picks the side facing the camera and computes knee and
+   elbow angles, torso and shin angles from vertical, and the handle (wrist)
+   position, in centimetres from MediaPipe's own estimate of leg length.
+3. `rowform.strokes` splits the session into strokes at the handle's turning
+   points (a turn counts once the handle has come back 30 cm).
+4. `rowform.rules` scores each stroke; `rowform.report` prints it;
+   `rowform.session` saves it and links the logged row; `rowform.daily` makes
+   the `row` report line.
+
+## Limits
+
+One camera sees the body flat: angles are best when the camera is square to
+the rower's side, and the hand on the far side is a guess. The thresholds are
+common coaching targets, not lab standards. Later options: multi-camera 3D
+(OpenCap or Pose2Sim), foot force plates, a load cell on the handle (S-type
+cell and HX711), or Open Rowing Monitor for the flywheel.
+
+## Tests
+
+From the repository's top folder:
+
+```
+uv run --project form pytest
+```
+
+The tests run on pose tracks read from a public-domain U.S. Navy rowing video
+(`tests/fixtures/README.md`), so they need no camera or video.
