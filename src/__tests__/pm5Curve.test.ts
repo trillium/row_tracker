@@ -67,11 +67,14 @@ describe("force curve maths", () => {
     expect(parabolaR2(p)).toBeCloseTo(1, 9);
   });
 
-  test("metrics finds the peak and a real dip", () => {
-    const m = metrics(stroke(45, { dipAt: 0.3, dipDepth: 0.15, dipWidth: 3 }))!;
-    expect(m.fmax).toBeGreaterThan(100);
-    expect(m.dips).toBeGreaterThan(0);
-    expect(metrics(stroke(45))!.dips).toBe(0);
+  test("metrics finds the peak and a dip on the way up to it", () => {
+    // Dips are counted only before the peak: force passes half of peak, falls by 15% of peak, then climbs on.
+    const dipped = [0, 10, 30, 50, 70, 60, 55, 75, 90, 100, 95, 70, 40, 10, 0];
+    const m = metrics(dipped)!;
+    expect(m.fmax).toBeGreaterThan(99); // resampling to 101 points can shave the peak slightly
+    expect(m.a100).toBeGreaterThan(50);
+    expect(m.dips).toBe(1);
+    expect(metrics([0, 10, 30, 50, 70, 85, 95, 100, 95, 70, 40, 10, 0])!.dips).toBe(0);
   });
 
   test("smoothing leaves a parabola exactly as it was, away from the ends", () => {
