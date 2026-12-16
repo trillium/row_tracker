@@ -1,8 +1,8 @@
 // Adapted from pm5-force-logger's web/tests/curve.test.js and web/tests/decode.test.js by
 // Jonathan Shock, https://github.com/jonstraveladventures/pm5-force-logger, MIT License.
 // See src/lib/pm5/LICENSE-pm5-force-logger.
-import { ForceCurve } from "@/lib/pm5/forceCurve";
-import { savgol, smoothed, metrics, trim, channelFor, firstCurve, noCurveText, parabolaR2, resample, NO_CURVES_AFTER } from "@/lib/pm5/curve";
+import { ForceCurve } from "../lib/pm5/forceCurve";
+import { savgol, smoothed, metrics, trim, channelFor, firstCurve, noCurveText, parabolaR2, resample, NO_CURVES_AFTER } from "../lib/pm5/curve";
 
 function prng(seed: number) {
   let a = seed >>> 0;
