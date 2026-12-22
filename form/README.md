@@ -380,9 +380,11 @@ track where there is one.
   side view is the reference. Frames then pair when they are within 17 ms; the front checks read
   only paired frames. A view that cannot be lined up (too little shared motion, nobody seen) is not
   judged: its checks show `-`.
-- **PM5 time.** Within one piece, `elapsed_s` plus the smallest `t - elapsed_s` over the row is a
+- **PM5 time.** Within one piece, `elapsed_s` plus the smallest `t - elapsed_s` over its run is a
   stroke's time on the hub's clock (the bridge's `t` carries Bluetooth delay that varies by stroke;
-  the smallest has the least). Each side-camera stroke pairs with the PM5 stroke nearest by time,
+  the smallest has the least). A run is the strokes between rests: the PM5 stops its elapsed clock
+  about 8 s into a rest, so a piece is cut wherever two strokes arrived more than 5 s apart
+  (`REST_GAP_S`). Each side-camera stroke pairs with the PM5 stroke nearest by time,
   and the lag `PM5 - camera` is the median over the row, kept for the catch and for the finish. The
   PM5's mark may sit anywhere in the stroke: the event with the smaller lag decides the pairing, and
   nothing assumes which it is. Fewer than three pairs leaves the row unjoined.

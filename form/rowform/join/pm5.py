@@ -3,11 +3,15 @@
 A message's `t` is the bridge's clock when the stroke was counted, which is the
 hub's clock because the two run on one computer, but it carries Bluetooth and
 scheduling delay that varies by stroke. `elapsed_s` is the PM5's own piece
-time: steady, but on a clock of its own that restarts with each piece. The two
-join as the bridge's session id says: within one piece, `t - elapsed_s` is the
-same offset plus a non-negative delay, so its smallest value over the row is the
-offset with the least delay, and `elapsed_s + that` is each stroke's time with
-the delay gone.
+time, on a clock of its own that restarts with each piece. It is steady while
+the rower rows, but stops in a rest: the PM5 runs it on for about 8 s after the
+last stroke, then holds it until the next (on one 52-minute piece it fell 23
+minutes behind the wall clock that way). So `t - elapsed_s` is one offset plus
+a non-negative delay only between rests. A piece is cut into runs wherever two
+strokes arrived more than REST_GAP_S apart; within a run the smallest
+`t - elapsed_s` is the offset with the least delay, and `elapsed_s + that` is a
+stroke's time with the delay gone. A cut where the clock did not stop costs
+only samples; a missed stop would misplace every stroke after it.
 """
 
 from __future__ import annotations
@@ -16,6 +20,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+# The shortest gap seen to stop the PM5's clock was 6.9 s, on a real row; strokes come 2-4 s apart.
+REST_GAP_S = 5.0
 DETAIL_KEYS = ("drive_time_s", "recovery_time_s", "drive_length_m", "peak_force_lbf", "avg_force_lbf")
 
 
@@ -66,18 +72,31 @@ def read_strokes(path: str | Path) -> list[PM5Stroke]:
     return out
 
 
-def arrival_offsets(strokes: list[PM5Stroke]) -> dict[int | None, float]:
-    """Per piece, the smallest `t - elapsed_s` over its strokes: the hub-clock time of elapsed 0."""
-    best: dict[int | None, float] = {}
-    for s in strokes:
+def arrival_offsets(strokes: list[PM5Stroke]) -> list[float | None]:
+    """Per stroke, the hub-clock time its piece's elapsed clock would read 0 at, taken over its run:
+    the smallest `t - elapsed_s` there. None for a stroke with no elapsed time."""
+    pieces: dict[int | None, list[int]] = {}
+    for i, s in enumerate(strokes):
         if s.elapsed_s is not None:
-            gap = s.t - s.elapsed_s
-            if s.session not in best or gap < best[s.session]:
-                best[s.session] = gap
-    return best
+            pieces.setdefault(s.session, []).append(i)
+    out: list[float | None] = [None] * len(strokes)
+    for members in pieces.values():
+        members.sort(key=lambda i: strokes[i].elapsed_s)
+        runs, run = [], [members[0]]
+        for prev, i in zip(members, members[1:]):
+            if strokes[i].t - strokes[prev].t > REST_GAP_S:
+                runs.append(run)
+                run = []
+            run.append(i)
+        runs.append(run)
+        for run in runs:
+            offset = min(strokes[i].t - strokes[i].elapsed_s for i in run)
+            for i in run:
+                out[i] = offset
+    return out
 
 
 def hub_times(strokes: list[PM5Stroke]) -> list[float]:
     """Each stroke's time on the hub's clock. A stroke with no elapsed time keeps its arrival time."""
     offsets = arrival_offsets(strokes)
-    return [s.elapsed_s + offsets[s.session] if s.elapsed_s is not None else s.t for s in strokes]
+    return [s.t if o is None else s.elapsed_s + o for s, o in zip(strokes, offsets)]
