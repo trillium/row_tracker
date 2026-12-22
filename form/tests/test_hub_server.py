@@ -59,6 +59,9 @@ class FakeRecording:
     def feed_reset(self):
         pass
 
+    def tail(self, seconds):
+        return None
+
     def drain(self):
         pass
 

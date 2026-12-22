@@ -141,8 +141,11 @@ class Hub:
 
     async def close_recordings(self) -> None:
         recs, self.recordings = list(self.recordings.values()), {}
+        # Taken with the recordings, before any await: a PM5 that reconnects while a recording finishes
+        # opens the next row's log, which this row must not clear.
+        stroke_log, self._stroke_log = self._stroke_log, None
         loop = asyncio.get_running_loop()
-        job = JoinJob(self.sessions_dir, strokes=self._stroke_log.path if self._stroke_log and len(self._stroke_log) else None)
+        job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None)
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)
@@ -150,7 +153,6 @@ class Hub:
                 job.metas[rec.view] = rec.paths.meta
             except Exception:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
-        self._stroke_log = None
         if job.metas:  # queued behind the re-scores, so the joined session reads the heavy tracks
             self._rescore_queue.put_nowait(job)
 
@@ -214,7 +216,7 @@ class Hub:
             await asyncio.sleep(VERDICT_EVERY_S)
             if not self.gate.on or self.camera_url is None:
                 continue
-            tails = {view: getattr(rec, "tail", lambda s: None)(LIVE_WINDOW_S) for view, rec in self.recordings.items()}
+            tails = {view: rec.tail(LIVE_WINDOW_S) for view, rec in self.recordings.items()}
             try:
                 bodies = await loop.run_in_executor(None, self.live.poll, tails.get("side"), tails.get("front45"))
             except Exception:

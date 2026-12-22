@@ -173,3 +173,73 @@ async def test_the_hub_keeps_the_bridges_stroke_messages_beside_the_row_and_feed
     kept = [json.loads(line) for line in logs[0].read_text().splitlines()]
     assert [m["stroke"] for m in kept] == [100, 101, 102]
     assert len(hub.live._pm5) == 3
+
+
+def test_a_front_verdict_waits_until_the_front_track_has_reached_the_strokes_finish():
+    side, front, messages = row()
+    live = LiveJoin()
+    for m in messages:
+        live.add_stroke(m)
+    # The front pose runs 9 s behind: its track ends at 17 s, so strokes finishing later are not yet judged there.
+    behind = until(front, 17.0, 40.0)
+    first = live.poll(side, behind)
+    t0 = float(side.meta["t0"])
+    finishes = {100 + i: c + 1.0 for i, c in enumerate(catches_of(side))}  # a drive is a second or so
+    assert [b["stroke"] for b in first if b["view"] == "side"] == list(range(100, 108))  # side is never held
+    sent_front = {b["stroke"] for b in first if b["view"] == "front45"}
+    assert sent_front and max(sent_front) < 107
+    assert all(finishes[n] - t0 <= 17.5 for n in sent_front)
+    caught_up = live.poll(side, front)
+    assert {b["stroke"] for b in caught_up} == set(range(100, 108)) - sent_front
+    assert {b["view"] for b in caught_up} == {"front45"}  # the side verdicts are not sent twice
+
+
+async def test_a_row_whose_side_view_saw_nobody_does_not_stop_the_hub(tmp_path):
+    from rowfixtures import navy_row
+    from rowform.hub.rowjoin import JoinJob, run_join
+    from rowform.hub.spool import Paths
+    from rowform.track import write_csv
+
+    empty = navy_row()
+    empty.xy = np.full_like(empty.xy, np.nan)
+    meta = tmp_path / ".spool" / "20261222T010000-hub-side.json"
+    meta.parent.mkdir()
+    write_csv(empty, Paths.from_meta(tmp_path, meta).track)
+    job = JoinJob(tmp_path, {"side": meta})
+    with pytest.raises(ValueError, match="No body found"):  # not SystemExit, which no loop of the hub catches
+        run_join(job)
+
+    hub = Hub(tmp_path, camera_url=None)
+    await hub.start()
+    hub._rescore_queue.put_nowait(job)
+    await asyncio.sleep(0.3)
+    assert hub._rescore_queue.empty()
+    assert not any(t.done() for t in hub._tasks)  # the re-score loop is still running
+    await hub.stop()
+
+
+async def test_a_pm5_reconnecting_while_a_recording_finishes_keeps_the_new_rows_stroke_log(tmp_path):
+    import time
+    from rowform.hub.rowjoin import JoinJob, StrokeLog
+
+    class SlowFinish:
+        view = "side"
+        paths = type("P", (), {"meta": tmp_path / "side.json"})()
+
+        def finish(self):
+            time.sleep(0.2)
+
+    hub = Hub(tmp_path, camera_url=None)
+    old = StrokeLog(tmp_path, 1.0)
+    old.add(pm5_messages([1.0], 0.1)[0])
+    hub._stroke_log = old
+    hub.recordings = {"side": SlowFinish()}
+    closing = asyncio.create_task(hub.close_recordings())
+    await asyncio.sleep(0.05)
+    await hub.on_gate(True)  # the PM5 comes back and the next row begins
+    new = hub._stroke_log
+    await closing
+    assert hub._stroke_log is new and new is not old
+    job = hub._rescore_queue.get_nowait()
+    job = job if isinstance(job, JoinJob) else hub._rescore_queue.get_nowait()
+    assert job.strokes == old.path

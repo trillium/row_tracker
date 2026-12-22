@@ -194,8 +194,11 @@ def cmd_join(args: argparse.Namespace) -> None:
     side = read_csv(args.side)
     front = read_csv(args.front) if args.front else None
     pm5 = read_strokes(args.pm5) if args.pm5 else []
-    session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
-                       front_name=Path(args.front).name if args.front else "")
+    try:
+        session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
+                           front_name=Path(args.front).name if args.front else "")
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     data = session.to_dict()
     print(json.dumps(data, indent=1) if args.json else render(data, detail=args.detail, color=use_color()))
     if not args.no_save:

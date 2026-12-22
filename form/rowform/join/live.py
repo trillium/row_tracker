@@ -54,19 +54,19 @@ class _Camera:
     stroke: CameraStroke
     side: StrokeResult
     front: FrontStroke
-    sent: bool = False
+    side_sent: bool = False
+    front_sent: bool = False
 
 
 class LiveJoin:
-    def __init__(self, th: Thresholds | None = None, window_s: float = 20.0):
+    def __init__(self, th: Thresholds | None = None):
         self.th = th or Thresholds()
-        self.window_s = window_s
         self._lock = threading.Lock()
         self._pm5: list[PM5Stroke] = []
         self._cams: list[_Camera] = []
         self._offsets: list[float] = []
         self._offset_at: float | None = None  # side-track time of the last fit
-        self.last_error: str | None = None
+        self._front_until: float | None = None  # hub time the front track reaches, offset taken off
 
     def add_stroke(self, msg: dict) -> None:
         stroke = PM5Stroke.from_message(msg)
@@ -103,6 +103,7 @@ class LiveJoin:
             paired = np.zeros(len(front), dtype=bool)
             paired[[i for i, _ in pairs]] = True
             sig = signals(front, offset, paired)
+            self._front_until = float(sig.t[-1])
         for seg, res in zip(segments, results):
             stroke = CameraStroke(t0 + float(k.t[seg.catch]), t0 + float(k.t[seg.finish]),
                                   t0 + float(k.t[seg.next_catch]))
@@ -111,8 +112,12 @@ class LiveJoin:
             known = next((c for c in self._cams if abs(c.stroke.catch - stroke.catch) < 0.4), None)
             if known is None:
                 self._cams.append(_Camera(stroke, res, front_res))
-            elif not known.sent:  # a later window knows more of the stroke's surroundings
-                known.stroke, known.side, known.front = stroke, res, front_res
+            else:  # a later window knows more of the stroke's surroundings
+                known.stroke = stroke
+                if not known.side_sent:
+                    known.side = res
+                if not known.front_sent:
+                    known.front = front_res
         self._cams.sort(key=lambda c: c.stroke.catch)
 
     def poll(self, side: PoseTrack | None, front: PoseTrack | None) -> list[dict]:
@@ -128,19 +133,21 @@ class LiveJoin:
                 front = None
             self._remember(side, front)
             match = match_strokes([c.stroke for c in self._cams], hub_times(pm5)) if pm5 else None
-        except ValueError as exc:  # a window with too few usable frames to measure
-            self.last_error = str(exc)
+        except ValueError:  # a window with too few usable frames to measure
             return []
         if match is None:
             return []
         out = []
         for i, j in match.pairs:
             cam = self._cams[i]
-            if cam.sent:
-                continue
-            cam.sent = True
             base = {"stroke": pm5[j].stroke, "session": pm5[j].session}
-            out.append({"view": "side", **base, "flags": flags_for(cam.side.rules)})
-            if cam.front is not None and any(r.status != "skip" for r in cam.front.rules):
-                out.append({"view": "front45", **base, "flags": flags_for(cam.front.rules)})
+            if not cam.side_sent:
+                cam.side_sent = True
+                out.append({"view": "side", **base, "flags": flags_for(cam.side.rules)})
+            # The front view's pose can run behind (the hub's own model queues): judge a drive only once
+            # its frames have all arrived, or its verdict is made on part of them and never revised.
+            if not cam.front_sent and self._front_until is not None and self._front_until >= cam.stroke.finish:
+                cam.front_sent = True
+                if any(r.status != "skip" for r in cam.front.rules):
+                    out.append({"view": "front45", **base, "flags": flags_for(cam.front.rules)})
         return out

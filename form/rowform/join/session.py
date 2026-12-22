@@ -130,7 +130,7 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     t0 = float(side.meta.get("t0", 0.0))
     k = compute(side)
     if not np.isfinite(k.cm_per_px):
-        raise SystemExit("No body found in the side view: is the rower in frame?")
+        raise ValueError("No body found in the side view: is the rower in frame?")
     segments = segment(k.handle_cm)
     results = score(k, segments, th)
     cam = camera_strokes(k, segments, t0)
