@@ -126,8 +126,11 @@ cell and HX711), or Open Rowing Monitor for the flywheel.
 ## Camera hub (`row form hub`)
 
 A service that takes the laptops' cameras as video, so the pose model runs on
-mini1 and each laptop only keeps a web page open. It films only while the
-bridge's `/obs/ws` feed says the PM5 is connected, and for 60 s after it drops.
+m1studio1, the computer that runs the PM5 bridge, and each laptop only keeps a
+web page open. It films only while the bridge's `/obs/ws` feed says the PM5 is
+connected, and for 60 s after it drops. The hub and the bridge must run on the
+same computer: the bridge stamps each stroke on its own clock, and the hub stamps
+each frame on the same clock, so the two line up without an offset.
 
 ```
 row form hub                 # run the hub (launchd keeps it running)
@@ -135,17 +138,17 @@ row form hub cert            # renew the tailnet certificate (a weekly launchd j
 row form hub rescore FILE    # re-score one stream by hand (the hub does this itself)
 ```
 
-- **Pages.** `/camera?view=side` (the camera 90° to the rower's right) and
-  `/camera?view=front45` (about 45° front-left). Each page asks for 1280x720 at
-  30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
+- **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
+  camera 90° to the rower's right) and `.../camera?view=front45` (about 45°
+  front-left). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
   sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
   drops and capture delay, and the load average.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the lowest round trip of the last 20 and puts every
-  frame's stamp on its own (mini1's) clock. Each time a camera starts, the page
-  decides once which stamp its frames carry: if the browser's frame timestamp
+  frame's stamp on its own clock, the hub computer's. Each time a camera starts,
+  the page decides once which stamp its frames carry: if the browser's frame timestamp
   reads as a small positive age on the page's clock, the camera's capture time;
   otherwise the time the page received the frame. `capture_delay` in
   `/api/status` gives that basis and the mean capture-to-stamp delay in ms (null
@@ -153,24 +156,32 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
 - **Pose.** One MediaPipe `full` process per camera live; once the cameras go
   off, a low-priority process re-scores the whole stream with `heavy`.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
-  extra header lines `view`, `clock=mini1` and `t0` (seconds since the epoch of
-  `t = 0`), so a frame's absolute time is `t0 + t`. The encoded stream is
+  extra header lines `view`, `clock` (the hub computer's name, such as
+  `m1studio1`) and `t0` (seconds since the epoch of `t = 0`), so a frame's
+  absolute time is `t0 + t`. The encoded stream is
   spooled in `sessions/.spool/` and deleted once the re-score succeeds
   (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
   keeps it. A stream whose re-score failed, or that a restart interrupted, is
   kept and re-scored when the hub next starts. All of it stays out of git.
 - **Network.** Plain HTTP on `127.0.0.1:8767` only. A browser only allows a
   camera on HTTPS or localhost, so the hub also serves HTTPS on port 8766 on
-  mini1's tailnet address only, with a certificate from `tailscale cert`
+  the computer's tailnet address only, with a certificate from `tailscale cert`
   (`row form hub cert`, then renewed weekly). It never touches Tailscale Serve
   or Funnel. Without a certificate (or before the tailnet address is up after a login) the hub
   runs on loopback only, logs why, and tries the HTTPS port again every minute.
-- **launchd.** `launchd/com.mini1.rowformhub.plist` (the hub, KeepAlive) and
-  `launchd/com.mini1.rowformhub-cert.plist` (weekly renewal): copy them to
-  `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each. The hub's agent
-  runs Homebrew's Python 3.14 in its own environment: the macOS application firewall
-  allows that interpreter, while uv's downloaded Python is not on the allow list, so
-  a hub run through it accepts connections on the HTTPS port and never answers.
+- **Bridge feed.** The agent reads the bridge at the computer's own tailnet
+  name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
+  `127.0.0.1:8765` default: on m1studio1 another local service listens on
+  `127.0.0.1:8765`, and a connection to that address reaches it instead of the
+  bridge, which listens on every address.
+- **launchd.** `launchd/com.m1studio1.rowformhub.plist` (the hub, KeepAlive) and
+  `launchd/com.m1studio1.rowformhub-cert.plist` (weekly renewal): copy them to
+  `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each. The hub
+  starts again at login, and m1studio1 logs in by itself after a restart. The agents run
+  uv's Python 3.14, the interpreter the bridge runs on, in an environment of their
+  own. The application firewall is off on m1studio1. Where it is on, as it was on
+  the computer the hub first ran on, use an interpreter the firewall allows:
+  otherwise the hub accepts connections on the HTTPS port and never answers.
 
 ## Tests
 

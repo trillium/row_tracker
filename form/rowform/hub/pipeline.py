@@ -12,6 +12,7 @@ import logging
 import multiprocessing as mp
 import os
 import queue
+import socket
 import subprocess
 import sys
 import time
@@ -31,6 +32,12 @@ LIVE_QUEUE = 150  # five seconds of 30 fps; past that the live model is behind a
 POSE_EVERY = 3  # one preview pose message per this many frames
 
 
+def hub_clock() -> str:
+    """The name of the computer whose clock stamps every frame: the hub's own. The bridge's stroke
+    times are on the same clock only when it runs on this computer too."""
+    return socket.gethostname().split(".")[0]
+
+
 class TrackSink:
     """Builds the track of one camera in hub time: t is seconds after t0, t0 is the epoch second."""
 
@@ -45,7 +52,7 @@ class TrackSink:
     def add(self, capture_ms: float, frame_shape: tuple, landmarks: np.ndarray | None) -> None:
         if self._builder is None:
             h, w = frame_shape[:2]
-            meta = {"source": "hub", "view": self.view, "clock": "mini1", "t0": f"{self.t0_ms / 1000:.3f}",
+            meta = {"source": "hub", "view": self.view, "clock": hub_clock(), "t0": f"{self.t0_ms / 1000:.3f}",
                     "model": self.model, **self.extra}
             self._builder = TrackBuilder(w, h, meta)
         self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks)

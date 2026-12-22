@@ -6,6 +6,7 @@ The pictures are rendered here (a moving figure on a plain wall, encoded by libx
 encoder's Annex B output arrives): there is no camera in the tests."""
 
 import io
+import socket
 import time
 
 import av
@@ -85,8 +86,8 @@ def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
     assert rec.finish(timeout=180)
 
     live = read_csv(rec.paths.track)
-    assert live.meta["view"] == "front45" and live.meta["clock"] == "mini1" and live.meta["model"] == "full"
-    assert float(live.meta["t0"]) == pytest.approx(T0_MS / 1000, abs=0.001)  # absolute mini1 time of t = 0
+    assert live.meta["view"] == "front45" and live.meta["model"] == "full"
+    assert float(live.meta["t0"]) == pytest.approx(T0_MS / 1000, abs=0.001)  # absolute hub time of t = 0
     assert len(live) == 60
     assert live.t[1] - live.t[0] == pytest.approx(1 / FPS, abs=0.001)
     assert read_meta(rec.paths.meta)["state"] == "pending"
@@ -123,3 +124,13 @@ def test_track_sink_writes_whole_files_only(tmp_path):
     sink.add(T0_MS, (H, W, 3), None)
     assert sink.write(tmp_path / "x.pose.csv")
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_a_track_names_the_computer_whose_clock_stamped_it(tmp_path, monkeypatch):
+    # The hub runs beside the PM5 bridge so its frames and the bridge's stroke times share one
+    # computer's clock; the track names that computer. macOS can answer with a .local name.
+    monkeypatch.setattr(socket, "gethostname", lambda: "m1studio1.local")
+    sink = TrackSink("side", T0_MS, "full")
+    sink.add(T0_MS, (H, W, 3), None)
+    assert sink.write(tmp_path / "side.pose.csv")
+    assert read_csv(tmp_path / "side.pose.csv").meta["clock"] == "m1studio1"
