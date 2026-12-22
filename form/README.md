@@ -226,6 +226,17 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
   `127.0.0.1:8765`, and a connection to that address reaches it instead of the
   bridge, which listens on every address.
+- **tailscaled.** Every link above crosses tailscaled on m1studio1: the pages'
+  frames, the agent's bridge feed (traffic to the computer's own tailnet
+  address goes out through tailscaled and back in) and Caddy's copy of the
+  feed. Its installer, `tailscaled install-system-daemon`, writes a launch
+  daemon with no `ProcessType`, which launchd throttles to priority 20; with
+  builds, simulators and VMs pushing the load past 500, frames then
+  reached the hub seconds late, once up to 100 s. `sudo
+  health/tailscaled-interactive.sh` sets `ProcessType` Interactive and reloads
+  tailscaled (the tailnet drops for a few seconds, so run it between rows;
+  `--undo` takes it back). Running the installer again, as a Tailscale upgrade
+  does, removes the key; `row health` then says so on its tailnet line.
 - **launchd.** `launchd/com.m1studio1.rowformhub.plist` (the hub, KeepAlive,
   `ProcessType` Interactive: without it launchd throttles a job and its child
   processes to a low priority, and on a busy computer the live pose model fell

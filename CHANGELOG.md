@@ -1,5 +1,23 @@
 # row_tracker — Changelog
 
+## 2026-12-22 — tailscaled at the normal priority (`row health` tailnet line)
+
+Files: health/, AGENTS.md, form/README.md, CHANGELOG.md
+
+Every link of the rowing chain on the bridge's computer crosses tailscaled, and
+its installer leaves it a launchd daemon throttled to priority 20. With other
+work pushing the load past 500, camera frames reached the hub seconds late.
+
+- `sudo health/tailscaled-interactive.sh` gives tailscaled's launch daemon
+  `ProcessType` Interactive and reloads it (the tailnet drops for a few
+  seconds, so run it between rows); `--undo` takes it back.
+- `row health` has a tailnet line: tailscaled's launchd class and round trips
+  through it beside the LAN address. It names a throttled tailscaled, and the
+  fix, when a Tailscale upgrade rewrites the plist without the key.
+
+Verified: `npm run test:health`, and two-camera-shaped streams through the
+tailnet before and after the change at load 300 to 1,000.
+
 ## 2026-12-21 — chain health check (`row health`)
 
 Files: health/, row.sh, package.json, AGENTS.md, CHANGELOG.md

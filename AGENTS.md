@@ -27,8 +27,12 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   the README's Camera hub section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
   pose tracks in `form/tests/fixtures/`, no camera needed.
 - `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
-  live chain (PM5 link, bridge, db writes, /obs/ws, Caddy, row_tracker/Slack,
-  camera hub) and names the first broken one; run it on the bridge's computer.
+  live chain (PM5 link, bridge, db writes, tailnet, /obs/ws, Caddy,
+  row_tracker/Slack, camera hub) and names the first broken one; run it on the
+  bridge's computer. Every link crosses tailscaled, which its installer leaves a
+  throttled launchd daemon (priority 20) that held frames seconds late under
+  load; `sudo health/tailscaled-interactive.sh` gives it ProcessType
+  Interactive (the reload drops the tailnet a few seconds: between rows only).
   Its probes only read (Slack `auth.test`, `git ls-remote`, read-only db). Local
   settings such as `ROW_PUBLIC_URL` go in the git-ignored `.env.health`; the
   module docstring lists them. Tests: `npm run test:health`, on readings
