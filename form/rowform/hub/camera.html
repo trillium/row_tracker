@@ -31,7 +31,7 @@
     <dt>sent</dt><dd id="sent">-</dd>
     <dt>codec</dt><dd id="codec">-</dd>
     <dt>pose</dt><dd id="pose">-</dd>
-    <dt>posture</dt><dd id="posture">-</dd>
+    <dt>torso</dt><dd id="posture">-</dd>
   </dl>
 </main>
 
@@ -387,7 +387,7 @@ function showHint(text) { $('hint').hidden = !text; $('hint').textContent = text
 // Hinge: the shoulder-to-hip line from vertical, + toward the feet.
 function showPosture(p) {
   $('posture').textContent = p && p.hinge != null
-    ? `torso ${Math.abs(Math.round(p.hinge))}° ${p.hinge >= 0 ? 'forward' : 'back'}` : '-';
+    ? `${Math.abs(Math.round(p.hinge))}° ${p.hinge >= 0 ? 'forward' : 'back'}` : '-';
 }
 function paint() {
   if (!up) return state('Cannot reach the camera hub; trying again…', 'bad');
