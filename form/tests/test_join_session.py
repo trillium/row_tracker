@@ -1,5 +1,8 @@
 """Intent (ROT-26): a new session format rowform-session/2 holds, per stroke, the PM5 fields and each view's
-measures and verdicts, linked to the bridge session id; `row form report` and the daily row line read it."""
+measures and verdicts, linked to the bridge session id; `row form report` and the daily row line read it.
+Intent (joined report counts only the strokes the PM5 counted): on a row with PM5 strokes, the report and
+the daily line count and judge only the camera strokes the PM5 also counted and show the others apart; a
+row with no PM5 strokes keeps counting every camera stroke."""
 
 import json
 import re
@@ -60,6 +63,8 @@ def test_the_side_views_seven_verdicts_are_the_same_with_or_without_the_other_vi
 def test_without_the_front_view_or_pm5_strokes_the_row_still_joins_and_says_what_is_missing():
     _, _, session = joined(with_front=False, with_pm5=False)
     data = session.to_dict()
+    assert len(data["strokes"]) == data["summary"]["strokes"] == 8  # every camera stroke still counts
+    assert data["summary"]["counted_by"] == "camera" and data["camera_only"] == []
     assert all(s["pm5"] is None for s in data["strokes"])
     assert data["bridge_session"] is None
     assert data["sync"]["front45_offset"] is None
@@ -86,7 +91,7 @@ def test_report_and_daily_line_read_the_joined_session(tmp_path):
     assert "PM5 session: 38" in text
     assert re.search(r"Front-left camera: stamps \+12\d ms", text)
     assert "PM5 lag: +0.45 s from the catch" in text
-    assert "8 matched to a PM5 stroke" in text
+    assert "8 complete strokes matched to a PM5 stroke" in text
     assert "PM5 stroke 100: drive 0.9 s" in text
     assert "10 Level hands" in text
 
@@ -94,6 +99,35 @@ def test_report_and_daily_line_read_the_joined_session(tmp_path):
     line = daily.summary_line(sessions, day)
     assert line.startswith("Form: 0/8 strokes passed every rule")  # the Navy clips are mistake demonstrations
     assert "(side + front-left views; 8 matched to the PM5)" in line
+
+
+def test_camera_strokes_the_pm5_never_counted_are_left_out_of_the_count_and_the_verdicts_and_shown_apart(tmp_path):
+    side = navy_row()
+    catches = catches_of(side)
+    # The PM5 counts six of the camera's eight strokes: never the third or the sixth.
+    counted = [c for i, c in enumerate(catches) if i not in (2, 5)]
+    pm5 = [PM5Stroke.from_message(m) for m in pm5_messages(counted, LAG)]
+    session = join_row(side, second_camera(symmetric_front(side), OFFSET), pm5)
+    data = json.loads(save(session, tmp_path / "sessions").read_text())
+
+    assert [s["number"] for s in data["strokes"]] == [1, 2, 3, 4, 5, 6]
+    assert [s["pm5"]["stroke"] for s in data["strokes"]] == [100, 101, 102, 103, 104, 105]
+    assert data["summary"]["strokes"] == 6 and data["summary"]["counted_by"] == "pm5"
+    for rule in data["summary"]["rules"].values():
+        assert rule["pass"] + rule["fail"] + rule["skip"] == 6
+    t0 = float(side.meta["t0"])
+    assert [x["t_catch"] for x in data["camera_only"]] == pytest.approx([catches[2] - t0, catches[5] - t0], abs=0.01)
+    assert data["summary"]["camera_only"] == 2
+    assert all("rules" not in x for x in data["camera_only"])
+
+    text = render(data)
+    assert "6 complete strokes matched to a PM5 stroke; 2 camera strokes the PM5 did not count listed apart" in text
+    assert "Left out and not judged, 2 camera strokes the PM5 did not count:" in text
+    assert "0 of 6 strokes passed" in text
+    line = daily.summary_line(tmp_path / "sessions", data["recorded_at"][:10])
+    assert line.startswith("Form: 0/6 strokes passed every rule")
+    assert line.endswith("(side + front-left views; 6 matched to the PM5, "
+                         "2 camera strokes the PM5 did not count left out)")
 
 
 def test_a_session_of_the_first_format_still_reads(tmp_path):
@@ -121,7 +155,7 @@ def test_row_form_join_writes_the_session_and_report_prints_it(tmp_path):
                               capture_output=True, text=True, check=True, env=env).stdout
 
     out = run("join", tmp_path / "side.pose.csv", "--front", tmp_path / "front.pose.csv", "--pm5", strokes)
-    assert "8 matched to a PM5 stroke" in out and "Saved" in out
+    assert "8 complete strokes matched to a PM5 stroke" in out and "Saved" in out
     saved = list(sessions.glob("*-hub-joined.json"))
     assert len(saved) == 1
     assert json.loads(saved[0].read_text())["bridge_session"] == 38

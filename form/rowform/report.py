@@ -208,6 +208,10 @@ def _front_cell(stroke: dict, key: str, width: int, c: dict[str, str]) -> str:
     return _cell(status, width, c)
 
 
+def _left_out(n: int) -> str:
+    return f"{n} camera stroke{'' if n == 1 else 's'} the PM5 did not count"
+
+
 def render_joined(session: dict, detail: bool = False, color: bool = False) -> str:
     """Text report for a `rowform-session/2` row: the PM5 stroke and both views' verdicts per stroke."""
     from .join.front import FRONT_RULES
@@ -221,9 +225,16 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
     if session.get("bridge_session") is not None:
         lines.append(f"PM5 session: {session['bridge_session']}")
     pm5 = sync.get("pm5", {})
-    lines.append(f"Side camera: {cam['side']} side toward the camera, {cam['seconds']:g} s analysed, "
-                 f"{summary['strokes']} complete stroke{'' if summary['strokes'] == 1 else 's'}, "
-                 f"{summary['matched_to_pm5']} matched to a PM5 stroke")
+    left_out = session.get("camera_only", [])
+    side_line = (f"Side camera: {cam['side']} side toward the camera, {cam['seconds']:g} s analysed, "
+                 f"{summary['strokes']} complete stroke{'' if summary['strokes'] == 1 else 's'}")
+    if summary.get("counted_by") == "pm5":
+        side_line += " matched to a PM5 stroke"
+        if left_out:
+            side_line += f"; {_left_out(len(left_out))} listed apart"
+    else:
+        side_line += f", {summary['matched_to_pm5']} matched to a PM5 stroke"
+    lines.append(side_line)
     off = sync.get("front45_offset")
     if off:
         lines.append(f"Front-left camera: stamps {off['offset_s'] * 1000:+.0f} ms against the side camera "
@@ -254,6 +265,13 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
             row += "   " + _front_cell(s, key, 9, c)
         row += f"{c['grn']}PASS{c['rst']}" if s["passed"] else f"{c['red']}FAIL{c['rst']}"
         lines.append(row)
+
+    if left_out:
+        lines.append("")
+        lines.append(f"Left out and not judged, {_left_out(len(left_out))}:")
+        lines.append(f"  {'Time':<8}{'Rate':<6}Length")
+        for x in left_out:
+            lines.append(f"  {_clock(x['t_catch']):<8}{x['rate_spm']:<6g}{x['length_cm']:g} cm")
 
     lines.append("")
     lines.append(f"{summary['passed']} of {summary['strokes']} strokes passed every judged rule in every view.")

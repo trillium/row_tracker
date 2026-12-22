@@ -60,8 +60,9 @@ def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
                        side_name=tracks["side"][0].name, front_name=front[0].name if front else "",
                        posture=read_posture(tracks["side"][0]))
     path = save(session, job.sessions_dir)
-    log.info("joined row saved: %s (%d strokes, %d matched to the PM5)", path.name, len(session.strokes),
-             session.summary()["matched_to_pm5"])
+    summary = session.summary()
+    log.info("joined row saved: %s (%d strokes, %d matched to the PM5, %d camera strokes the PM5 did not count "
+             "left out)", path.name, len(session.strokes), summary["matched_to_pm5"], summary["camera_only"])
     return path
 
 
