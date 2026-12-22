@@ -269,6 +269,11 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
         colour = c["grn"] if r["fail"] == 0 else c["red"]
         lines.append(f"  {number:<2} {title:<18} {colour}{tally}{c['rst']}")
 
+    posture = posture_lines([s["views"]["side"] for s in strokes])
+    if posture:
+        lines.append("")
+        lines += posture
+
     if detail:
         lines.append("")
         lines.append("Stroke detail:")
@@ -291,6 +296,8 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
                         f"{x['name']} {('-' if x['value'] is None else format(x['value'], 'g'))} "
                         f"(want {x['target']}){'' if x['ok'] else ' X'}" for x in r["checks"])
                     lines.append(f"    {r['number']} {r['title']}: {'pass' if r['status'] == 'pass' else 'FAIL'} - {checks}")
+            if side.get("posture"):
+                lines.append("    " + stroke_posture_line(side["posture"]))
     else:
         lines.append("")
         lines.append(f"{c['dim']}Run with --detail for every measured value.{c['rst']}")

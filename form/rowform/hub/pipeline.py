@@ -30,7 +30,6 @@ import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -39,7 +38,7 @@ from .. import head, moments
 from ..framing import Framing
 from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
-from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
+from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
 from .video import FrameDecoder
@@ -104,12 +103,6 @@ class TrackSink:
         return PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
                          track.width, track.height, {**track.meta, **meta}, track.back[order])
 
-    def track(self, **meta: str) -> PoseTrack | None:
-        """The track so far, in time order; None before the first picture."""
-        if self._builder is None or len(self._builder) == 0:
-            return None
-        return self._ordered(self._builder.build(), **meta)
-
     def tail(self, seconds: float) -> PoseTrack | None:
         """The last `seconds` of the track so far, for the live join; None before the first frame."""
         if self._builder is None or len(self._builder) == 0:
@@ -117,9 +110,9 @@ class TrackSink:
         return self._ordered(self._builder.build_tail(seconds))
 
     def write(self, path: Path, **meta: str) -> bool:
-        track = self.track(**meta)
-        if track is None:
+        if self._builder is None or len(self._builder) == 0:
             return False
+        track = self._ordered(self._builder.build(), **meta)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
         write_csv(track, tmp)
@@ -430,10 +423,11 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     if not sink.write(paths.track):
         raise RuntimeError(f"nothing could be decoded from {paths.spool.name}")
     if meta["view"] == "side":
-        # The side view sees the whole back: the per-stroke record and the moments to ask about come from it.
-        # Both read the spool's track while the film still exists, before retention may delete it.
-        track = sink.track()
-        for step in (save_side_session, save_moments):
+        # The side view sees the whole back: each stroke's posture and the moments to ask about come from it.
+        # Both read the film while it still exists, before retention may delete it, and the track as saved,
+        # which the row's joined session reads after them (rowform.hub.rowjoin) and finds the same strokes in.
+        track = read_csv(paths.track)
+        for step in (save_side_posture, save_moments):
             try:
                 step(track, paths, sessions_dir)
             except Exception:  # the track is safe on disk; one step failing must not lose the rest
@@ -451,13 +445,13 @@ def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarr
             yield (when - t0_ms) / 1000.0, image
 
 
-def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
-    """Scores the side view's strokes, posture included, as `row form track` would, with the necks read
-    again by RTMPose whole-body from the film (rowform.head), and saves the session beside the track. None
-    when the row had no stroke the video could see."""
+def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+    """Each stroke's posture, its neck read again by RTMPose whole-body from the film (rowform.head), kept
+    beside the track for the row's joined session (rowform.join.session.read_posture). None when the row had
+    no stroke the video could see."""
+    from ..join.session import save_posture
     from ..kinematics import compute
     from ..rules import score
-    from ..session import Session, camera_info, save, view_warnings
     from ..strokes import segment
 
     k = compute(track)
@@ -470,15 +464,9 @@ def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Pat
     try:
         head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0),
                           head.Reader())
-    except Exception:  # the strokes are still worth saving with the track's own necks
+    except Exception:  # the posture is still worth keeping with the track's own necks
         log.exception("RTMPose could not read the necks of %s", paths.spool.name)
-    recorded_at = datetime.fromtimestamp(float(track.meta["t0"])).astimezone().isoformat(timespec="seconds")
-    # session.save names the file from the time and the source: this one lands beside the track, as
-    # <stamp>-hub-side.json next to <stamp>-hub-side.pose.csv.
-    session = Session(recorded_at=recorded_at, source="hub-side",
-                      model=track.meta.get("model", ""), camera=camera_info(k), strokes=results,
-                      warnings=view_warnings(k, len(results)))
-    return save(session, sessions_dir)
+    return save_posture(results, paths.track)
 
 
 def save_moments(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:

@@ -300,9 +300,10 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
   keeps it. A stream whose re-score failed, or that a restart interrupted, is
   kept and re-scored when the hub next starts. All of it stays out of git.
-  After the side view's re-score the hub also saves its scored session
-  (`<time>-hub-side.json`, as `row form track` would) with each stroke's
-  posture, its neck read again by RTMPose (Posture above).
+  After the side view's re-score the hub keeps each stroke's posture, its
+  neck read again by RTMPose (Posture above), in
+  `<time>-hub-side.posture.json`, where the row's joined session takes it
+  from (Joining a row with the PM5 below).
 - **Back check.** The side view's re-score looks for moments a hand stayed on
   the lower back (`rowform.moments`): held 2 s, or 0.75 s when the back's curve
   in the 20 s before was 3° rounder than the row's usual. Each moment keeps a
@@ -368,8 +369,9 @@ The hub keeps the bridge's `{"type": "stroke"}` messages of each row beside its 
 (`sessions/<time>-hub-pm5.strokes.jsonl`) and, once the re-score is done, writes
 `sessions/<time>-hub-joined.json`, which `row form report`, `row form today` and the `row`
 report line read. One stroke in it holds the PM5's fields, the side view's seven verdicts and
-the front-left view's three, and the bridge's session id. `row form join` does the same by hand
-from saved tracks.
+posture (Posture above) and the front-left view's three verdicts, and the bridge's session id.
+`row form join` does the same by hand from saved tracks, taking the posture kept beside the side
+track where there is one.
 
 - **Capture offset.** Each camera keeps a fixed error of its own (encoder, network, which
   clock its stamps follow) that the page's pings cannot see. `rowform.join.offsets` lines up the

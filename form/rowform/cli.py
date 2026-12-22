@@ -191,14 +191,14 @@ def cmd_today(args: argparse.Namespace) -> None:
 
 def cmd_join(args: argparse.Namespace) -> None:
     from .join.pm5 import read_strokes
-    from .join.session import join_row, save as save_joined
+    from .join.session import join_row, read_posture, save as save_joined
 
     side = read_csv(args.side)
     front = read_csv(args.front) if args.front else None
     pm5 = read_strokes(args.pm5) if args.pm5 else []
     try:
         session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
-                           front_name=Path(args.front).name if args.front else "")
+                           front_name=Path(args.front).name if args.front else "", posture=read_posture(args.side))
     except ValueError as exc:
         raise SystemExit(str(exc))
     data = session.to_dict()
