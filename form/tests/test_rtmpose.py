@@ -1,0 +1,171 @@
+"""The side view's pose reader. A rower whose back runs off the picture's edge at the finish is still read,
+where MediaPipe's full model reads nobody; an empty room is nobody; and the centimetre scale survives, though
+RTMPose gives no world coordinates of its own.
+
+The picture is a frame of the Navy rowing video at the finish (fixtures/README.md). Its true points are the
+heavy MediaPipe track of the same video, which sees the whole body."""
+
+import hashlib
+import zipfile
+
+import numpy as np
+import pytest
+
+from conftest import FIXTURES
+from rowform import rtmpose
+from rowform.kinematics import compute
+from rowform.rtmpose import RTMPoseExtractor, body_box, model_file
+from rowform.track import JOINT_NAMES, TrackBuilder, read_csv
+
+FINISH_S = 4.8  # the picture's time in navy-demo-stroke, which is filmed at twice its size
+NEAR = ["right_shoulder", "right_elbow", "right_wrist", "right_hip", "right_knee", "right_ankle"]
+
+
+@pytest.fixture(scope="module")
+def finish():
+    import cv2
+
+    track = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
+    return cv2.imread(str(FIXTURES / "navy-finish.jpg")), track.xy[np.argmin(np.abs(track.t - FINISH_S))] / 2
+
+
+def off_by(row, truth, names, cut=0):
+    """How far each point is from its true place, in pixels, in a picture whose left `cut` pixels are gone."""
+    idx = [JOINT_NAMES.index(n) for n in names]
+    return np.linalg.norm(row[idx, :2] + [cut, 0] - truth[idx], axis=1)
+
+
+# -- the real model ---------------------------------------------------------------
+def test_the_rower_is_read_with_the_back_at_the_pictures_edge(finish):
+    image, truth = finish
+    with RTMPoseExtractor() as reader:
+        for cut in (0, 100, 150):  # the back starts at 105: at 150 it is out of the picture
+            for i in range(3):  # the first picture is read whole, the next in a box around the body
+                row = reader.process(cut + i / 30, image[:, cut:])
+            assert off_by(row, truth, NEAR, cut).max() < 35, cut  # the torso is 145 pixels long
+            assert off_by(row, truth, ["right_hip", "right_knee", "right_ankle"], cut).max() < 12, cut
+            assert (row[[JOINT_NAMES.index(n) for n in NEAR], 2] > 0.6).all()
+
+
+def test_an_empty_room_is_nobody(finish):
+    image, _ = finish
+    with RTMPoseExtractor() as reader:
+        assert reader.process(0.0, image[:300, 560:760]) is None  # wall and doors, no person
+        assert reader.process(0.1, np.full((720, 1280, 3), 30, np.uint8)) is None
+
+
+# -- following the rower ----------------------------------------------------------
+class FakeModel:
+    """Answers with the points and scores it is given, and remembers the box of each picture."""
+
+    def __init__(self):
+        self.points = np.column_stack([np.linspace(300, 500, 26), np.linspace(200, 420, 26)])
+        self.scores = np.full(26, 0.8)
+        self.boxes = []
+
+    def __call__(self, image, bboxes):
+        self.boxes.append([round(v) for v in bboxes[0]])
+        return self.points[None], self.scores[None]
+
+
+WHOLE = [0, 0, 1280, 720]
+PICTURE = np.zeros((720, 1280, 3), np.uint8)
+
+
+def nobody(t, image):
+    return None
+
+
+def test_a_lost_rower_is_looked_for_where_they_were_then_everywhere():
+    model = FakeModel()
+    reader = RTMPoseExtractor(read=model, scale=nobody)
+    body = [300, 200, 500, 420]
+    assert reader.process(0.0, PICTURE) is not None
+    assert reader.process(0.1, PICTURE) is not None
+    model.scores = np.full(26, 0.1)  # a hand in front of the lens, or the finish out of the picture
+    assert reader.process(0.2, PICTURE) is None
+    assert reader.process(1.0, PICTURE) is None
+    assert reader.process(1.3, PICTURE) is None
+    model.scores = np.full(26, 0.8)
+    assert reader.process(1.4, PICTURE) is not None
+    assert reader.process(1.5, PICTURE) is not None
+    assert model.boxes == [WHOLE, body, body, body, WHOLE, WHOLE, body]
+
+
+def test_the_box_keeps_legs_the_model_is_not_sure_of():
+    """On the real side camera the shins score just under a sure point; a box without them cut the legs off."""
+    points = np.column_stack([np.full(26, 100.0), np.arange(26) * 10.0])
+    scores = np.where(np.arange(26) < 13, 0.7, 0.1)
+    scores[15] = 0.25  # an ankle
+    assert body_box(points, scores) == [100.0, 0.0, 100.0, 150.0]
+    scores[5:] = 0.25  # only the face is sure: not a body
+    assert body_box(points, scores) is None
+
+
+def test_joints_are_the_models_points_of_the_same_name():
+    model = FakeModel()
+    row = RTMPoseExtractor(read=model, scale=nobody).process(0.0, PICTURE)
+    # Halpe26 numbers: left before right, body as in COCO, then big toes 20 and 21, heels 24 and 25.
+    want = {"nose": 0, "left_shoulder": 5, "right_wrist": 10, "left_hip": 11, "right_ankle": 16,
+            "left_foot_index": 20, "right_heel": 25}
+    for name, i in want.items():
+        assert row[JOINT_NAMES.index(name), :2] == pytest.approx(model.points[i])
+
+
+def test_the_centimetre_scale_comes_from_a_mediapipe_reading_every_two_seconds():
+    """RTMPose gives no world coordinates, and without any a track has no centimetres and no strokes."""
+    source = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
+    asked = []
+
+    def mediapipe(t, image):
+        asked.append(round(t, 2))
+        i = int(np.argmin(np.abs(source.t - t)))
+        return np.column_stack([source.xy[i], source.vis[i], source.world[i]])
+
+    model = FakeModel()
+    reader = RTMPoseExtractor(read=model, scale=mediapipe)
+    built = TrackBuilder(source.width, source.height)
+    for i, t in enumerate(source.t):
+        for j, name in enumerate(JOINT_NAMES):
+            model.points[rtmpose.HALPE26[name]] = source.xy[i, j]
+        built.add(t, reader.process(float(t), PICTURE))
+    track = built.build()
+    assert len(asked) == 6 and np.diff(asked).min() >= 2.0  # 10.5 seconds
+    assert np.isfinite(track.world[:, 0, 0]).sum() == 6
+    want, got = compute(source, "right"), compute(track, "right")
+    assert got.cm_per_px == pytest.approx(want.cm_per_px, rel=0.1)
+    assert got.lean == pytest.approx(want.lean, abs=0.1, nan_ok=True)
+
+
+# -- the model file ---------------------------------------------------------------
+def published(tmp_path, data=b"weights"):
+    """A model zip as OpenMMLab lays one out, a fetch that copies it, and its hash."""
+    path = tmp_path / "published.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("20230831/some-model/deploy.json", "{}")
+        z.writestr("20230831/some-model/end2end.onnx", data)
+    fetched = []
+
+    def fetch(url, to):
+        fetched.append(url)
+        to.write_bytes(path.read_bytes())
+
+    return fetch, fetched, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_model_is_fetched_once_and_checked(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path / "models"))
+    fetch, fetched, sha = published(tmp_path)
+    url = "https://example.org/sdk/some-model.zip"
+    path = model_file(url, sha, fetch)
+    assert path.read_bytes() == b"weights"
+    assert model_file(url, sha, fetch) == path and fetched == [url]
+    assert [p.name for p in path.parent.iterdir()] == ["some-model.onnx"]  # nothing half-written is left
+
+
+def test_a_model_that_does_not_match_its_hash_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path / "models"))
+    fetch, _, _ = published(tmp_path)
+    with pytest.raises(ValueError, match="sha256"):
+        model_file("https://example.org/sdk/some-model.zip", "0" * 64, fetch)
+    assert not list((tmp_path / "models").iterdir())

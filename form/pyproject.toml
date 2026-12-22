@@ -9,7 +9,13 @@ dependencies = [
     "opencv-contrib-python>=4.9",
     "aiohttp>=3.9",
     "av>=12",
+    "rtmlib>=0.0.16",
 ]
+
+[tool.uv]
+# rtmlib asks for opencv-python beside opencv-contrib-python (which MediaPipe needs); both install the
+# same cv2 package, so whichever lands last decides which OpenCV runs. contrib holds all of it.
+exclude-dependencies = ["opencv-python"]
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]

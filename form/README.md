@@ -17,7 +17,7 @@ row form --help               # every option
 ## Setup
 
 It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
-creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp and PyAV, and downloads the pose
+creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp, PyAV and rtmlib, and downloads the pose
 model (about 30 MB for the heavy model used on videos, 9 MB for the full model
 used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
 
@@ -133,8 +133,8 @@ cell and HX711), or Open Rowing Monitor for the flywheel.
 ## Camera hub (`row form hub`)
 
 A service that takes the laptops' cameras as video, on m1studio1, the computer
-that runs the PM5 bridge; each laptop keeps a web page open, which also reads
-the pose itself on the laptop's GPU and draws it over its own video. It films only while the bridge's `/obs/ws` feed says the PM5 is
+that runs the PM5 bridge; each laptop keeps a web page open, which draws the pose
+over its own video. It films only while the bridge's `/obs/ws` feed says the PM5 is
 connected, and for 60 s after it drops. The hub and the bridge must run on the
 same computer: the bridge stamps each stroke on its own clock, and the hub stamps
 each frame on the same clock, so the two line up without an offset.
@@ -173,30 +173,43 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   otherwise the time the page received the frame. `capture_delay` in
   `/api/status` gives that basis and the mean capture-to-stamp delay in ms (null
   on the arrival basis, where it is not measured).
-- **Pose.** Live, each page runs the same MediaPipe `full` model in its own
+- **Side view.** The hub reads it itself, live and in the re-score, with RTMPose
+  (`rowform.rtmpose`: RTMPose-m through rtmlib, on the Mac's GPU through Core ML,
+  about 10 ms a picture on m1studio1), and its page loads no model. On real rows
+  MediaPipe loses the rower there: its `full` model found the body in under half
+  the pictures of eight stretches of rowing and had it in the right place in about
+  a fifth, because it scores the body under its own cut-off in that dim view, and
+  at the finish the back runs off the picture's edge; the `heavy` model finds a
+  body in nine pictures in ten, but in the wrong place at most finishes. RTMPose
+  read 97 to 100% of them, 97% in the right place. RTMPose has no world
+  coordinates, so MediaPipe `full` still reads one picture every 2 s for the
+  centimetre scale, and only those frames of the track carry any. Its published
+  model is fetched once into the model cache and checked against a pinned
+  SHA-256. `/api/status` shows `pose_source: hub` for this view.
+- **Pose.** Live, the 45-degree page runs MediaPipe's `full` model in its own
   browser (MediaPipe Tasks for web in a worker, on the GPU through WebGL, or the
   CPU without it), draws the result over its video at once, and sends the hub
   the 33 landmarks of each frame it read, stamped like the frame. The hub writes
   them as that view's live track and runs no model of its own for it. The hub's
-  own `full` process is each view's fallback: it starts for a view whose page
-  sends no landmarks (an older page, `?pose=hub`, a browser whose model failed
-  to load or stopped answering for 5 s), whose first landmarks have not come
-  15 s after the cameras came on, or whose landmarks stop for 2 s while its
-  frames keep coming; it reads that view's frames from the next keyframe and
+  own `full` process is that view's fallback: it starts when the page sends no
+  landmarks (an older page, `?pose=hub`, a browser whose model failed to load
+  or stopped answering for 5 s), when its first landmarks have not come 15 s
+  after the cameras came on, or when they stop for 2 s while its frames keep
+  coming; it reads that view's frames from the next keyframe and
   sends its pose back to the page; while the page's own model still runs, the
   view goes back to it as soon as its landmarks come again. The hub's process
   runs the model on the newest picture it has: when the model is slower than
   the camera, it decodes the pictures that piled up (from the last keyframe)
   and skips the model on all but the last, so the overlay lags by one model
-  run, not by a queue. With a core to itself on m1studio1 (Apple M1 Max) the
-  model takes about 18 ms a picture, so two views at 30 fps fit; the live track
+  run, not by a queue. With a core to itself on m1studio1 (Apple M1 Max)
+  `full` takes about 18 ms a picture, so both views at 30 fps fit; the live track
   has gaps only when it cannot. A warning in the log, `Using NORM_RECT without
   IMAGE_DIMENSIONS is only supported for the square ROI`, is MediaPipe's own
   for any picture that is not square, and harmless. Either model loses a rower
   who leaves the picture or sits in the dark: keep the whole body, from the
   catch to the layback at the finish, in frame, and light it. The video still
   goes to the hub either way: once the cameras go off, a low-priority process
-  re-scores the whole stream with `heavy`. The hub serves the browser's files
+  re-scores the whole stream, with `heavy` for this view. The hub serves the browser's files
   itself under `/pose/<version>/`: MediaPipe Tasks for web, fetched once from
   npm and checked against the integrity hash npm publishes, and the cached
   `.task` model.
@@ -266,4 +279,5 @@ npm run test:form   # uv run --project form pytest form
 
 The tests run on pose tracks read from a public-domain U.S. Navy rowing video
 (`tests/fixtures/README.md`), so they need no camera or video. The hub's pipeline tests
-run MediaPipe's full model on rendered H.264 pictures (the model downloads once).
+run MediaPipe's full model on rendered H.264 pictures, and the side view's tests run
+RTMPose on a still of the Navy video (each model downloads once).

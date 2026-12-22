@@ -349,7 +349,7 @@ async def test_the_link_flag_in_a_strokes_message_also_drives_the_cameras():
 async def test_a_page_reading_its_own_pose_leaves_the_hubs_model_idle(client, hub):
     """The ask: the laptop's browser shares the pose work. Its frames are still filmed, for the re-score
     after the row, but the hub's model reads none of them, and its landmarks land on the hub's clock."""
-    ws = await browser_page(client, "side")
+    ws = await browser_page(client, "front45")
     real_ms = time.time() * 1000.0
     for i in range(3):
         await send_frame(ws, real_ms + i * 33.3 + PAGE_AHEAD_MS, KP[i])
@@ -374,8 +374,9 @@ async def test_a_page_that_says_nothing_of_its_pose_is_read_by_the_hub(client, h
 
 
 async def test_the_hub_reads_a_view_whose_page_stops_sending_landmarks(client, hub, monkeypatch):
-    """The hub stays each view's fallback: the side page's landmarks stop, so the hub reads the side view
-    and tells that page; the front page keeps reading its own."""
+    """The hub is the fallback of a view its page reads: one page's landmarks stop, so the hub reads that
+    view and tells that page; the other page keeps reading its own."""
+    monkeypatch.delitem(server.HUB_MODELS, "side")  # two views read by their pages, to tell one from the other
     monkeypatch.setattr(server, "POSE_STALL_S", 0.3)
     side, front = await browser_page(client, "side"), await browser_page(client, "front45")
     await send_frame(side, page_now(), KP[0])
@@ -393,9 +394,33 @@ async def test_the_hub_reads_a_view_whose_page_stops_sending_landmarks(client, h
     await front.close()
 
 
+async def test_the_side_view_is_the_hubs_whatever_its_page_says(client, hub):
+    """From the side the browser's model finds the rower in under half the pictures, so the hub reads that view.
+    A page opened before that was so may still read it: its landmarks never reach the track or the bridge."""
+    sent = []
+    hub.pose_out = lambda view, message: sent.append(view)
+    ws = await browser_page(client, "side")
+    for i in range(3):
+        await send_frame(ws, page_now(), KP[i])
+    assert (await next_of(ws, "pose_source"))["source"] == "hub"
+    await asyncio.sleep(0.1)
+    (rec,) = FakeRecording.made
+    assert rec.live == [True, True, True] and rec.poses == [] and sent == []
+    assert (await (await client.get("/api/status")).json())["views"]["side"]["pose_source"] == "hub"
+    await ws.close()
+
+
+async def test_each_page_is_told_whether_the_hub_reads_its_view(client):
+    """The side page then never loads a model of its own, and can say which one reads it."""
+    side = await (await client.get("/camera?view=side")).text()
+    front = await (await client.get("/camera?view=front45")).text()
+    assert "const HUB_MODEL = 'rtmpose-m';" in side
+    assert "const HUB_MODEL = '';" in front
+
+
 async def test_a_page_loading_its_model_gets_a_grace_then_the_hub_reads_it(client, hub, monkeypatch):
     monkeypatch.setattr(server, "POSE_LOAD_GRACE_S", 0.3)
-    ws = await browser_page(client, "side")
+    ws = await browser_page(client, "front45")
     await send_frame(ws, page_now())  # no landmarks yet: the page's model is still loading
     await asyncio.sleep(0.4)
     await send_frame(ws, page_now())
@@ -421,17 +446,17 @@ async def test_the_hubs_pose_reaches_the_page_on_the_pages_own_clock(client, hub
 
 
 async def test_status_shows_who_reads_each_view_and_how_fast(client, hub):
-    ws = await browser_page(client, "side")
+    ws = await browser_page(client, "front45")
     for i in range(3):
         await send_frame(ws, page_now(), KP[i])
     report = {"type": "posestats", "source": "browser", "delegate": "GPU", "per_second": 29.8, "latency_ms": 9,
               "latency_p95_ms": 11, "infer_ms": 9}
     await ws.send_str(json.dumps(report))
     await asyncio.sleep(0.1)
-    side = (await (await client.get("/api/status")).json())["views"]["side"]
-    assert side["pose_source"] == "browser"
-    assert side["pose"]["per_second"] == 0.6  # three landmark sets in the last five seconds
-    assert side["page_pose"] == {k: v for k, v in report.items() if k != "type"}
+    front = (await (await client.get("/api/status")).json())["views"]["front45"]
+    assert front["pose_source"] == "browser"
+    assert front["pose"]["per_second"] == 0.6  # three landmark sets in the last five seconds
+    assert front["page_pose"] == {k: v for k, v in report.items() if k != "type"}
     await ws.close()
 
 
@@ -584,11 +609,11 @@ async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub):
     """The same for a page whose own browser reads the pose: the hub sends the bridge the model's
     joints of the landmarks the page sent, as shares of the page's picture, with its size."""
     bridge, watcher, got = await watched_bridge(hub)
-    ws = await browser_page(client, "side")
+    ws = await browser_page(client, "front45")
     await send_frame(ws, page_now(), KP[0])
     await until(lambda: got)
     (msg,) = got
-    assert {k: msg[k] for k in ("type", "view", "w", "h")} == {"type": "pose", "view": "side", "w": 1280, "h": 720}
+    assert {k: msg[k] for k in ("type", "view", "w", "h")} == {"type": "pose", "view": "front45", "w": 1280, "h": 720}
     lm = KP[0]["lm"]  # 33 landmarks of x, y (shares of the picture), z, visibility
     want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in JOINT_NAMES if lm[4 * JOINTS[name] + 3] > 0.3}
     assert msg["pts"].keys() == want.keys()

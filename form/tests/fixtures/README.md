@@ -35,3 +35,9 @@ sends it, read in the browser by MediaPipe Tasks for web 1.5.0 (the `full`
 pose model, on the GPU). `t` is the page's own clock in milliseconds since the
 epoch; `lm` holds MediaPipe's 33 landmarks as x, y (fractions of the frame), z
 and visibility, `wl` their world x, y, z in metres.
+
+`navy-finish.jpg` is the picture at second 104.8 of the same video, at the
+finish, at half size (960x540): the frame `navy-demo-stroke` has at 4.8 s, so
+that track's points, halved, are where its joints are. Cut 150 pixels off its
+left side and the rower's back runs off the picture, as it does at the finish
+on the rowing side camera; MediaPipe's `full` model then finds nobody.
