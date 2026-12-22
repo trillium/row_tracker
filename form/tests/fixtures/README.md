@@ -41,3 +41,8 @@ finish, at half size (960x540): the frame `navy-demo-stroke` has at 4.8 s, so
 that track's points, halved, are where its joints are. Cut 150 pixels off its
 left side and the rower's back runs off the picture, as it does at the finish
 on the rowing side camera; MediaPipe's `full` model then finds nobody.
+
+`pm5-strokes.jsonl` holds ten `{"type": "stroke"}` messages the PM5 bridge sent on `/obs/ws`
+during one real row (a piece, strokes 230-239): the PM5's own numbers, no body measurements. The
+tests read their arrival delay (arrival time minus PM5 elapsed time) and give it to the PM5 side
+of two-view rows made from the Navy tracks (`tests/rowfixtures.py`).

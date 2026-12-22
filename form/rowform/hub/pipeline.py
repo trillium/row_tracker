@@ -88,16 +88,25 @@ class TrackSink:
             self._builder = TrackBuilder(w, h, meta)
         self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks)
 
-    def write(self, path: Path, **meta: str) -> bool:
-        if self._builder is None or len(self._builder) == 0:
-            return False
-        track = self._builder.build()
+    @staticmethod
+    def _ordered(track: PoseTrack, **meta: str) -> PoseTrack:
         # Landmarks from the browser and from the hub's own model can arrive out of order when a view
         # switches between them mid-row (the hub's model may still be reading frames it queued earlier).
         order = np.argsort(track.t, kind="stable")
         order = order[np.concatenate(([True], np.diff(track.t[order]) > 0))]
-        track = PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
-                          track.width, track.height, {**track.meta, **meta})
+        return PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
+                         track.width, track.height, {**track.meta, **meta})
+
+    def tail(self, seconds: float) -> PoseTrack | None:
+        """The last `seconds` of the track so far, for the live join; None before the first frame."""
+        if self._builder is None or len(self._builder) == 0:
+            return None
+        return self._ordered(self._builder.build_tail(seconds))
+
+    def write(self, path: Path, **meta: str) -> bool:
+        if self._builder is None or len(self._builder) == 0:
+            return False
+        track = self._ordered(self._builder.build(), **meta)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
         write_csv(track, tmp)
@@ -318,6 +327,9 @@ class Recording:
         self._sink.add(capture_ms, shape, landmarks)
         self._sources.add(source)
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
+
+    def tail(self, seconds: float) -> PoseTrack | None:
+        return self._sink.tail(seconds)
 
     def drain(self, forward: bool = True) -> None:
         """Reads what the hub's live process has said; the hub calls it many times a second.

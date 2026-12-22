@@ -19,12 +19,15 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
+from ..join.live import LiveJoin
+from . import CAMERA_URL
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import VIEWS, ProtocolError, unpack
+from .rowjoin import JoinJob, StrokeLog, put_camera, run_join
 from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 
 log = logging.getLogger("rowform.hub")
@@ -33,6 +36,8 @@ PAGE = Path(__file__).with_name("camera.html")
 TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
+VERDICT_EVERY_S = 1.0
+LIVE_WINDOW_S = 25.0  # how much of each track the live verdicts read: a few slow strokes
 DRAIN_S = 0.02  # how often the live processes' poses are read: at most this much is added to the overlay's lag
 # A page that says it reads the pose itself gets this long, from when it said so or the cameras came on,
 # to send its first landmarks (loading the model in the browser), and is then read by the hub's own model
@@ -80,7 +85,7 @@ def _median(values) -> float | None:
 
 class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
-                 recording_factory=Recording, rescorer=start_rescore):
+                 recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
@@ -92,9 +97,13 @@ class Hub:
         # bridge feed, whose /strokes page draws the poses as stick figures.
         self.pose_out: Callable[[str, dict], object] | None = None
         self._pose_out_at: dict[str, float] = {}
-        self._rescore_queue: asyncio.Queue[Path] = asyncio.Queue()
+        self._rescore_queue: asyncio.Queue[Path | JoinJob] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
         self.page_watch_s = PAGE_WATCH_S
+        self.camera_url = camera_url
+        self.live = LiveJoin()
+        self._stroke_log: StrokeLog | None = None  # the PM5's strokes of the row being filmed
+        self._http = None
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -103,31 +112,47 @@ class Hub:
             self._rescore_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
-                       asyncio.create_task(self._page_loop())]
+                       asyncio.create_task(self._page_loop()), asyncio.create_task(self._verdict_loop())]
 
     async def stop(self) -> None:
         await self.close_recordings()
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self._http is not None:
+            await self._http.close()
 
     async def on_gate(self, on: bool) -> None:
         log.info("cameras %s", "on" if on else "off")
         for client in self.clients.values():  # a new stretch of filming: each page's model gets its grace again
             client.pose_since, client.last_kp = time.monotonic(), None
         await self._broadcast({"type": "capture", "on": on})
-        if not on:
+        if on:
+            self.live = LiveJoin()
+            self._stroke_log = StrokeLog(self.sessions_dir, time.time() * 1000.0)
+        else:
             await self.close_recordings()
+
+    def on_stroke(self, msg: dict) -> None:
+        """A stroke the bridge counted: kept for the row's join, and offered to the live verdicts."""
+        if self._stroke_log is not None:
+            self._stroke_log.add(msg)
+        self.live.add_stroke(msg)
 
     async def close_recordings(self) -> None:
         recs, self.recordings = list(self.recordings.values()), {}
         loop = asyncio.get_running_loop()
+        job = JoinJob(self.sessions_dir, strokes=self._stroke_log.path if self._stroke_log and len(self._stroke_log) else None)
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)
                 self._rescore_queue.put_nowait(rec.paths.meta)
+                job.metas[rec.view] = rec.paths.meta
             except Exception:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
+        self._stroke_log = None
+        if job.metas:  # queued behind the re-scores, so the joined session reads the heavy tracks
+            self._rescore_queue.put_nowait(job)
 
     async def _broadcast(self, message: dict) -> None:
         for client in list(self.clients.values()):
@@ -166,6 +191,12 @@ class Hub:
         loop = asyncio.get_running_loop()
         while True:
             meta_path = await self._rescore_queue.get()
+            if isinstance(meta_path, JoinJob):
+                try:
+                    await loop.run_in_executor(None, run_join, meta_path)
+                except Exception:
+                    log.exception("could not join the row; `row form join` can do it from the saved tracks")
+                continue
             try:
                 proc = self._rescorer(meta_path, self.sessions_dir, self.keep)
                 code = await loop.run_in_executor(None, proc.wait)
@@ -173,6 +204,26 @@ class Hub:
                     log.error("re-score of %s failed (exit %s); the live track and stream are kept", meta_path.name, code)
             except Exception:
                 log.exception("re-score of %s could not start", meta_path.name)
+
+    async def _verdict_loop(self) -> None:
+        """About once a second: score the strokes that just finished and send each its verdicts to the bridge."""
+        import aiohttp
+
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(VERDICT_EVERY_S)
+            if not self.gate.on or self.camera_url is None:
+                continue
+            tails = {view: getattr(rec, "tail", lambda s: None)(LIVE_WINDOW_S) for view, rec in self.recordings.items()}
+            try:
+                bodies = await loop.run_in_executor(None, self.live.poll, tails.get("side"), tails.get("front45"))
+            except Exception:
+                log.exception("live verdicts failed")
+                continue
+            if bodies and self._http is None:
+                self._http = aiohttp.ClientSession()
+            for body in bodies:
+                await put_camera(self._http, self.camera_url, body)
 
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:
@@ -433,7 +484,7 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
             log.error("cannot fetch the side view's pose model: %s", exc)
 
     asyncio.get_running_loop().run_in_executor(None, fetch_models)
-    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate)
+    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate, on_stroke=hub.on_stroke)
     hub.pose_out = watcher.send_latest
     await watcher.start()
     reloaded = time.monotonic()

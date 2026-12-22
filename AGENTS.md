@@ -20,7 +20,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The form checker (`row form`) is a Python add-on in `form/`, run through uv;
   `form/README.md` covers usage, rules and layout. Its sessions
   (`form/sessions/`) measure a person's body: git-ignored, never committed or
-  posted. `row form hub` is the laptop camera hub (aiohttp, launchd on m1studio1
+  posted. `row form join` and the hub's end-of-row join (`form/rowform/join/`) write
+  `rowform-session/2`: both camera views and the bridge's PM5 stroke messages per stroke;
+  the hub's live verdicts go to the bridge's tailnet address, never `127.0.0.1:8765`. `row form hub` is the laptop camera hub (aiohttp, launchd on m1studio1
   beside the PM5 bridge, which it must share a computer and clock with; HTTPS by
   `tailscale cert`, never Tailscale Serve; its plist keeps `ProcessType`
   Interactive, since launchd throttles a job without one to priority 20): see

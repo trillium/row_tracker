@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import daily
-from .hub import BRIDGE_FEED, LOCAL_PORT, TLS_PORT
+from .hub import BRIDGE_FEED, CAMERA_URL, LOCAL_PORT, TLS_PORT
 from .kinematics import compute
 from .report import render, stroke_line, stroke_panel, use_color
 from .rules import score
@@ -187,6 +187,23 @@ def cmd_today(args: argparse.Namespace) -> None:
     print(line or f"No form sessions recorded on {day}.")
 
 
+def cmd_join(args: argparse.Namespace) -> None:
+    from .join.pm5 import read_strokes
+    from .join.session import join_row, save as save_joined
+
+    side = read_csv(args.side)
+    front = read_csv(args.front) if args.front else None
+    pm5 = read_strokes(args.pm5) if args.pm5 else []
+    session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
+                       front_name=Path(args.front).name if args.front else "")
+    data = session.to_dict()
+    print(json.dumps(data, indent=1) if args.json else render(data, detail=args.detail, color=use_color()))
+    if not args.no_save:
+        path = save_joined(session, args.sessions_dir)
+        if not args.json:
+            print(f"\nSaved {path}")
+
+
 def cmd_hub(args: argparse.Namespace) -> None:
     import asyncio
     import logging
@@ -204,7 +221,7 @@ def cmd_hub(args: argparse.Namespace) -> None:
 
         rescore(Path(args.target), sessions, keep=args.keep)
     else:
-        hub = server.Hub(sessions, keep=args.keep)
+        hub = server.Hub(sessions, keep=args.keep, camera_url=None if args.no_verdicts else args.camera_url)
         try:
             asyncio.run(server.serve(hub, args.bridge, args.port, args.tls_port, args.local_only))
         except KeyboardInterrupt:
@@ -291,6 +308,15 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--detail", action="store_true")
     rp.set_defaults(func=cmd_report)
 
+    jn = sub.add_parser("join", help="join a row's side and front-left pose tracks with the PM5's strokes")
+    jn.add_argument("side", help="the side view's .pose.csv from the hub")
+    jn.add_argument("--front", help="the front-left view's .pose.csv from the hub")
+    jn.add_argument("--pm5", help="the row's stroke messages (.strokes.jsonl, saved by the hub)")
+    jn.add_argument("--json", action="store_true", help="print the session as JSON instead of the report")
+    jn.add_argument("--detail", action="store_true")
+    jn.add_argument("--no-save", action="store_true", help="do not save the session")
+    jn.set_defaults(func=cmd_join)
+
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
     td.set_defaults(func=cmd_today)
@@ -303,6 +329,9 @@ def build_parser() -> argparse.ArgumentParser:
     hb.add_argument("--port", type=int, default=LOCAL_PORT, help="loopback port (default 8767)")
     hb.add_argument("--tls-port", type=int, default=TLS_PORT, help="HTTPS port on the tailnet address (default 8766)")
     hb.add_argument("--bridge", default=BRIDGE_FEED, help="the bridge feed that says the PM5 is connected")
+    hb.add_argument("--camera-url", default=CAMERA_URL,
+                    help="where each stroke's live verdicts go: the bridge's PUT /api/form/camera on its tailnet address")
+    hb.add_argument("--no-verdicts", action="store_true", help="send no live verdicts to the bridge")
     hb.add_argument("--local-only", action="store_true", help="no HTTPS port")
     hb.set_defaults(func=cmd_hub)
     return p
@@ -310,7 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)
