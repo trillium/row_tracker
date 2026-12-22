@@ -22,7 +22,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   (`form/sessions/`) measure a person's body: git-ignored, never committed or
   posted. `row form hub` is the laptop camera hub (aiohttp, launchd on m1studio1
   beside the PM5 bridge, which it must share a computer and clock with; HTTPS by
-  `tailscale cert`, never Tailscale Serve): see the README's Camera hub section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
+  `tailscale cert`, never Tailscale Serve; its plist keeps `ProcessType`
+  Interactive, since launchd throttles a job without one to priority 20): see
+  the README's Camera hub section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
   pose tracks in `form/tests/fixtures/`, no camera needed.
 - `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
   live chain (PM5 link, bridge, db writes, /obs/ws, Caddy, row_tracker/Slack,

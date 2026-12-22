@@ -144,7 +144,16 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
   sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
-  drops and capture delay, and the load average.
+  drops and capture delay, and the load average, and where a pose's time goes:
+  `frame_size` and `frame_bytes` (median), `transit_ms` (the page's stamp to the
+  hub: on the arrival basis, the page's encoder plus the network),
+  `capture_delay.encode_ms` (the page's own encoder time), and under `live` the
+  pose process's last two seconds: `model_fps`, `model_ms` (median and p95),
+  `decode_ms`, `queue_ms` (waiting for the pose process), `pose_lag_ms` (the
+  page's stamp to a finished pose), `detected` (the share of model runs that
+  found a person), and `received` and `skipped` since the camera started.
+  The page itself shows how many poses arrive each second and how far behind
+  the camera they are.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the lowest round trip of the last 20 and puts every
   frame's stamp on its own clock, the hub computer's. Each time a camera starts,
@@ -153,7 +162,18 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   otherwise the time the page received the frame. `capture_delay` in
   `/api/status` gives that basis and the mean capture-to-stamp delay in ms (null
   on the arrival basis, where it is not measured).
-- **Pose.** One MediaPipe `full` process per camera live; once the cameras go
+- **Pose.** One MediaPipe `full` process per camera live. It runs the model on
+  the newest picture it has: when the model is slower than the camera, it
+  decodes the pictures that piled up (from the last keyframe) and skips the
+  model on all but the last, so the overlay lags by one model run, not by a
+  queue. With a core to itself on m1studio1 (Apple M1 Max) the model takes
+  about 18 ms a picture, so two views at 30 fps fit; the live track has gaps
+  only when it cannot. A warning
+  in the log, `Using NORM_RECT without IMAGE_DIMENSIONS is only supported for
+  the square ROI`, is MediaPipe's own for any picture that is not square, and
+  harmless. The model loses a rower who leaves the picture or sits in the dark:
+  keep the whole body, from the catch to the layback at the finish, in frame,
+  and light it. Once the cameras go
   off, a low-priority process re-scores the whole stream with `heavy`.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
@@ -174,7 +194,10 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
   `127.0.0.1:8765`, and a connection to that address reaches it instead of the
   bridge, which listens on every address.
-- **launchd.** `launchd/com.m1studio1.rowformhub.plist` (the hub, KeepAlive) and
+- **launchd.** `launchd/com.m1studio1.rowformhub.plist` (the hub, KeepAlive,
+  `ProcessType` Interactive: without it launchd throttles a job and its child
+  processes to a low priority, and on a busy computer the live pose model fell
+  minutes behind) and
   `launchd/com.m1studio1.rowformhub-cert.plist` (weekly renewal): copy them to
   `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each. The hub
   starts again at login, and m1studio1 logs in by itself after a restart. The agents run
