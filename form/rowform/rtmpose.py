@@ -5,9 +5,9 @@ own cut-off, and at the finish, where the back runs off the picture's edge, even
 the body in the wrong place. RTMPose (rtmlib, Apache-2.0) reads both. This reader takes the same
 pictures and gives the same rows as `rowform.pose.PoseExtractor`, so everything after it is unchanged.
 
-RTMPose has no world coordinates, which the pixel-to-centimetre scale needs (rowform.kinematics). The
-camera does not move while rowing, so a MediaPipe reading of one picture every SCALE_EVERY_S seconds
-gives the scale; the frames between carry none.
+RTMPose has no world coordinates, which the pixel-to-centimetre scale needs (rowform.kinematics). That
+scale changes only when the camera is moved, so a MediaPipe reading of one picture every SCALE_EVERY_S
+seconds is enough for it; the frames between carry none.
 """
 
 from __future__ import annotations
