@@ -90,6 +90,12 @@ class Thresholds:
     # much (between its 10th and 90th percentiles, in torso lengths) in the drive.
     hands_level_range: float = 0.12
     front_min_drive_frames: int = 6  # paired front frames needed in a drive to judge anything
+    # Rule 11, from the 3D rig (rowform.tri). The hip angle is shoulder-hip-knee, so a torso 25 degrees
+    # behind vertical over flat legs reads 115. Starting points, not yet tuned on the captain's own rowing.
+    catch_hip_max: float = 70.0
+    finish_hip_min: float = 100.0
+    # The two views' joints miss each other by this many pixels at most, as a median over a row, while the rig still fits.
+    rig_drift_px: float = 6.0
 
 
 RULES = [

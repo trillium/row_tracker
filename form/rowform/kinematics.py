@@ -1,7 +1,8 @@
 """Joint angles and handle position, per frame, from a side-view pose track.
 
 Conventions (image coordinates, y grows downward):
-  knee, elbow   interior joint angle in degrees; 180 is a straight limb.
+  knee, elbow   interior joint angle in degrees; 180 is a straight limb. From a
+                calibrated second camera (rowform.tri) they are the true 3D angles.
   lean          torso (hip to shoulder) angle from vertical in degrees;
                 positive leans toward the feet (forward), negative leans back.
   shin          shin (ankle to knee) angle from vertical in degrees, unsigned.
@@ -66,6 +67,7 @@ class Kinematics:
     back: np.ndarray
     visibility: np.ndarray  # mean visibility of the side's joints, per frame
     side_on_ratio: float  # shoulder separation / torso length; near 0 when side-on
+    hip: np.ndarray | None = None  # shoulder-hip-knee angle; only a 3D reading has one (rowform.tri.angles)
 
     def __len__(self) -> int:
         return len(self.t)

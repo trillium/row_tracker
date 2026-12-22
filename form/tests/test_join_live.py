@@ -243,3 +243,36 @@ async def test_a_pm5_reconnecting_while_a_recording_finishes_keeps_the_new_rows_
     job = hub._rescore_queue.get_nowait()
     job = job if isinstance(job, JoinJob) else hub._rescore_queue.get_nowait()
     assert job.strokes == old.path
+
+
+def run_live(live, side, front, messages):
+    sent, pending = [], list(messages)
+    t0 = float(side.meta["t0"])
+    for now in np.arange(8.0, side.t[-1] + 1.0, 1.0):
+        while pending and pending[0]["t"] - t0 <= now:
+            live.add_stroke(pending.pop(0))
+        sent += live.poll(until(side, now), until(front, now))
+    return sent
+
+
+def test_intent_rot27_with_a_rig_each_stroke_still_gets_its_verdicts_inside_the_bridges_limits():
+    from tririg import body_tracks, make_rig
+
+    navy = navy_row()
+    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
+    sent = run_live(LiveJoin(rig=make_rig(135.0)), side, front, pm5_messages(catches_of(side), 0.45))
+    sides = [b for b in sent if b["view"] == "side"]
+    assert len(sides) >= 6 and all(bridge_accepts(b) for b in sent)
+    assert not any(f["id"] == "recalibrate" for b in sides for f in b["flags"])
+
+
+def test_intent_rot27_a_camera_that_moved_puts_a_recalibrate_flag_first_on_every_side_verdict():
+    from tririg import body_tracks, make_rig
+
+    navy = navy_row()
+    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
+    moved = {"front45": {"shift_px": 31.0, "inliers": 250, "moved": True}}
+    sent = run_live(LiveJoin(rig=make_rig(135.0), view_shift=moved), side, front, pm5_messages(catches_of(side), 0.45))
+    sides = [b for b in sent if b["view"] == "side"]
+    assert len(sides) >= 6 and all(bridge_accepts(b) for b in sent)
+    assert all(b["flags"][0]["id"] == "recalibrate" for b in sides)
