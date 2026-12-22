@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Back check after the row</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #111; color: #eee; }
+  main { max-width: 760px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; color: #ccc; }
+  p.lead { color: #aaa; margin: 0 0 12px; }
+  .moment { display: grid; grid-template-columns: minmax(0, 360px) 1fr; gap: 12px; align-items: start;
+            padding: 10px 0; border-top: 1px solid #333; }
+  .moment img { width: 100%; height: auto; background: #000; border-radius: 4px; }
+  .moment .nogif { color: #888; padding: 30px 8px; text-align: center; border: 1px dashed #444; border-radius: 4px; }
+  .when { font-size: 16px; margin: 0 0 4px; }
+  .facts { color: #bbb; font-size: 14px; margin: 0 0 10px; }
+  .q { margin: 0 0 8px; }
+  button { font: inherit; padding: 8px 18px; margin-right: 8px; border-radius: 6px; border: 1px solid #555;
+           background: #222; color: #eee; cursor: pointer; }
+  button[aria-pressed="true"] { background: #2e6b45; border-color: #6fdc8c; }
+  .saved { color: #6fdc8c; font-size: 13px; min-height: 1.2em; }
+  .saved.bad { color: #ff8a80; }
+  #empty { color: #aaa; }
+  @media (max-width: 560px) { .moment { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Back check after the row</h1>
+  <p class="lead">During the row a hand went to your lower back at these moments. That can mean pain, or only a
+    shirt or an itch: nothing here is a diagnosis. Your answer is kept with each moment.</p>
+  <div id="rows"></div>
+  <p id="empty" hidden>No moments to look at: no hand stayed on the lower back during a filmed row.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const clock = (epochS) => new Date(epochS * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const day = (epochS) => new Date(epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric',
+  hour: 'numeric', minute: '2-digit' });
+const into = (s) => { const m = Math.floor(s / 60), r = Math.round(s - m * 60); return m ? `${m} min ${r} s` : `${r} s`; };
+const deg = (v) => v === null ? null : `${v > 0 ? '+' : ''}${v.toFixed(0)}°`;
+
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function momentView(file, t0, m) {
+  const when = t0 ? `${into(m.start)} into the row, at ${clock(t0 + m.start)}` : `${into(m.start)} into the row`;
+  const facts = [`Hand on the lower back for ${(m.end - m.start).toFixed(1)} s.`];
+  if (m.back_before !== null && m.back_usual !== null)
+    facts.push(`Back curve in the 20 s before: ${deg(m.back_before)} (this row's usual: ${deg(m.back_usual)}; higher is rounder).`);
+  const saved = el('div', { class: 'saved' }, m.answer ? `Saved: ${m.answer}` : '');
+  const buttons = ['yes', 'no'].map((a) => {
+    const b = el('button', { type: 'button', 'aria-pressed': String(m.answer === a) }, a === 'yes' ? 'Yes' : 'No');
+    b.onclick = async () => {
+      saved.className = 'saved'; saved.textContent = 'Saving…';
+      try {
+        const r = await fetch('/api/moments/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file, number: m.number, answer: a }) });
+        if (!r.ok) throw new Error(await r.text());
+        for (const x of buttons) x.setAttribute('aria-pressed', String(x === b));
+        saved.textContent = `Saved: ${a}`;
+      } catch (e) { saved.className = 'saved bad'; saved.textContent = 'Not saved: ' + e.message; }
+    };
+    return b;
+  });
+  const picture = m.gif ? el('img', { src: '/back/gif/' + encodeURIComponent(m.gif), alt: `The moment ${when}` })
+                        : el('div', { class: 'nogif' }, 'No picture kept for this moment');
+  return el('section', { class: 'moment' }, picture,
+    el('div', {}, el('p', { class: 'when' }, when), el('p', { class: 'facts' }, facts.join(' ')),
+      el('p', { class: 'q' }, 'Was your back hurting then?'), el('div', {}, ...buttons), saved));
+}
+
+async function load() {
+  const r = await fetch('/api/moments', { cache: 'no-store' });
+  const { rows } = await r.json();
+  const box = $('rows');
+  box.replaceChildren();
+  for (const row of rows) {
+    if (!row.moments.length) continue;
+    box.append(el('h2', {}, row.t0 ? `Row of ${day(row.t0)}` : row.track));
+    for (const m of row.moments) box.append(momentView(row.file, row.t0, m));
+  }
+  $('empty').hidden = box.children.length > 0;
+}
+load();
+</script>
+</body>
+</html>

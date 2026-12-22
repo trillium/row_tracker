@@ -132,6 +132,7 @@ class RTMPoseExtractor:
         self._read = read or _load(model_file())
         self._box: list[float] | None = None
         self._seen_at = -np.inf
+        self.back = None  # no body mask, so no back outline (rowform.posture)
 
     def __enter__(self) -> "RTMPoseExtractor":
         return self

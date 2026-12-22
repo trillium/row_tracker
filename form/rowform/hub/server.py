@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
+from .. import moments
 from ..join.live import LiveJoin
 from . import CAMERA_URL
 from .clock import ClockSync
@@ -33,6 +35,8 @@ from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 log = logging.getLogger("rowform.hub")
 
 PAGE = Path(__file__).with_name("camera.html")
+BACK_PAGE = Path(__file__).with_name("back.html")
+GIF_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.moment-\d{2}\.gif$")
 TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
@@ -206,6 +210,11 @@ class Hub:
                     log.error("re-score of %s failed (exit %s); the live track and stream are kept", meta_path.name, code)
             except Exception:
                 log.exception("re-score of %s could not start", meta_path.name)
+            # The re-score may have found moments to ask about; the open pages point to them.
+            await self._broadcast(self.moments_message())
+
+    def moments_message(self) -> dict:
+        return {"type": "moments", "waiting": moments.waiting(self.sessions_dir)}
 
     async def _verdict_loop(self) -> None:
         """About once a second: score the strokes that just finished and send each its verdicts to the bridge."""
@@ -343,6 +352,9 @@ class Hub:
             await previous.ws.close(message=b"another page took this view")
         await ws.send_json({"type": "capture", "on": self.gate.on})
         await ws.send_json({"type": "page", "version": page_version()})
+        waiting = self.moments_message()
+        if waiting["waiting"]:  # a new page shows no back-check link until told to
+            await ws.send_json(waiting)
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -415,12 +427,51 @@ class Hub:
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
                                   "load_average": os.getloadavg()})
 
+    # -- the after-row question about the back ----------------------------
+    async def back_page(self, request: web.Request) -> web.Response:
+        return web.Response(body=BACK_PAGE.read_bytes(), content_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+
+    async def moments_list(self, request: web.Request) -> web.Response:
+        rows = []
+        for path in moments.all_files(self.sessions_dir):
+            try:
+                data = moments.MomentsFile.read(path)
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+                log.warning("cannot read %s: %s", path.name, exc)
+                continue
+            rows.append({"file": path.name, **data.to_dict()})
+        return web.json_response({"rows": rows}, headers={"Cache-Control": "no-store"})
+
+    async def moment_gif(self, request: web.Request) -> web.StreamResponse:
+        name = request.match_info["name"]
+        path = self.sessions_dir / name
+        if not GIF_NAME.match(name) or not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+    async def moment_answer(self, request: web.Request) -> web.Response:
+        origin = request.headers.get("Origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("Host"):
+            raise web.HTTPForbidden(text="cross-site answer refused")
+        try:
+            data = await request.json()
+            moment = moments.answer(self.sessions_dir, str(data["file"]), int(data["number"]), str(data["answer"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from None
+        await self._broadcast(self.moments_message())
+        return web.json_response({"answer": moment.answer, "answered_at": moment.answered_at})
+
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
         app.router.add_get("/api/status", self.status)
         app.router.add_get("/pose/{version}/{name}", self.pose_asset)
+        app.router.add_get("/back", self.back_page)
+        app.router.add_get("/back/gif/{name}", self.moment_gif)
+        app.router.add_get("/api/moments", self.moments_list)
+        app.router.add_post("/api/moments/answer", self.moment_answer)
         return app
 
 

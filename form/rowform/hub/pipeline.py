@@ -29,11 +29,13 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
+from .. import moments
 from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
@@ -52,15 +54,17 @@ LIVE_MODEL, RESCORE_MODEL = "full", "heavy"
 HUB_MODELS = {"side": RTMPOSE}
 
 
-def open_reader(model: str):
-    """The pose reader for a model name, as a context manager whose `process` reads one picture."""
+def open_reader(model: str, outline: bool = False):
+    """The pose reader for a model name, as a context manager whose `process` reads one picture. After
+    each picture its `back` holds the back's outline (rowform.posture.back_outline) when `outline` asks
+    for it and the model gives one, else None."""
     if model == RTMPOSE:
         from ..rtmpose import RTMPoseExtractor
 
         return RTMPoseExtractor()
     from ..pose import PoseExtractor
 
-    return PoseExtractor(model)
+    return PoseExtractor(model, outline=outline)
 
 
 def hub_clock() -> str:
@@ -80,13 +84,14 @@ class TrackSink:
     def __len__(self) -> int:
         return len(self._builder) if self._builder else 0
 
-    def add(self, capture_ms: float, frame_shape: tuple, landmarks: np.ndarray | None) -> None:
+    def add(self, capture_ms: float, frame_shape: tuple, landmarks: np.ndarray | None,
+            back: np.ndarray | None = None) -> None:
         if self._builder is None:
             h, w = frame_shape[:2]
             meta = {"source": "hub", "view": self.view, "clock": hub_clock(), "t0": f"{self.t0_ms / 1000:.3f}",
                     "model": self.model, **self.extra}
             self._builder = TrackBuilder(w, h, meta)
-        self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks)
+        self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks, back)
 
     @staticmethod
     def _ordered(track: PoseTrack, **meta: str) -> PoseTrack:
@@ -95,7 +100,13 @@ class TrackSink:
         order = np.argsort(track.t, kind="stable")
         order = order[np.concatenate(([True], np.diff(track.t[order]) > 0))]
         return PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
-                         track.width, track.height, {**track.meta, **meta})
+                         track.width, track.height, {**track.meta, **meta}, track.back[order])
+
+    def track(self, **meta: str) -> PoseTrack | None:
+        """The track so far, in time order; None before the first picture."""
+        if self._builder is None or len(self._builder) == 0:
+            return None
+        return self._ordered(self._builder.build(), **meta)
 
     def tail(self, seconds: float) -> PoseTrack | None:
         """The last `seconds` of the track so far, for the live join; None before the first frame."""
@@ -104,9 +115,9 @@ class TrackSink:
         return self._ordered(self._builder.build_tail(seconds))
 
     def write(self, path: Path, **meta: str) -> bool:
-        if self._builder is None or len(self._builder) == 0:
+        track = self.track(**meta)
+        if track is None:
             return False
-        track = self._ordered(self._builder.build(), **meta)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
         write_csv(track, tmp)
@@ -114,12 +125,20 @@ class TrackSink:
         return True
 
 
+# The joints a live pose names. The bridge's /strokes page refuses a pose naming any
+# other, so a joint the track gains (the ears) stays out until the bridge knows it.
+PREVIEW_JOINTS = ("nose", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist",
+                  "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle",
+                  "left_heel", "right_heel", "left_foot_index", "right_foot_index")
+
+
 def preview_pose(landmarks: np.ndarray | None, shape: tuple) -> dict | None:
     if landmarks is None:
         return None
     h, w = shape[:2]
     return {name: [round(float(landmarks[i, 0]) / w, 3), round(float(landmarks[i, 1]) / h, 3)]
-            for i, name in enumerate(JOINT_NAMES) if np.isfinite(landmarks[i, 0]) and landmarks[i, 2] > 0.3}
+            for name in PREVIEW_JOINTS
+            for i in (JOINT_NAMES.index(name),) if np.isfinite(landmarks[i, 0]) and landmarks[i, 2] > 0.3}
 
 
 def _newest_first(batch: list[tuple]) -> tuple[list[tuple], bool, bool]:
@@ -387,15 +406,61 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
     sink = TrackSink(meta["view"], meta["started_ms"], model, {"rescored": "1"})
     decoder = FrameDecoder()
-    with open_reader(model) as extractor:
+    with open_reader(model, outline=True) as extractor:
         for frame in read_spool(paths.spool):
             for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
-                sink.add(when, image.shape, extractor.process((when - meta["started_ms"]) / 1000.0, image))
+                lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
+                sink.add(when, image.shape, lm, extractor.back)
     if not sink.write(paths.track):
         raise RuntimeError(f"nothing could be decoded from {paths.spool.name}")
+    if meta["view"] == "side":
+        # The side view sees the whole back: the per-stroke record and the moments to ask about come from it.
+        # Both read the spool's track while the film still exists, before retention may delete it.
+        track = sink.track()
+        for step in (save_side_session, save_moments):
+            try:
+                step(track, paths, sessions_dir)
+            except Exception:  # the track is safe on disk; one step failing must not lose the rest
+                log.exception("%s after the re-score of %s failed", step.__name__, paths.spool.name)
     write_meta(paths, state="rescored", rescored_at=time.time(), rescore_model=model, rescore_frames=len(sink))
     apply_retention(sessions_dir, keep)
     return paths.track
+
+
+def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarray]]:
+    """The spooled film again, as (track seconds, BGR picture)."""
+    decoder = FrameDecoder()
+    for frame in read_spool(paths.spool):
+        for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
+            yield (when - t0_ms) / 1000.0, image
+
+
+def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+    """Scores the side view's strokes, posture included, as `row form track` would, and saves the session
+    beside the track. None when the row had no stroke the video could see."""
+    from ..kinematics import compute
+    from ..rules import score
+    from ..session import Session, camera_info, save, view_warnings
+    from ..strokes import segment
+
+    k = compute(track)
+    if not np.isfinite(k.cm_per_px):
+        return None
+    results = score(k, segment(k.handle_cm))
+    if not results:
+        return None
+    recorded_at = datetime.fromtimestamp(float(track.meta["t0"])).astimezone().isoformat(timespec="seconds")
+    # session.save names the file from the time and the source: this one lands beside the track, as
+    # <stamp>-hub-side.json next to <stamp>-hub-side.pose.csv.
+    session = Session(recorded_at=recorded_at, source="hub-side",
+                      model=track.meta.get("model", ""), camera=camera_info(k), strokes=results,
+                      warnings=view_warnings(k, len(results)))
+    return save(session, sessions_dir)
+
+
+def save_moments(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+    """The moments a hand went to the lower back, each with its GIF from the spooled film."""
+    return moments.save(paths.track, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0))
 
 
 def start_rescore(meta_path: Path, sessions_dir: Path, keep: str) -> subprocess.Popen:

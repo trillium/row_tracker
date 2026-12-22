@@ -14,10 +14,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from rowform.hub import server, webpose
 from rowform.hub.gate import BridgeWatcher, CaptureGate
-from rowform.hub.pipeline import PoseMeter, preview_pose
+from rowform.hub.pipeline import PREVIEW_JOINTS, PoseMeter, preview_pose
 from rowform.hub.protocol import H264_KEY, pack
 from rowform.hub.server import Hub
-from rowform.track import JOINT_NAMES, JOINTS, read_csv
+from rowform.track import JOINTS, read_csv
 
 from conftest import FIXTURES
 
@@ -619,7 +619,7 @@ async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub):
     (msg,) = got
     assert {k: msg[k] for k in ("type", "view", "w", "h")} == {"type": "pose", "view": "front45", "w": 1280, "h": 720}
     lm = KP[0]["lm"]  # 33 landmarks of x, y (shares of the picture), z, visibility
-    want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in JOINT_NAMES if lm[4 * JOINTS[name] + 3] > 0.3}
+    want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in PREVIEW_JOINTS if lm[4 * JOINTS[name] + 3] > 0.3}
     assert msg["pts"].keys() == want.keys()
     for name, (x, y) in want.items():
         assert msg["pts"][name] == pytest.approx([x, y], abs=6e-4)
@@ -642,3 +642,58 @@ async def test_a_pose_not_yet_sent_is_replaced_by_the_newer_one():
     assert [m["pts"] for m in got] == [newer]
     await watcher.stop()
     await bridge.close()
+
+
+# -- the after-row question about the back ------------------------------------
+def kept_moment(sessions_dir):
+    """What a re-score leaves after a row with one hand-to-back moment: the moments file and its GIF."""
+    from rowform.moments import Moment, MomentsFile
+
+    gif = sessions_dir / "20261222T070500-hub-side.moment-01.gif"
+    gif.write_bytes(b"GIF89a")
+    MomentsFile("20261222T070500-hub-side.pose.csv", 1_797_951_900.0,
+                [Moment(1, 754.2, 757.6, "right", 14.0, 9.5, gif.name)]
+                ).write(sessions_dir / "20261222T070500-hub-side.moments.json")
+
+
+async def test_after_a_row_the_pages_point_to_the_back_check(client, hub, tmp_path):
+    # The captain: "after the rowing session is over, it can ask me". The re-score is what finds the
+    # moments, so its end tells the open camera pages how many wait.
+    ws = await client.ws_connect("/ws?view=side")
+    await next_of(ws, "page")
+    kept_moment(tmp_path)
+    await hub._rescore_queue.put(tmp_path / "side.json")
+    assert await next_of(ws, "moments") == {"type": "moments", "waiting": 1}
+    late = await client.ws_connect("/ws?view=front45")  # a page opened later is told at once
+    assert await next_of(late, "moments") == {"type": "moments", "waiting": 1}
+    page = await client.get("/back")
+    assert page.status == 200 and "Was your back hurting then?" in await page.text()
+    await ws.close()
+    await late.close()
+
+
+async def test_the_back_check_lists_each_moment_with_its_gif_and_keeps_the_answer(client, hub, tmp_path):
+    kept_moment(tmp_path)
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert [(r["file"], [m["start"] for m in r["moments"]]) for r in rows] == \
+        [("20261222T070500-hub-side.moments.json", [754.2])]
+    gif = await client.get("/back/gif/" + rows[0]["moments"][0]["gif"])
+    assert gif.status == 200 and await gif.read() == b"GIF89a"
+
+    resp = await client.post("/api/moments/answer", json={"file": rows[0]["file"], "number": 1, "answer": "no"})
+    assert resp.status == 200 and (await resp.json())["answer"] == "no"
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert rows[0]["moments"][0]["answer"] == "no"
+
+
+async def test_the_back_check_serves_only_the_moments_gifs_and_answers_only_from_its_own_page(client, tmp_path):
+    kept_moment(tmp_path)
+    (tmp_path / "20261222T070500-hub-side.pose.csv").write_text("t\n")
+    assert (await client.get("/back/gif/20261222T070500-hub-side.pose.csv")).status == 404
+    assert (await client.get("/back/gif/..%2F20261222T070500-hub-side.moment-01.gif")).status == 404
+    answer = {"file": "20261222T070500-hub-side.moments.json", "number": 1, "answer": "yes"}
+    assert (await client.post("/api/moments/answer", json=answer,
+                              headers={"Origin": "https://evil.example"})).status == 403
+    assert (await client.post("/api/moments/answer", json={**answer, "answer": "sometimes"})).status == 400
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert rows[0]["moments"][0]["answer"] is None

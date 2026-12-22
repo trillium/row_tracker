@@ -256,6 +256,22 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
   keeps it. A stream whose re-score failed, or that a restart interrupted, is
   kept and re-scored when the hub next starts. All of it stays out of git.
+  After the side view's re-score the hub also saves its scored session
+  (`<time>-hub-side.json`, as `row form track` would) with each stroke's
+  posture.
+- **Back check.** The side view's re-score looks for moments a hand stayed on
+  the lower back (`rowform.moments`): held 2 s, or 0.75 s when the back's curve
+  in the 20 s before was 3° rounder than the row's usual. Each moment keeps a
+  GIF (from 2 s before the hand arrived, at most 8 s, 360 px wide) cut from the
+  stream before it is deleted, in `sessions/<time>-hub-side.moments.json` and
+  `.moment-NN.gif`. The camera pages then link to
+  `https://studio.hippo-tilapia.ts.net:8766/back`, which shows each moment's
+  GIF and time in the row and asks whether the back hurt then; the yes or no
+  answer is saved with the moment (`GET /api/moments`,
+  `POST /api/moments/answer`). A hand on the back can as well be a shirt or
+  an itch: a moment is a prompt to ask, never a diagnosis. No public recording
+  of a hand on a lower back seen from the side was found to test the detector
+  on, so its limits are starting values.
 - **Network.** Plain HTTP on `127.0.0.1:8767` only. A browser only allows a
   camera on HTTPS or localhost, so the hub also serves HTTPS on port 8766 on
   the computer's tailnet address only, with a certificate from `tailscale cert`
