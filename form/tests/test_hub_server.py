@@ -1,19 +1,25 @@
 """The hub over real WebSockets: two pages on one hub, each frame placed on the hub's clock to under
-5 ms, cameras on only while the PM5 is connected."""
+5 ms, cameras on only while the PM5 is connected, and each view's pose read by its page's own browser
+with the hub's model as that view's fallback."""
 
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from rowform.hub import server, webpose
 from rowform.hub.gate import BridgeWatcher, CaptureGate
+from rowform.hub.pipeline import PoseMeter
 from rowform.hub.protocol import H264_KEY, pack
 from rowform.hub.server import Hub
 
 PAGE_AHEAD_MS = 500.0  # this page's clock runs half a second ahead of the hub's
+# Landmark messages a camera page sent while Chrome read the Navy rowing video (fixtures/README.md).
+KP = [json.loads(line) for line in (Path(__file__).parent / "fixtures" / "navy-browser-kp.jsonl").read_text().splitlines()]
 
 
 class FakeRecording:
@@ -29,14 +35,22 @@ class FakeRecording:
         self.live_error = None
         self.live_stats = None
         self.fail_finish = False
+        self.live = []  # for each frame fed: whether the hub's own model was to read it
+        self.poses = []  # (capture_ms, shape, landmarks) read by the page's browser
+        self.meter = PoseMeter()
         FakeRecording.made.append(self)
 
-    def feed(self, frame):
+    def feed(self, frame, live=True):
         self.fed.append(frame)
+        self.live.append(live)
 
     @property
     def frames(self):  # a count, as the real one's
         return len(self.fed)
+
+    def add_pose(self, capture_ms, shape, landmarks, source="browser"):
+        self.poses.append((capture_ms, shape, landmarks))
+        self.meter.add(time.time() * 1000.0 - capture_ms)
 
     def feed_reset(self):
         pass
@@ -93,6 +107,29 @@ async def sync_clock(ws, pings=6):
     await asyncio.sleep(0.05)
 
 
+async def next_of(ws, kind):
+    """The next message of one kind, past the others the hub sends a page."""
+    while True:
+        msg = json.loads((await ws.receive(timeout=2.0)).data)
+        if msg["type"] == kind:
+            return msg
+
+
+async def browser_page(client, view):
+    """A page whose own browser reads its pose, with its clock synced."""
+    ws = await client.ws_connect(f"/ws?view={view}")
+    await ws.receive()
+    await ws.send_str(json.dumps({"type": "pose_source", "source": "browser"}))
+    await sync_clock(ws)
+    return ws
+
+
+async def send_frame(ws, stamp, landmarks=None):
+    await ws.send_bytes(pack(H264_KEY, stamp, b"\x00\x00\x00\x01x"))
+    if landmarks is not None:
+        await ws.send_str(json.dumps({**landmarks, "t": stamp}))
+
+
 async def test_page_needs_a_known_view(client):
     assert (await client.get("/camera?view=side")).status == 200
     assert (await client.get("/camera?view=front45")).status == 200
@@ -141,7 +178,7 @@ async def test_gate_off_tells_pages_and_closes_the_recording(client, hub):
     await ws.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
     await asyncio.sleep(0.1)
     await hub.on_gate(False)
-    assert json.loads((await ws.receive()).data) == {"type": "capture", "on": False}
+    assert await next_of(ws, "capture") == {"type": "capture", "on": False}
     assert FakeRecording.made[0].finished
     assert hub.recordings == {}
     hub.gate.update(False)
@@ -162,6 +199,8 @@ async def test_a_second_page_for_a_view_replaces_the_first(client, hub):
     await first.receive()
     second = await client.ws_connect("/ws?view=side")
     msg = await first.receive()
+    while msg.type.name == "TEXT":  # what the hub said to the first page before the second came
+        msg = await first.receive()
     assert msg.type.name == "CLOSE"
     await second.receive()
     await asyncio.sleep(0.1)  # the first page's handler has ended
@@ -206,8 +245,8 @@ async def test_a_pose_tells_the_page_how_far_behind_the_camera_it_is(client, hub
     await ws.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
     await asyncio.sleep(0.1)
     FakeRecording.made[0].on_pose({"nose": [0.5, 0.5]}, time.time() * 1000.0 - 120.0)  # a picture stamped 120 ms ago
-    msg = json.loads((await ws.receive()).data)
-    assert msg["type"] == "pose" and msg["pts"] == {"nose": [0.5, 0.5]}
+    msg = await next_of(ws, "pose")
+    assert msg["pts"] == {"nose": [0.5, 0.5]}
     assert 120 <= msg["lag_ms"] < 170
     await ws.close()
 
@@ -300,3 +339,116 @@ async def test_the_link_flag_in_a_strokes_message_also_drives_the_cameras():
     assert gate.on and changes == [True]
     await watcher.stop()
     await bridge.close()
+
+
+# -- the pose read in the page's own browser ------------------------------------
+async def test_a_page_reading_its_own_pose_leaves_the_hubs_model_idle(client, hub):
+    """The ask: the laptop's browser shares the pose work. Its frames are still filmed, for the re-score
+    after the row, but the hub's model reads none of them, and its landmarks land on the hub's clock."""
+    ws = await browser_page(client, "side")
+    real_ms = time.time() * 1000.0
+    for i in range(3):
+        await send_frame(ws, real_ms + i * 33.3 + PAGE_AHEAD_MS, KP[i])
+    await asyncio.sleep(0.1)
+    (rec,) = FakeRecording.made
+    assert rec.live == [False, False, False]
+    assert len(rec.poses) == 3
+    assert abs(rec.poses[0][0] - real_ms) < 5.0
+    assert rec.poses[0][1] == (720, 1280)
+    await ws.close()
+
+
+async def test_a_page_that_says_nothing_of_its_pose_is_read_by_the_hub(client, hub):
+    """A page from before the browser could read the pose keeps the hub's model, as it had."""
+    ws = await client.ws_connect("/ws?view=front45")
+    await ws.receive()
+    await sync_clock(ws)
+    await send_frame(ws, page_now())
+    await asyncio.sleep(0.1)
+    assert FakeRecording.made[0].live == [True]
+    await ws.close()
+
+
+async def test_the_hub_reads_a_view_whose_page_stops_sending_landmarks(client, hub, monkeypatch):
+    """The hub stays each view's fallback: the side page's landmarks stop, so the hub reads the side view
+    and tells that page; the front page keeps reading its own."""
+    monkeypatch.setattr(server, "POSE_STALL_S", 0.3)
+    side, front = await browser_page(client, "side"), await browser_page(client, "front45")
+    await send_frame(side, page_now(), KP[0])
+    await send_frame(front, page_now(), KP[0])
+    await asyncio.sleep(0.4)
+    await front.send_str(json.dumps({**KP[1], "t": page_now()}))  # the front page's model is still answering
+    await send_frame(front, page_now())
+    await send_frame(side, page_now())
+    assert await next_of(side, "pose_source") == {"type": "pose_source", "source": "browser"}
+    assert await next_of(side, "pose_source") == {"type": "pose_source", "source": "hub"}
+    by_view = {rec.view: rec for rec in FakeRecording.made}
+    assert by_view["side"].live == [False, True]
+    assert by_view["front45"].live == [False, False]
+    await side.close()
+    await front.close()
+
+
+async def test_a_page_loading_its_model_gets_a_grace_then_the_hub_reads_it(client, hub, monkeypatch):
+    monkeypatch.setattr(server, "POSE_LOAD_GRACE_S", 0.3)
+    ws = await browser_page(client, "side")
+    await send_frame(ws, page_now())  # no landmarks yet: the page's model is still loading
+    await asyncio.sleep(0.4)
+    await send_frame(ws, page_now())
+    await asyncio.sleep(0.1)
+    assert FakeRecording.made[0].live == [False, True]
+    await ws.close()
+
+
+async def test_the_hubs_pose_reaches_the_page_on_the_pages_own_clock(client, hub):
+    """The page measures how late a pose is drawn, so the hub's pose comes back with the frame's own stamp."""
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await sync_clock(ws)
+    stamp = page_now()
+    await send_frame(ws, stamp)
+    await asyncio.sleep(0.1)
+    (rec,) = FakeRecording.made
+    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms)
+    msg = await next_of(ws, "pose")
+    assert msg["pts"] == {"nose": [0.5, 0.25]}
+    assert abs(msg["t"] - stamp) < 5.0
+    await ws.close()
+
+
+async def test_status_shows_who_reads_each_view_and_how_fast(client, hub):
+    ws = await browser_page(client, "side")
+    for i in range(3):
+        await send_frame(ws, page_now(), KP[i])
+    report = {"type": "posestats", "source": "browser", "delegate": "GPU", "per_second": 29.8, "latency_ms": 9,
+              "latency_p95_ms": 11, "infer_ms": 9}
+    await ws.send_str(json.dumps(report))
+    await asyncio.sleep(0.1)
+    side = (await (await client.get("/api/status")).json())["views"]["side"]
+    assert side["pose_source"] == "browser"
+    assert side["pose"]["per_second"] == 0.6  # three landmark sets in the last five seconds
+    assert side["page_pose"] == {k: v for k, v in report.items() if k != "type"}
+    await ws.close()
+
+
+async def test_the_served_page_names_the_version_the_socket_names(client):
+    """A page compares the two and reloads itself when the hub serves a newer page."""
+    html = await (await client.get("/camera?view=side")).text()
+    ws = await client.ws_connect("/ws?view=side")
+    version = (await next_of(ws, "page"))["version"]
+    assert f"const PAGE_VERSION = '{version}';" in html
+    assert f"new URL('/pose/{webpose.VERSION}/'" in html
+    await ws.close()
+
+
+async def test_the_pose_files_come_only_from_the_checked_copy(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path))
+    folder = webpose.cache_dir()
+    folder.mkdir(parents=True)
+    (folder / "vision_wasm_module_internal.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
+    resp = await client.get(f"/pose/{webpose.VERSION}/vision_wasm_module_internal.wasm")
+    assert resp.status == 200
+    assert resp.headers["Content-Type"] == "application/wasm"  # browsers compile a .wasm only under this type
+    assert (await client.get("/pose/0.0.1/vision_wasm_module_internal.wasm")).status == 404
+    assert (await client.get(f"/pose/{webpose.VERSION}/vision_bundle.mjs")).status == 404  # not fetched yet
+    assert (await client.get(f"/pose/{webpose.VERSION}/..%2F..%2Fsecret")).status == 404
