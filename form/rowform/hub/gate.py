@@ -1,6 +1,6 @@
 """Decides when the cameras may run: only while the PM5 is connected.
 
-The bridge's /obs/ws feed sends `{"type": "stats", "connected": bool}`. The
+The bridge's /obs/ws feed carries `connected: bool` in its `stats` and `strokes` messages. The
 cameras stay on for `grace_s` after the PM5 drops, so a Bluetooth reconnect in
 the middle of a row does not cut the film in two. A feed the hub cannot reach
 says nothing about the PM5, so it never turns the cameras on.
@@ -88,7 +88,9 @@ class BridgeWatcher:
                             data = json.loads(msg.data)
                         except ValueError:
                             continue
-                        if data.get("type") == "stats" and isinstance(data.get("connected"), bool):
+                        # `strokes` carries the same link flag and is the one the bridge sends at once on
+                        # connect and on every link change, including while no data flows.
+                        if data.get("type") in ("stats", "strokes") and isinstance(data.get("connected"), bool):
                             self.gate.update(data["connected"])
                             await self._notify()
             except asyncio.CancelledError:

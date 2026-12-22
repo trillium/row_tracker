@@ -182,14 +182,14 @@ async def test_status_reports_clock_and_load(client, hub):
 
 
 # -- the bridge feed -----------------------------------------------------------
-async def fake_bridge(script):
+async def fake_bridge(script, kind="stats"):
     """A bridge-shaped /obs/ws: `script` is a list of (seconds to wait, connected) it sends."""
     async def feed(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         for wait, connected in script:
             await asyncio.sleep(wait)
-            await ws.send_json({"type": "stats", "connected": connected, "watts": 0})
+            await ws.send_json({"type": kind, "connected": connected, "watts": 0})
         await asyncio.sleep(5)
         return ws
 
@@ -253,3 +253,15 @@ async def test_the_page_reports_its_capture_delay_and_status_shows_it(client, hu
     status = await (await client.get("/api/status")).json()
     assert status["views"]["side"]["capture_delay"] == {"ms": None, "basis": "arrival"}  # not measured, not zero
     await ws.close()
+
+
+async def test_the_link_flag_in_a_strokes_message_also_drives_the_cameras():
+    """The real bridge sends `strokes` (not `stats`) on connect and on a link change while idle."""
+    bridge = await fake_bridge([(0.05, True)], kind="strokes")
+    gate, changes = CaptureGate(grace_s=0.4), []
+    watcher = BridgeWatcher(gate, f"ws://127.0.0.1:{bridge.port}/obs/ws", changes.append, tick_s=0.05)
+    await watcher.start()
+    await asyncio.sleep(0.25)
+    assert gate.on and changes == [True]
+    await watcher.stop()
+    await bridge.close()
