@@ -20,6 +20,9 @@ It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
 creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp, PyAV and rtmlib, and downloads the pose
 model (about 30 MB for the heavy model used on videos, 9 MB for the full model
 used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
+The camera hub's first re-score of a side view also downloads RTMPose
+whole-body there (a 213 MB zip, checked against its published SHA-256, kept as
+a 229 MB model).
 
 ## Recording
 
@@ -124,6 +127,20 @@ more than the number itself. `row form video` and the hub's re-score read the
 mask; the live views leave it off to keep the model fast, so live sessions have
 no back curve. The report prints the session's medians; `--detail` adds each
 stroke's.
+
+The camera hub reads the neck again after the row with RTMPose whole-body
+(`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0),
+because MediaPipe places the ear less steadily under a cap: with a cap painted
+onto side-view pictures of a real row, MediaPipe's shoulder-to-ear angle moved
+11° a stroke and RTMPose's 2.3°. RTMPose also puts the ear point on the ear,
+where MediaPipe puts it ahead of the ear on the cheek, so on the Navy video's
+strokes MediaPipe reads the neck 6-14° further forward than RTMPose. RTMPose
+takes about a third of a second a picture on the hub's computer, so it reads at
+most three a stroke: the catch, the finish, and the picture where MediaPipe's
+neck reads most forward, whose reading becomes the stroke's most forward neck.
+Its box around the body comes from MediaPipe's landmarks of the same picture.
+Strokes read this way carry `"neck_from": "rtmpose"` in their posture; `row
+form video`, `row form track` and the live views keep MediaPipe's neck.
 
 ## How it works
 
@@ -262,9 +279,9 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
 - **Live posture.** The side camera's page also prints the torso's hinge and
   the head's angle of the newest picture, from whichever model read it (as in
   Posture above, without the back curve, which needs the body mask the live
-  model leaves off). Under a cap, MediaPipe places the ear less steadily: with
-  a cap painted onto side-view frames of a real row, the shoulder-to-ear angle
-  moved 11° a stroke, so read the head's angle as rough when one is worn.
+  model leaves off). This head angle is MediaPipe's: it reads further forward
+  than the row's saved one, which RTMPose reads after the row (Posture above),
+  and under a cap it moves more, so read it as rough.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
@@ -276,7 +293,7 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   kept and re-scored when the hub next starts. All of it stays out of git.
   After the side view's re-score the hub also saves its scored session
   (`<time>-hub-side.json`, as `row form track` would) with each stroke's
-  posture.
+  posture, its neck read again by RTMPose (Posture above).
 - **Back check.** The side view's re-score looks for moments a hand stayed on
   the lower back (`rowform.moments`): held 2 s, or 0.75 s when the back's curve
   in the 20 s before was 3° rounder than the row's usual. Each moment keeps a

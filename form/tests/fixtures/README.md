@@ -71,3 +71,11 @@ video 823833, public domain), read with the heavy model:
 | --- | --- | --- | --- |
 | `lifting-flat-then-rounded.pose.csv` | 30-42 | none (1920x1080) | from the side, a person bent over to lift: the back held flat (about 31.5-35.5 s, "the spine is still neutral or flat"), then rounded (about 36.5-40.5 s, "Don't do this") |
 | `lifting-rounded-38.5s.mask.png` | 38.5 | none | the body mask the heavy model gave with that read's picture at 38.5 s (white is the body), for reading the back's outline without the video |
+
+`navy-rtmpose.json` holds what RTMPose whole-body (`rowform.head`, the
+rtmw-dw-x-l 256x192 model) read at the pictures the hub's re-score asks it for
+in `navy-demo-stroke` and `navy-lunge`: each stroke's catch, finish and most
+forward neck by MediaPipe (`places`, as stroke index and place). Per picture:
+its track time `t`, the box around MediaPipe's landmarks it was given (pixels),
+and RTMPose's first 17 points (COCO's body points, x and y in pixels) with
+their scores.

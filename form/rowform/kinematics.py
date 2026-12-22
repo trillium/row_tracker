@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .posture import back_bend, neck_angle
+from .posture import back_bend, hinge_angle, neck_angle
 from .track import PoseTrack
 
 _SIDE_JOINTS = ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")
@@ -168,7 +168,7 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)
-    lean = np.degrees(np.arctan2(forward * (sh[:, 0] - hip[:, 0]), hip[:, 1] - sh[:, 1]))
+    lean = hinge_angle(sh, hip, forward)
     shin = np.degrees(np.arctan2(np.abs(kn[:, 0] - an[:, 0]), an[:, 1] - kn[:, 1]))
     handle_cm = forward * (foot[0] - wr[:, 0]) * scale
     wrist_cm = (foot[1] - wr[:, 1]) * scale

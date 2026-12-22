@@ -169,6 +169,11 @@ def back_bend(outline: np.ndarray) -> np.ndarray:
     return np.degrees(np.arctan(slope(s <= 0.5)) - np.arctan(slope(s >= 0.5)))
 
 
+def hinge_angle(shoulder: np.ndarray, hip: np.ndarray, forward: int) -> np.ndarray:
+    """The hinge (Kinematics.lean) in degrees, per frame, from (N, 2) shoulder and hip pixels."""
+    return np.degrees(np.arctan2(forward * (shoulder[:, 0] - hip[:, 0]), hip[:, 1] - shoulder[:, 1]))
+
+
 def neck_angle(shoulder: np.ndarray, ear: np.ndarray, lean: np.ndarray, forward: int) -> np.ndarray:
     """The neck angle in degrees, per frame, from (N, 2) shoulder and ear pixels and the torso's lean."""
     head = np.degrees(np.arctan2(forward * (ear[:, 0] - shoulder[:, 0]), shoulder[:, 1] - ear[:, 1]))
@@ -230,6 +235,6 @@ def frame_posture(landmarks: np.ndarray | None) -> dict | None:
         return None
     side = near_side(landmarks)
     sh, hip, ear = (_j(landmarks, f"{side}_{j}")[None, :] for j in ("shoulder", "hip", "ear"))
-    lean = np.degrees(np.arctan2(forward * (sh[:, 0] - hip[:, 0]), hip[:, 1] - sh[:, 1]))
+    lean = hinge_angle(sh, hip, forward)
     neck = neck_angle(sh, ear, lean, forward)
     return {"hinge": _at(lean, 0), "neck": _at(neck, 0)}

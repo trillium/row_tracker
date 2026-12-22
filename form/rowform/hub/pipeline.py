@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import moments
+from .. import head, moments
 from ..framing import Framing
 from ..posture import frame_posture
 from ..rtmpose import MODEL_NAME as RTMPOSE
@@ -446,8 +446,9 @@ def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarr
 
 
 def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
-    """Scores the side view's strokes, posture included, as `row form track` would, and saves the session
-    beside the track. None when the row had no stroke the video could see."""
+    """Scores the side view's strokes, posture included, as `row form track` would, with the necks read
+    again by RTMPose from the film (rowform.head), and saves the session beside the track. None when the
+    row had no stroke the video could see."""
     from ..kinematics import compute
     from ..rules import score
     from ..session import Session, camera_info, save, view_warnings
@@ -456,9 +457,15 @@ def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Pat
     k = compute(track)
     if not np.isfinite(k.cm_per_px):
         return None
-    results = score(k, segment(k.handle_cm))
+    strokes = segment(k.handle_cm)
+    results = score(k, strokes)
     if not results:
         return None
+    try:
+        head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0),
+                          head.Reader())
+    except Exception:  # the strokes are still worth saving with MediaPipe's necks
+        log.exception("RTMPose could not read the necks of %s", paths.spool.name)
     recorded_at = datetime.fromtimestamp(float(track.meta["t0"])).astimezone().isoformat(timespec="seconds")
     # session.save names the file from the time and the source: this one lands beside the track, as
     # <stamp>-hub-side.json next to <stamp>-hub-side.pose.csv.
