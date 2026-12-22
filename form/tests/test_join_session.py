@@ -1,0 +1,129 @@
+"""Intent (ROT-26): a new session format rowform-session/2 holds, per stroke, the PM5 fields and each view's
+measures and verdicts, linked to the bridge session id; `row form report` and the daily row line read it."""
+
+import json
+import re
+import subprocess
+import sys
+import os
+
+import pytest
+
+from rowfixtures import catches_of, navy_row, pm5_messages, second_camera, symmetric_front
+from rowform import daily
+from rowform.join.pm5 import PM5Stroke
+from rowform.join.session import FORMAT, join_row, save
+from rowform.report import render
+from rowform.track import write_csv
+
+OFFSET = 0.123
+LAG = 0.45
+ROWS = "2026-12-13T06:40:00-08:00\n"
+
+
+def joined(with_front=True, with_pm5=True, bridge_session=38):
+    side = navy_row()
+    front = second_camera(symmetric_front(side), OFFSET) if with_front else None
+    pm5 = [PM5Stroke.from_message(m) for m in pm5_messages(catches_of(side), LAG, session=bridge_session)] \
+        if with_pm5 else []
+    return side, front, join_row(side, front, pm5)
+
+
+def test_each_stroke_holds_its_pm5_fields_and_both_views_verdicts_linked_to_the_bridge_session():
+    side, front, session = joined()
+    data = session.to_dict()
+    assert data["format"] == FORMAT == "rowform-session/2"
+    assert data["bridge_session"] == 38
+    assert data["sync"]["front45_offset"]["offset_s"] == pytest.approx(OFFSET, abs=0.005)
+    assert data["sync"]["pm5"]["lag_catch_s"] == pytest.approx(LAG, abs=0.005)
+    assert data["sync"]["pm5"]["matched"] == 8
+    for i, stroke in enumerate(data["strokes"]):
+        assert stroke["pm5"]["stroke"] == 100 + i
+        assert stroke["pm5"]["session"] == 38
+        assert stroke["pm5"]["drive_time_s"] == 0.9
+        assert [r["key"] for r in stroke["views"]["side"]["rules"]][:2] == ["catch", "drive_order"]
+        assert len(stroke["views"]["side"]["rules"]) == 7
+        assert [r["key"] for r in stroke["views"]["front45"]["rules"]] == ["lr_timing", "knees_in_line", "hands_level"]
+        assert stroke["views"]["front45"]["paired_frames"] > 20
+    assert data["summary"]["matched_to_pm5"] == 8
+    assert set(data["summary"]["rules"]) >= {"catch", "consistency", "lr_timing", "hands_level"}
+    assert json.loads(json.dumps(data)) == data  # plain JSON
+
+
+def test_the_side_views_seven_verdicts_are_the_same_with_or_without_the_other_view():
+    _, _, both = joined()
+    _, _, alone = joined(with_front=False, with_pm5=False)
+    for a, b in zip(both.strokes, alone.strokes):
+        assert [(r.key, r.status) for r in a.side.rules] == [(r.key, r.status) for r in b.side.rules]
+
+
+def test_without_the_front_view_or_pm5_strokes_the_row_still_joins_and_says_what_is_missing():
+    _, _, session = joined(with_front=False, with_pm5=False)
+    data = session.to_dict()
+    assert all(s["pm5"] is None for s in data["strokes"])
+    assert data["bridge_session"] is None
+    assert data["sync"]["front45_offset"] is None
+    assert any("front-left" in w for w in data["warnings"])
+    assert any("PM5" in w for w in data["warnings"])
+
+
+def test_a_front_view_that_shows_nobody_is_not_judged_and_the_row_says_so():
+    side = navy_row()
+    front = second_camera(side, OFFSET)
+    front.xy[:] = float("nan")
+    data = join_row(side, front, []).to_dict()
+    assert {r["status"] for s in data["strokes"] for r in s["views"]["front45"]["rules"]} == {"skip"}
+    assert any("could not be lined up" in w for w in data["warnings"])
+
+
+def test_report_and_daily_line_read_the_joined_session(tmp_path):
+    side, front, session = joined()
+    sessions = tmp_path / "sessions"
+    path = save(session, sessions)
+    data = json.loads(path.read_text())
+
+    text = render(data, detail=True)
+    assert "PM5 session: 38" in text
+    assert re.search(r"Front-left camera: stamps \+12\d ms", text)
+    assert "PM5 lag: +0.45 s from the catch" in text
+    assert "8 matched to a PM5 stroke" in text
+    assert "PM5 stroke 100: drive 0.9 s" in text
+    assert "10 Level hands" in text
+
+    day = data["recorded_at"][:10]
+    line = daily.summary_line(sessions, day)
+    assert line.startswith("Form: 0/8 strokes passed every rule")  # the Navy clips are mistake demonstrations
+    assert "(side + front-left views; 8 matched to the PM5)" in line
+
+
+def test_a_session_of_the_first_format_still_reads(tmp_path):
+    from conftest import FIXTURES
+    out = subprocess.run([sys.executable, "-m", "rowform", "--sessions-dir", str(tmp_path), "track",
+                          str(FIXTURES / "navy-lunge.pose.csv")], capture_output=True, text=True, check=True,
+                         env={**os.environ, "NO_COLOR": "1"}).stdout
+    assert "Rowing form - " in out and "joined row" not in out
+    assert "rowform-session/1" in next(tmp_path.glob("*.json")).read_text()
+
+
+def test_row_form_join_writes_the_session_and_report_prints_it(tmp_path):
+    side, front, _ = joined()
+    sessions = tmp_path / "sessions"
+    write_csv(side, tmp_path / "side.pose.csv")
+    write_csv(front, tmp_path / "front.pose.csv")
+    strokes = tmp_path / "row.strokes.jsonl"
+    strokes.write_text("\n".join(json.dumps(m) for m in pm5_messages(catches_of(side), LAG)) + "\n")
+    (tmp_path / "rows.txt").write_text(ROWS)
+    env = {**os.environ, "NO_COLOR": "1"}
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-m", "rowform", "--sessions-dir", str(sessions), "--rows-file",
+                               str(tmp_path / "rows.txt"), *map(str, args)],
+                              capture_output=True, text=True, check=True, env=env).stdout
+
+    out = run("join", tmp_path / "side.pose.csv", "--front", tmp_path / "front.pose.csv", "--pm5", strokes)
+    assert "8 matched to a PM5 stroke" in out and "Saved" in out
+    saved = list(sessions.glob("*-hub-joined.json"))
+    assert len(saved) == 1
+    assert json.loads(saved[0].read_text())["bridge_session"] == 38
+    assert "PM5 session: 38" in run("report")
+    assert run("today", "--day", json.loads(saved[0].read_text())["recorded_at"][:10]).startswith("Form: 0/8")

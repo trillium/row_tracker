@@ -59,6 +59,9 @@ class FakeRecording:
     def feed_reset(self):
         pass
 
+    def tail(self, seconds):
+        return None
+
     def drain(self):
         pass
 
@@ -310,7 +313,8 @@ async def test_a_view_that_cannot_finish_does_not_strand_the_other(client, hub):
     await hub.on_gate(False)
     assert second.finished  # finished although the first one raised
     assert hub.recordings == {}
-    assert hub._rescore_queue.qsize() == 1  # the one that finished is queued for its re-score
+    # the one that finished is queued for its re-score, and the row's join waits behind it
+    assert hub._rescore_queue.qsize() == 2
     await a.close()
     await b.close()
 

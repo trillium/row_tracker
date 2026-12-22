@@ -268,6 +268,45 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   the computer the hub first ran on, use an interpreter the firewall allows:
   otherwise the hub accepts connections on the HTTPS port and never answers.
 
+## Joining a row with the PM5 (`rowform-session/2`)
+
+```
+row form join SIDE.pose.csv --front FRONT.pose.csv --pm5 ROW.strokes.jsonl   # what the hub does itself after a row
+```
+
+The hub keeps the bridge's `{"type": "stroke"}` messages of each row beside its tracks
+(`sessions/<time>-hub-pm5.strokes.jsonl`) and, once the re-score is done, writes
+`sessions/<time>-hub-joined.json`, which `row form report`, `row form today` and the `row`
+report line read. One stroke in it holds the PM5's fields, the side view's seven verdicts and
+the front-left view's three, and the bridge's session id. `row form join` does the same by hand
+from saved tracks.
+
+- **Capture offset.** Each camera keeps a fixed error of its own (encoder, network, which
+  clock its stamps follow) that the page's pings cannot see. `rowform.join.offsets` lines up the
+  same joints' motion in both views (position against the hip, in torso lengths; the median
+  lag of the joints that match, within +-0.6 s) and takes that offset off the front-left view; the
+  side view is the reference. Frames then pair when they are within 17 ms; the front checks read
+  only paired frames. A view that cannot be lined up (too little shared motion, nobody seen) is not
+  judged: its checks show `-`.
+- **PM5 time.** Within one piece, `elapsed_s` plus the smallest `t - elapsed_s` over the row is a
+  stroke's time on the hub's clock (the bridge's `t` carries Bluetooth delay that varies by stroke;
+  the smallest has the least). Each side-camera stroke pairs with the PM5 stroke nearest by time,
+  and the lag `PM5 - camera` is the median over the row, kept for the catch and for the finish. The
+  PM5's mark may sit anywhere in the stroke: the event with the smaller lag decides the pairing, and
+  nothing assumes which it is. Fewer than three pairs leaves the row unjoined.
+- **Front-left checks** (numbers in `Thresholds`, starting points that no recording of the
+  captain's own rowing has yet tuned): 8 left and right knees and elbows reach half their drive
+  range within 0.08 s of each other; 9 knee spread over foot spread stays 0.8-1.25; 10 the wrists'
+  height difference moves no more than 0.12 torso lengths in the drive.
+- **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
+  each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
+  bridge, one body per view: the side body when the stroke pairs, the front-left body once that
+  view's frames reach the stroke's finish (`--camera-url`, default the bridge's tailnet name; never
+  `127.0.0.1:8765`, which is the voice server on m1studio1). A refused or failed PUT is logged and
+  the hub carries on. `--no-verdicts` turns it off. The bridge keeps them in memory only.
+- **Limits.** The strokes come from the side view; a row with no side track is not joined. A hub
+  restart mid-row leaves the row's tracks and strokes for `row form join`.
+
 ## Tests
 
 From the repository's top folder:
@@ -277,6 +316,7 @@ npm run test:form   # uv run --project form pytest form
 ```
 
 The tests run on pose tracks read from a public-domain U.S. Navy rowing video
-(`tests/fixtures/README.md`), so they need no camera or video. The hub's pipeline tests
+(`tests/fixtures/README.md`), so they need no camera or video. No public recording shows a
+second camera, so the two-view tests make the second camera from the same real tracks. The hub's pipeline tests
 run MediaPipe's full model on rendered H.264 pictures, and the side view's tests run
 RTMPose on a still of the Navy video (each model downloads once).

@@ -75,6 +75,20 @@ class Thresholds:
     # The rules say "about" for the drive and recovery knee angles; pose
     # estimates of a knee are good to roughly +-5 deg, so "about" allows that.
     about_tolerance: float = 5.0
+    # Front-left 45 degree view, starter checks 8-10 (rowform.join.front).
+    # Left and right legs and arms move together: the time each reaches half
+    # its drive range may differ by this much (a few frames at 30 fps).
+    lr_timing_s: float = 0.08
+    lr_min_range_deg: float = 40.0  # a limb that moves less than this has no half-way point to time
+    # The knees stay over the feet: knee spread over foot spread in the image
+    # (both shrink together as the camera foreshortens, so the ratio stays near 1).
+    knee_line_ratio_min: float = 0.8
+    knee_line_ratio_max: float = 1.25
+    knee_line_min_foot_spread: float = 0.05  # of torso length; closer feet make the ratio meaningless
+    # Level hands: the left-right height difference of the wrists may wander this
+    # much (between its 10th and 90th percentiles, in torso lengths) in the drive.
+    hands_level_range: float = 0.12
+    front_min_drive_frames: int = 6  # paired front frames needed in a drive to judge anything
 
 
 RULES = [

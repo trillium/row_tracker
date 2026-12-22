@@ -518,6 +518,7 @@ SUBCOMMANDS:
   form VIDEO         Score each stroke's form in a side-view video
   form live          Score form live from the camera (q to stop)
   form report        Print the latest form session again (row form --help for all)
+  form join          Join a row's two camera tracks with the PM5's strokes
   health             Check each link of the live rowing chain and name the broken one
 
 EXAMPLES:

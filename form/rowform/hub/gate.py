@@ -53,8 +53,9 @@ class BridgeWatcher:
     `send_latest` sends messages up the same socket while it is open."""
 
     def __init__(self, gate: CaptureGate, url: str, on_change: Callable[[bool], object],
-                 tick_s: float = 1.0):
+                 tick_s: float = 1.0, on_stroke: Callable[[dict], object] | None = None):
         self.gate, self.url, self.on_change, self.tick_s = gate, url, on_change, tick_s
+        self.on_stroke = on_stroke
         self._shown = gate.on
         self._tasks: list[asyncio.Task] = []
         self._outbox: dict[str, dict] = {}
@@ -111,6 +112,11 @@ class BridgeWatcher:
                             if data.get("type") in ("stats", "strokes") and isinstance(data.get("connected"), bool):
                                 self.gate.update(data["connected"])
                                 await self._notify()
+                            elif data.get("type") == "stroke" and self.on_stroke is not None:
+                                try:
+                                    self.on_stroke(data)
+                                except Exception:  # a stroke the hub cannot use must not drop the feed
+                                    log.exception("could not take the bridge's stroke message")
                     finally:
                         sender.cancel()
                         await asyncio.gather(sender, return_exceptions=True)

@@ -67,7 +67,9 @@ def stroke_panel(s: StrokeResult) -> list[str]:
 
 
 def render(session: dict, detail: bool = False, color: bool = False) -> str:
-    """Text report for a session dict (Session.to_dict())."""
+    """Text report for a session dict (Session.to_dict(), or a joined row's)."""
+    if str(session.get("format", "")).startswith("rowform-session/2"):
+        return render_joined(session, detail, color)
     c = _colors(color)
     lines = []
     cam = session["camera"]
@@ -140,4 +142,102 @@ def render(session: dict, detail: bool = False, color: bool = False) -> str:
     else:
         lines.append("")
         lines.append(f"{c['dim']}Run with --detail for every measured angle.{c['rst']}")
+    return "\n".join(lines)
+
+
+_SHORT_FRONT = {"lr_timing": "L-R time", "knees_in_line": "Knees", "hands_level": "Hands"}
+
+
+def _front_cell(stroke: dict, key: str, width: int, c: dict[str, str]) -> str:
+    view = stroke["views"]["front45"]
+    status = next(r["status"] for r in view["rules"] if r["key"] == key) if view else "skip"
+    return _cell(status, width, c)
+
+
+def render_joined(session: dict, detail: bool = False, color: bool = False) -> str:
+    """Text report for a `rowform-session/2` row: the PM5 stroke and both views' verdicts per stroke."""
+    from .join.front import FRONT_RULES
+
+    c = _colors(color)
+    strokes, summary, sync = session["strokes"], session["summary"], session["sync"]
+    cam = session["views"]["side"]["camera"]
+    lines = [f"Rowing form - joined row (recorded {session['recorded_at'][:16].replace('T', ' ')})"]
+    if session.get("row"):
+        lines.append(f"Logged row: {session['row']}")
+    if session.get("bridge_session") is not None:
+        lines.append(f"PM5 session: {session['bridge_session']}")
+    pm5 = sync.get("pm5", {})
+    lines.append(f"Side camera: {cam['side']} side toward the camera, {cam['seconds']:g} s analysed, "
+                 f"{summary['strokes']} complete stroke{'' if summary['strokes'] == 1 else 's'}, "
+                 f"{summary['matched_to_pm5']} matched to a PM5 stroke")
+    off = sync.get("front45_offset")
+    if off:
+        lines.append(f"Front-left camera: stamps {off['offset_s'] * 1000:+.0f} ms against the side camera "
+                     f"({off['votes']} joints, correlation {off['correlation']:g}); "
+                     f"{sync['paired_frames']} frames paired within {sync['pair_tolerance_s'] * 1000:g} ms")
+    else:
+        lines.append("Front-left camera: not judged")
+    if "lag_catch_s" in pm5:
+        lines.append(f"PM5 lag: {pm5['lag_catch_s']:+.2f} s from the catch, {pm5['lag_finish_s']:+.2f} s from the "
+                     f"finish (stroke pairing followed the {pm5['anchor']}, spread {pm5['spread_s']:g} s)")
+    for w in session.get("warnings", []):
+        lines.append(f"{c['yel']}Note: {w}{c['rst']}")
+    if not strokes:
+        return "\n".join(lines)
+
+    lines.append("")
+    head = f"{'Stroke':<7}{'PM5':<6}{'Time':<8}{'Rate':<6}" + "".join(f"{n} {_SHORT[k]:<9}" for n, k, _ in RULES)
+    head += "".join(f"{n} {_SHORT_FRONT[k]:<9}" for n, k, _ in FRONT_RULES) + "Result"
+    lines.append(head)
+    for s in strokes:
+        side = s["views"]["side"]
+        pm = s["pm5"]["stroke"] if s["pm5"] else "-"
+        row = f"{s['number']:<7}{pm!s:<6}{_clock(side['t_catch']):<8}{side['rate_spm']:<6g}"
+        for _, key, _ in RULES:
+            status = next(r["status"] for r in side["rules"] if r["key"] == key)
+            row += "  " + _cell(status, 9, c)
+        for _, key, _ in FRONT_RULES:
+            row += "   " + _front_cell(s, key, 9, c)
+        row += f"{c['grn']}PASS{c['rst']}" if s["passed"] else f"{c['red']}FAIL{c['rst']}"
+        lines.append(row)
+
+    lines.append("")
+    lines.append(f"{summary['passed']} of {summary['strokes']} strokes passed every judged rule in every view.")
+    lines.append("")
+    lines.append("By rule (strokes passed of strokes judged):")
+    for number, key, title in RULES + FRONT_RULES:
+        r = summary["rules"][key]
+        judged = r["pass"] + r["fail"]
+        if judged == 0:
+            lines.append(f"  {number:<2} {title:<18} not judged")
+            continue
+        tally = f"{r['pass']}/{judged}"
+        colour = c["grn"] if r["fail"] == 0 else c["red"]
+        lines.append(f"  {number:<2} {title:<18} {colour}{tally}{c['rst']}")
+
+    if detail:
+        lines.append("")
+        lines.append("Stroke detail:")
+        for s in strokes:
+            side = s["views"]["side"]
+            lines.append(f"  Stroke {s['number']} at {_clock(side['t_catch'])}: drive {side['drive_s']:g} s, "
+                         f"recovery {side['recovery_s']:g} s, length {side['length_cm']:g} cm")
+            if s["pm5"]:
+                p = s["pm5"]
+                lines.append(f"    PM5 stroke {p['stroke']}: drive {p['drive_time_s']} s, recovery {p['recovery_time_s']} s, "
+                             f"length {p['drive_length_m']} m, peak {p['peak_force_lbf']} lbf, "
+                             f"force flags {','.join(p['flags']) if p['flags'] else '-'}")
+            for view in ("side", "front45"):
+                v = s["views"][view]
+                for r in v["rules"] if v else []:
+                    if r["status"] == "skip":
+                        lines.append(f"    {r['number']} {r['title']}: not judged ({r['note']})")
+                        continue
+                    checks = "; ".join(
+                        f"{x['name']} {('-' if x['value'] is None else format(x['value'], 'g'))} "
+                        f"(want {x['target']}){'' if x['ok'] else ' X'}" for x in r["checks"])
+                    lines.append(f"    {r['number']} {r['title']}: {'pass' if r['status'] == 'pass' else 'FAIL'} - {checks}")
+    else:
+        lines.append("")
+        lines.append(f"{c['dim']}Run with --detail for every measured value.{c['rst']}")
     return "\n".join(lines)
