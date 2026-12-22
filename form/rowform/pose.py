@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .posture import back_outline
 from .track import JOINTS, JOINT_NAMES
 
 # Google's published pose landmarker models. "full" keeps a live camera near
@@ -155,10 +156,18 @@ def _quiet_native_stderr() -> Iterator[None]:
 
 
 class PoseExtractor:
-    """Runs the MediaPipe pose landmarker frame by frame (VIDEO mode)."""
+    """Runs the MediaPipe pose landmarker frame by frame (VIDEO mode).
 
-    def __init__(self, variant: str = "full"):
+    With `outline` the model also gives its body mask, which is read for the
+    back's outline (rowform.posture.back_outline) and then let go: `back` holds
+    the outline of the frame `process` last read, None without one. The mask
+    costs model time, so the live views leave it off and the recordings'
+    reads turn it on."""
+
+    def __init__(self, variant: str = "full", outline: bool = False):
         path = model_path(variant)
+        self._outline = outline
+        self.back: np.ndarray | None = None
         with _quiet_native_stderr():
             from mediapipe.tasks.python import BaseOptions
             from mediapipe.tasks.python import vision
@@ -167,6 +176,7 @@ class PoseExtractor:
                 base_options=BaseOptions(model_asset_path=str(path)),
                 running_mode=vision.RunningMode.VIDEO,
                 num_poses=1,
+                output_segmentation_masks=outline,
             )
             self._landmarker = vision.PoseLandmarker.create_from_options(options)
         self._last_ms = -1
@@ -199,6 +209,7 @@ class PoseExtractor:
             self._first = False
         else:
             result = self._landmarker.detect_for_video(image, ms)
+        self.back = None
         if not result.pose_landmarks:
             return None
         h, w = frame_bgr.shape[:2]
@@ -212,4 +223,6 @@ class PoseExtractor:
             if world is not None:
                 wl = world[JOINTS[name]]
                 out[j, 3:6] = (wl.x, wl.y, wl.z)
+        if self._outline and result.segmentation_masks:
+            self.back = back_outline(result.segmentation_masks[0].numpy_view(), out)
         return out

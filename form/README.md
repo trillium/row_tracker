@@ -102,10 +102,35 @@ A rule whose body part could not be seen (the rower left the frame or was
 hidden for over half a drive or recovery) is shown as `-`, not judged, rather
 than failed.
 
+## Posture
+
+Beside the rules, each stroke records three posture measures from the side
+view (`rowform.posture`), at the catch, at the finish, and their extremes over
+the stroke. They are measures, not verdicts: no rule passes or fails on them.
+
+| Measure | What it is | Sign |
+| --- | --- | --- |
+| Torso hinge | the hip-to-shoulder line's angle from vertical | + toward the feet, - leaning back |
+| Neck | the shoulder-to-ear line's angle from the hip-to-shoulder line | + head forward of the torso's line, - back |
+| Back curve | the angle between straight lines along the lower and upper half of the back's outline | + rounded, - arched, 0 flat |
+
+The back's outline is read from the pose model's body mask: at nine points
+along the hip-to-shoulder line, the edge of the body straight behind it. A
+point is left out where the edge runs off the picture or lies next to an arm
+(at the finish the elbows pass behind the back, so the upper back's outline is
+often hidden there and the finish's back curve reads `-`; the catch and the
+recovery show the whole back). Each body has its own resting curve, so the change between strokes, or from the finish to the catch, says
+more than the number itself. `row form video` and the hub's re-score read the
+mask; the live views leave it off to keep the model fast, so live sessions have
+no back curve. The report prints the session's medians; `--detail` adds each
+stroke's.
+
 ## How it works
 
-1. `rowform.pose` runs MediaPipe's pose landmarker on each frame and keeps 17
-   landmarks (`rowform.track`, saved as `.pose.csv`).
+1. `rowform.pose` runs MediaPipe's pose landmarker on each frame and keeps 19
+   landmarks, and the back's outline where the body mask is read
+   (`rowform.track`, saved as `.pose.csv`; tracks saved before the ears and
+   the outline were kept read with them missing).
 2. `rowform.kinematics` picks the side facing the camera and computes knee and
    elbow angles, torso and shin angles from vertical, and the handle (wrist)
    position: its distance from the feet, which stay in one place, in centimetres.
