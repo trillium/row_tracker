@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,7 +22,7 @@ from aiohttp import WSMsgType, web
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
-from .pipeline import Recording, page_landmarks, pending, start_rescore
+from .pipeline import Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import VIEWS, ProtocolError, unpack
 from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 
@@ -38,6 +39,10 @@ DRAIN_S = 0.02  # how often the live processes' poses are read: at most this muc
 POSE_LOAD_GRACE_S = 15.0
 POSE_STALL_S = 2.0
 PAGE_POSE_KEYS = ("source", "delegate", "per_second", "latency_ms", "latency_p95_ms", "infer_ms", "reason")
+# How many poses a second each view sends up the bridge feed for its /strokes page: enough to follow a
+# stroke, a third of what the camera pages draw, so the bridge and the pages it feeds do a third the work.
+POSE_OUT_HZ = 10.0
+PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
 
 
 def page_version() -> str:
@@ -82,8 +87,13 @@ class Hub:
         self._recording_factory, self._rescorer = recording_factory, rescorer
         self.clients: dict[str, Client] = {}
         self.recordings: dict[str, Recording] = {}
+        # Where each live pose also goes, beside its own camera page: serve() points it at the
+        # bridge feed, whose /strokes page draws the poses as stick figures.
+        self.pose_out: Callable[[str, dict], object] | None = None
+        self._pose_out_at: dict[str, float] = {}
         self._rescore_queue: asyncio.Queue[Path] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
+        self.page_watch_s = PAGE_WATCH_S
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -91,7 +101,8 @@ class Hub:
             write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
             self._rescore_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
-        self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop())]
+        self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
+                       asyncio.create_task(self._page_loop())]
 
     async def stop(self) -> None:
         await self.close_recordings()
@@ -129,6 +140,26 @@ class Hub:
             await asyncio.sleep(DRAIN_S)
             for rec in list(self.recordings.values()):
                 rec.drain()
+
+    async def _page_loop(self) -> None:
+        """Tells every open page when the camera page changes on disk, as a pull onto new code does, so each
+        reloads to it without waiting for the hub to restart. While the cameras film it waits for them to stop:
+        a page reloading mid-row would lose that stretch of its view."""
+        loop = asyncio.get_running_loop()
+        told = None
+        while True:
+            try:
+                version = await loop.run_in_executor(None, page_version)
+            except OSError:  # a checkout can remove the file for a moment before writing it again
+                version = None
+            if version is not None and version != told:
+                if told is None:
+                    told = version
+                elif not self.gate.on:
+                    log.info("the camera page changed to %s; telling the open pages to reload", version)
+                    await self._broadcast({"type": "page", "version": version})
+                    told = version
+            await asyncio.sleep(self.page_watch_s)
 
     async def _rescore_loop(self) -> None:
         loop = asyncio.get_running_loop()
@@ -173,10 +204,23 @@ class Hub:
                 message = {"type": "pose", "pts": pose, "t": round(when_ms - target.clock.offset_ms, 1),
                            "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
                 loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
+                w, h = target.hello.get("width"), target.hello.get("height")
+                if isinstance(w, int) and isinstance(h, int):
+                    loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h)
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
         return rec
+
+    def _to_bridge(self, view: str, pts: dict | None, width: int, height: int) -> None:
+        """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
+        The points are shares of the picture's width and height, so a drawing needs the picture's size
+        to keep the body's proportions."""
+        now = time.monotonic()
+        if self.pose_out is None or width <= 0 or height <= 0 or now - self._pose_out_at.get(view, -1e9) < 1 / POSE_OUT_HZ:
+            return
+        self._pose_out_at[view] = now
+        self.pose_out(view, {"type": "pose", "view": view, "w": width, "h": height, "pts": pts})
 
     def accept_frame(self, client: Client, data: bytes) -> None:
         try:
@@ -205,6 +249,7 @@ class Hub:
         capture_ms = client.clock.to_hub(float(data["t"]))
         self._recording_for(client, capture_ms).add_pose(capture_ms, (height, width), landmarks)
         client.last_kp = time.monotonic()
+        self._to_bridge(client.view, preview_pose(landmarks, (height, width)), width, height)
 
     # -- http --------------------------------------------------------------
     async def camera_page(self, request: web.Request) -> web.Response:
@@ -380,6 +425,7 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
 
     asyncio.get_running_loop().run_in_executor(None, fetch_web_pose)
     watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate)
+    hub.pose_out = watcher.send_latest
     await watcher.start()
     reloaded = time.monotonic()
     try:

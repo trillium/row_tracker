@@ -335,10 +335,12 @@ function poseLine(m) {
   if (poseState && poseState.reason) return `read by the camera hub: ${poseState.reason}`;
   return '-';
 }
+let reloadLater = 0;
 function reloadForNewPage() {
-  // At most once a minute, so a page that cannot get the new version never reloads in a loop.
-  const last = Number(sessionStorage.getItem('reloaded-for-page') || 0);
-  if (Date.now() - last < 60000) return;
+  // At most once a minute, so a page that cannot get the new version never reloads in a loop. A newer
+  // page that comes within the minute waits it out, since the hub tells the open pages only once.
+  const wait = 60000 - (Date.now() - Number(sessionStorage.getItem('reloaded-for-page') || 0));
+  if (wait > 0) { if (!reloadLater) reloadLater = setTimeout(() => { reloadLater = 0; reloadForNewPage(); }, wait + 50); return; }
   sessionStorage.setItem('reloaded-for-page', String(Date.now()));
   location.reload();
 }

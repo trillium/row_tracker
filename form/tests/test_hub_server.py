@@ -7,15 +7,19 @@ import json
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from rowform.hub import server, webpose
 from rowform.hub.gate import BridgeWatcher, CaptureGate
-from rowform.hub.pipeline import PoseMeter
+from rowform.hub.pipeline import PoseMeter, preview_pose
 from rowform.hub.protocol import H264_KEY, pack
 from rowform.hub.server import Hub
+from rowform.track import JOINT_NAMES, JOINTS, read_csv
+
+from conftest import FIXTURES
 
 PAGE_AHEAD_MS = 500.0  # this page's clock runs half a second ahead of the hub's
 # Landmark messages a camera page sent while Chrome read the Navy rowing video (fixtures/README.md).
@@ -441,6 +445,65 @@ async def test_the_served_page_names_the_version_the_socket_names(client):
     await ws.close()
 
 
+async def kinds_within(ws, seconds):
+    """The kinds of message the hub sends a page in the next few seconds."""
+    kinds = []
+    try:
+        while True:
+            kinds.append(json.loads((await ws.receive(timeout=seconds)).data)["type"])
+    except asyncio.TimeoutError:
+        return kinds
+
+
+@pytest.fixture
+async def page_on_disk(hub, tmp_path, monkeypatch):
+    """A hub serving its own copy of the camera page, read every 20 ms; yields the copy and a test client."""
+    page = tmp_path / "camera.html"
+    page.write_bytes(server.PAGE.read_bytes())
+    monkeypatch.setattr(server, "PAGE", page)
+    hub.page_watch_s = 0.02
+    c = TestClient(TestServer(hub.app()))
+    await c.start_server()
+    await hub.start()
+    yield page, c
+    await hub.stop()
+    await c.close()
+
+
+def edit(page):
+    page.write_bytes(page.read_bytes().replace(b"</body>", b"<!-- a newer page -->\n</body>"))
+
+
+async def test_an_edit_to_the_camera_page_tells_each_open_page_its_new_version(hub, page_on_disk):
+    """The captain's ask (Dec 22): when the page code changes, every open camera page reloads to it, without
+    waiting for the hub to restart."""
+    page, c = page_on_disk
+    hub.gate = CaptureGate()  # the PM5 is not connected: nobody is rowing
+    pages = [await c.ws_connect(f"/ws?view={view}") for view in ("side", "front45")]
+    old = [(await next_of(ws, "page"))["version"] for ws in pages]
+    old_html = await (await c.get("/camera?view=side")).text()
+    edit(page)
+    new = [(await next_of(ws, "page"))["version"] for ws in pages]
+    new_html = await (await c.get("/camera?view=side")).text()
+    assert old[0] == old[1] != new[0] == new[1]
+    assert f"const PAGE_VERSION = '{old[0]}';" in old_html
+    assert f"const PAGE_VERSION = '{new[0]}';" in new_html  # the reloaded page names the version it was told
+    for ws in pages:
+        await ws.close()
+
+
+async def test_a_changed_page_waits_for_the_cameras_to_stop(hub, page_on_disk):
+    """A page reloading mid-row would lose that stretch of its view, so the hub tells it once the PM5 is gone."""
+    page, c = page_on_disk
+    ws = await c.ws_connect("/ws?view=side")
+    old = (await next_of(ws, "page"))["version"]
+    edit(page)
+    assert "page" not in await kinds_within(ws, 0.4)  # twenty reads of the changed page while the cameras film
+    hub.gate.update(False)
+    assert (await next_of(ws, "page"))["version"] != old
+    await ws.close()
+
+
 async def test_the_pose_files_come_only_from_the_checked_copy(client, tmp_path, monkeypatch):
     monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path))
     folder = webpose.cache_dir()
@@ -452,3 +515,101 @@ async def test_the_pose_files_come_only_from_the_checked_copy(client, tmp_path, 
     assert (await client.get("/pose/0.0.1/vision_wasm_module_internal.wasm")).status == 404
     assert (await client.get(f"/pose/{webpose.VERSION}/vision_bundle.mjs")).status == 404  # not fetched yet
     assert (await client.get(f"/pose/{webpose.VERSION}/..%2F..%2Fsecret")).status == 404
+# -- live poses up to the bridge's /strokes page ---------------------------------
+async def listening_bridge():
+    """A bridge-shaped /obs/ws that says the PM5 is connected and keeps every message sent up to it."""
+    got = []
+
+    async def feed(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "stats", "connected": True})
+        async for msg in ws:
+            got.append(json.loads(msg.data))
+        return ws
+
+    app = web.Application()
+    app.router.add_get("/obs/ws", feed)
+    server = TestServer(app)
+    await server.start_server()
+    return server, got
+
+
+def navy_pose(frame):
+    """One frame of the Navy rowing video's track (1920x1080) as the live model hands it to the hub."""
+    track = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
+    landmarks = np.column_stack([track.xy[frame], track.vis[frame]])
+    return preview_pose(landmarks, (track.height, track.width))
+
+
+async def until(check, seconds=2.0):
+    for _ in range(int(seconds / 0.02)):
+        if check():
+            return
+        await asyncio.sleep(0.02)
+
+
+async def watched_bridge(hub):
+    """A listening bridge with the hub's feed to it open, as serve() wires them."""
+    bridge, got = await listening_bridge()
+    watcher = BridgeWatcher(hub.gate, f"ws://127.0.0.1:{bridge.port}/obs/ws", lambda on: None, tick_s=0.05)
+    hub.pose_out = watcher.send_latest
+    await watcher.start()
+    return bridge, watcher, got
+
+
+async def test_the_hubs_own_pose_goes_to_the_bridge_with_its_picture_size(client, hub):
+    """The captain's ask: the pose model itself on the rowing page, which the bridge serves. A pose the
+    hub's model read goes up the hub's bridge feed with the picture's size, so the page can keep the
+    body's proportions, and still to the camera's own page."""
+    bridge, watcher, got = await watched_bridge(hub)
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await ws.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1920, "height": 1080}))
+    await sync_clock(ws)
+    await send_frame(ws, page_now())
+    await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
+    (rec,) = FakeRecording.made
+    pose = navy_pose(40)
+    rec.on_pose(pose, rec.fed[0].capture_ms)
+    await until(lambda: got)
+    assert got == [{"type": "pose", "view": "side", "w": 1920, "h": 1080, "pts": pose}]
+    assert (await next_of(ws, "pose"))["pts"] == pose
+    await ws.close()
+    await watcher.stop()
+    await bridge.close()
+
+
+async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub):
+    """The same for a page whose own browser reads the pose: the hub sends the bridge the model's
+    joints of the landmarks the page sent, as shares of the page's picture, with its size."""
+    bridge, watcher, got = await watched_bridge(hub)
+    ws = await browser_page(client, "side")
+    await send_frame(ws, page_now(), KP[0])
+    await until(lambda: got)
+    (msg,) = got
+    assert {k: msg[k] for k in ("type", "view", "w", "h")} == {"type": "pose", "view": "side", "w": 1280, "h": 720}
+    lm = KP[0]["lm"]  # 33 landmarks of x, y (shares of the picture), z, visibility
+    want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in JOINT_NAMES if lm[4 * JOINTS[name] + 3] > 0.3}
+    assert msg["pts"].keys() == want.keys()
+    for name, (x, y) in want.items():
+        assert msg["pts"][name] == pytest.approx([x, y], abs=6e-4)
+    await ws.close()
+    await watcher.stop()
+    await bridge.close()
+
+
+async def test_a_pose_not_yet_sent_is_replaced_by_the_newer_one():
+    """Live means the newest reading: a pose still waiting to go is replaced, never queued behind."""
+    bridge, got = await listening_bridge()
+    watcher = BridgeWatcher(CaptureGate(), f"ws://127.0.0.1:{bridge.port}/obs/ws", lambda on: None, tick_s=0.05)
+    await watcher.start()
+    await asyncio.sleep(0.2)  # the feed is open
+    older, newer = navy_pose(40), navy_pose(41)
+    watcher.send_latest("side", {"type": "pose", "view": "side", "w": 1920, "h": 1080, "pts": older})
+    watcher.send_latest("side", {"type": "pose", "view": "side", "w": 1920, "h": 1080, "pts": newer})
+    await until(lambda: got)
+    await asyncio.sleep(0.1)
+    assert [m["pts"] for m in got] == [newer]
+    await watcher.stop()
+    await bridge.close()

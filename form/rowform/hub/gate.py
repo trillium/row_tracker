@@ -4,6 +4,9 @@ The bridge's /obs/ws feed carries `connected: bool` in its `stats` and `strokes`
 cameras stay on for `grace_s` after the PM5 drops, so a Bluetooth reconnect in
 the middle of a row does not cut the film in two. A feed the hub cannot reach
 says nothing about the PM5, so it never turns the cameras on.
+
+The same socket carries the live poses the other way, up to the bridge, which
+draws them on its tailnet /strokes page (`BridgeWatcher.send_latest`).
 """
 
 from __future__ import annotations
@@ -45,13 +48,25 @@ class CaptureGate:
 
 
 class BridgeWatcher:
-    """Reads the bridge's /obs/ws feed and keeps `gate` current; calls `on_change` when `gate.on` flips."""
+    """Reads the bridge's /obs/ws feed and keeps `gate` current; calls `on_change` when `gate.on` flips.
+
+    `send_latest` sends messages up the same socket while it is open."""
 
     def __init__(self, gate: CaptureGate, url: str, on_change: Callable[[bool], object],
                  tick_s: float = 1.0):
         self.gate, self.url, self.on_change, self.tick_s = gate, url, on_change, tick_s
         self._shown = gate.on
         self._tasks: list[asyncio.Task] = []
+        self._outbox: dict[str, dict] = {}
+        self._out_ready = asyncio.Event()
+
+    def send_latest(self, key: str, message: dict) -> None:
+        """Queues `message` for the bridge, replacing any message under `key` not yet sent.
+
+        A live pose is only worth its newest reading: a slow link drops the older ones rather than
+        falling behind, and nothing is kept for a feed that is down."""
+        self._outbox[key] = message
+        self._out_ready.set()
 
     async def start(self) -> None:
         self._tasks = [asyncio.create_task(self._listen()), asyncio.create_task(self._tick())]
@@ -81,18 +96,24 @@ class BridgeWatcher:
             try:
                 async with aiohttp.ClientSession() as http, http.ws_connect(self.url, heartbeat=20) as ws:
                     delay = 1.0
-                    async for msg in ws:
-                        if msg.type != aiohttp.WSMsgType.TEXT:
-                            continue
-                        try:
-                            data = json.loads(msg.data)
-                        except ValueError:
-                            continue
-                        # `strokes` carries the same link flag as `stats`; reading it too lets the hub learn
-                        # the idle state from the bridge's greeting after a bridge restart.
-                        if data.get("type") in ("stats", "strokes") and isinstance(data.get("connected"), bool):
-                            self.gate.update(data["connected"])
-                            await self._notify()
+                    self._outbox.clear()
+                    sender = asyncio.create_task(self._send(ws))
+                    try:
+                        async for msg in ws:
+                            if msg.type != aiohttp.WSMsgType.TEXT:
+                                continue
+                            try:
+                                data = json.loads(msg.data)
+                            except ValueError:
+                                continue
+                            # `strokes` carries the same link flag as `stats`; reading it too lets the hub learn
+                            # the idle state from the bridge's greeting after a bridge restart.
+                            if data.get("type") in ("stats", "strokes") and isinstance(data.get("connected"), bool):
+                                self.gate.update(data["connected"])
+                                await self._notify()
+                    finally:
+                        sender.cancel()
+                        await asyncio.gather(sender, return_exceptions=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -101,3 +122,15 @@ class BridgeWatcher:
             await self._notify()
             await asyncio.sleep(delay)
             delay = min(delay * 2, 15.0)
+
+    async def _send(self, ws) -> None:
+        while True:
+            await self._out_ready.wait()
+            self._out_ready.clear()
+            out, self._outbox = self._outbox, {}
+            try:
+                for message in out.values():
+                    await ws.send_str(json.dumps(message, separators=(",", ":")))
+            except (ConnectionError, RuntimeError) as exc:  # the feed is closing; the read loop reconnects
+                log.info("could not send to the bridge: %s", exc)
+                return
