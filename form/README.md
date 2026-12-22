@@ -182,8 +182,7 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at the finish the back runs off the picture's edge; the `heavy` model finds a
   body in nine pictures in ten, but in the wrong place at most finishes. RTMPose
   read 97 to 100% of them, 97% in the right place. RTMPose has no world
-  coordinates, so MediaPipe `full` still reads one picture every 2 s for the
-  centimetre scale, and only those frames of the track carry any. Its published
+  coordinates, so this view's track leaves those columns empty. Its published
   model is fetched once into the model cache and checked against a pinned
   SHA-256. `/api/status` shows `pose_source: hub` for this view.
 - **Pose.** Live, the 45-degree page runs MediaPipe's `full` model in its own

@@ -5,9 +5,8 @@ own cut-off, and at the finish, where the back runs off the picture's edge, even
 the body in the wrong place. RTMPose (rtmlib, Apache-2.0) reads both. This reader takes the same
 pictures and gives the same rows as `rowform.pose.PoseExtractor`, so everything after it is unchanged.
 
-RTMPose has no world coordinates, which the pixel-to-centimetre scale needs (rowform.kinematics). That
-scale changes only when the camera is moved, so a MediaPipe reading of one picture every SCALE_EVERY_S
-seconds is enough for it; the frames between carry none.
+RTMPose has no world coordinates, so those columns stay empty. Centimetres do not need them: they come from
+the torso's length in the picture (rowform.kinematics).
 """
 
 from __future__ import annotations
@@ -44,8 +43,7 @@ MIN_POINTS = 6
 # The next picture's box also takes in points a little under MIN_SCORE: on the side camera the shins sit
 # there, and a box without them cuts the legs off and loses the body a few pictures later.
 BOX_SCORE = 0.2
-KEEP_BOX_S = 1.0  # a lost body is looked for where it last was for this long, then in the whole picture
-SCALE_EVERY_S = 2.0
+KEEP_BOX_S = 1.0  # a lost body is looked for where it last was for this long, then all over the picture
 
 
 def model_file(url: str = MODEL_URL, sha256: str = MODEL_SHA256,
@@ -111,42 +109,43 @@ def body_box(points: np.ndarray, scores: np.ndarray) -> list[float] | None:
     return [*seen.min(axis=0).tolist(), *seen.max(axis=0).tolist()]
 
 
+def search_boxes(width: int, height: int) -> list[list[float]]:
+    """Where to look for a body with no box yet: the whole picture, and windows of the model's own shape,
+    as tall as the picture and half over each other. Squeezed whole into the model a wide picture leaves
+    the rower so small that the best guess is often the rowing machine, and the next boxes then follow that."""
+    tall = height * MODEL_INPUT[0] / MODEL_INPUT[1]
+    boxes = [[0.0, 0.0, float(width), float(height)]]
+    if width > tall:
+        count = int(np.ceil((width - tall) / (tall / 2))) + 1
+        boxes += [[float(x), 0.0, float(x + tall), float(height)] for x in np.linspace(0, width - tall, count)]
+    return boxes
+
+
 class RTMPoseExtractor:
     """Follows one rower through the pictures: each is read in the box around the body in the one before.
 
-    With no body yet, or long after losing it, the whole picture is the box, so no separate person
-    detector runs; the next picture then gets a close one."""
+    With no body yet, or long after losing it, the picture is read in each of `search_boxes` and the reading
+    the model scores best is kept, so no separate person detector runs."""
 
-    def __init__(self, read: Callable | None = None, scale: Callable | None = None):
-        """`read(image, bboxes)` gives points (1, K, 2) and scores (1, K); `scale` is a MediaPipe reader's
-        `process`. Both load their models when not given."""
-        self._mediapipe = None
-        if scale is None:
-            from .pose import PoseExtractor
-
-            self._mediapipe = PoseExtractor("full")
-            scale = self._mediapipe.process
-        self._read, self._scale = read or _load(model_file()), scale
+    def __init__(self, read: Callable | None = None):
+        """`read(image, bboxes)` gives points (1, K, 2) and scores (1, K); without it the model is loaded."""
+        self._read = read or _load(model_file())
         self._box: list[float] | None = None
         self._seen_at = -np.inf
-        self._scaled_at = -np.inf
-
-    def close(self) -> None:
-        if self._mediapipe is not None:
-            self._mediapipe.close()
 
     def __enter__(self) -> "RTMPoseExtractor":
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.close()
+        pass  # onnxruntime frees its session with the object, unlike MediaPipe's landmarker
 
     def process(self, t: float, frame_bgr: np.ndarray) -> np.ndarray | None:
         """Landmarks for one frame as a (J, 6) array, or None when nobody is seen (see PoseExtractor)."""
         h, w = frame_bgr.shape[:2]
         near = self._box is not None and t - self._seen_at <= KEEP_BOX_S
-        points, scores = self._read(frame_bgr, bboxes=[self._box if near else [0.0, 0.0, float(w), float(h)]])
-        points, scores = points[0], scores[0]
+        points, scores = self._read(frame_bgr, bboxes=[self._box] if near else search_boxes(w, h))
+        best = int(np.argmax(scores[:, :BODY].mean(axis=1)))
+        points, scores = points[best], scores[best]
         box = body_box(points, scores)
         if box is None:
             return None
@@ -155,9 +154,4 @@ class RTMPoseExtractor:
         idx = [HALPE26[name] for name in JOINT_NAMES]
         out[:, 0:2] = points[idx]
         out[:, 2] = np.clip(scores[idx], 0.0, 1.0)
-        if t - self._scaled_at >= SCALE_EVERY_S:
-            self._scaled_at = t
-            read = self._scale(t, frame_bgr)
-            if read is not None:
-                out[:, 3:6] = read[:, 3:6]
         return out

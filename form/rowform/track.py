@@ -39,7 +39,7 @@ JOINT_NAMES = list(JOINTS)
 
 # Per joint: image x, y in pixels (y grows downward), the model's own confidence
 # 0-1 (MediaPipe's visibility), and world x, y, z in metres (MediaPipe's
-# hip-centred estimate; blank in most frames RTMPose read, rowform.rtmpose).
+# hip-centred estimate; blank where RTMPose read, rowform.rtmpose).
 _FIELDS = ("x", "y", "v", "wx", "wy", "wz")
 
 

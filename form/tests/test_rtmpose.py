@@ -1,6 +1,6 @@
 """The side view's pose reader. A rower whose back runs off the picture's edge at the finish is still read,
-where MediaPipe's full model reads nobody; an empty room is nobody; and the centimetre scale survives, though
-RTMPose gives no world coordinates of its own.
+where MediaPipe's full model reads nobody; an empty room is nobody; and the track it makes has
+centimetres, though RTMPose gives no world coordinates.
 
 The picture is a frame of the Navy rowing video at the finish (fixtures/README.md). Its true points are the
 heavy MediaPipe track of the same video, which sees the whole body."""
@@ -14,7 +14,7 @@ import pytest
 from conftest import FIXTURES
 from rowform import rtmpose
 from rowform.kinematics import compute
-from rowform.rtmpose import RTMPoseExtractor, body_box, model_file
+from rowform.rtmpose import RTMPoseExtractor, body_box, model_file, search_boxes
 from rowform.track import JOINT_NAMES, TrackBuilder, read_csv
 
 FINISH_S = 4.8  # the picture's time in navy-demo-stroke, which is filmed at twice its size
@@ -47,6 +47,23 @@ def test_the_rower_is_read_with_the_back_at_the_pictures_edge(finish):
             assert (row[[JOINT_NAMES.index(n) for n in NEAR], 2] > 0.6).all()
 
 
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_the_first_picture_already_finds_the_rower_not_the_machine(finish, mirrored):
+    """Read only as a whole, the first picture gave a hip on the machine for about half of these cuts, and
+    from some of them the reader never came back to the rower."""
+    image, truth = finish
+    hip = JOINT_NAMES.index("left_hip" if mirrored else "right_hip")
+    with RTMPoseExtractor() as reader:
+        for i, cut in enumerate(range(0, 200, 20)):
+            picture = image[:, cut:]
+            x, y = truth[JOINT_NAMES.index("right_hip")] - [cut, 0]
+            if mirrored:
+                picture, x = np.ascontiguousarray(picture[:, ::-1]), picture.shape[1] - 1 - x
+            for n in range(3):
+                row = reader.process(i * 10 + n / 30, picture)  # ten seconds on, the last body is forgotten
+                assert row[hip, :2] == pytest.approx([x, y], abs=30), (cut, n)
+
+
 def test_an_empty_room_is_nobody(finish):
     image, _ = finish
     with RTMPoseExtractor() as reader:
@@ -64,22 +81,18 @@ class FakeModel:
         self.boxes = []
 
     def __call__(self, image, bboxes):
-        self.boxes.append([round(v) for v in bboxes[0]])
-        return self.points[None], self.scores[None]
+        self.boxes.append([[round(v) for v in box] for box in bboxes])
+        return np.stack([self.points] * len(bboxes)), np.stack([self.scores] * len(bboxes))
 
 
-WHOLE = [0, 0, 1280, 720]
 PICTURE = np.zeros((720, 1280, 3), np.uint8)
-
-
-def nobody(t, image):
-    return None
+EVERYWHERE = [[0, 0, 1280, 720], [0, 0, 540, 720], [247, 0, 787, 720], [493, 0, 1033, 720], [740, 0, 1280, 720]]
 
 
 def test_a_lost_rower_is_looked_for_where_they_were_then_everywhere():
     model = FakeModel()
-    reader = RTMPoseExtractor(read=model, scale=nobody)
-    body = [300, 200, 500, 420]
+    reader = RTMPoseExtractor(read=model)
+    body = [[300, 200, 500, 420]]
     assert reader.process(0.0, PICTURE) is not None
     assert reader.process(0.1, PICTURE) is not None
     model.scores = np.full(26, 0.1)  # a hand in front of the lens, or the finish out of the picture
@@ -89,7 +102,11 @@ def test_a_lost_rower_is_looked_for_where_they_were_then_everywhere():
     model.scores = np.full(26, 0.8)
     assert reader.process(1.4, PICTURE) is not None
     assert reader.process(1.5, PICTURE) is not None
-    assert model.boxes == [WHOLE, body, body, body, WHOLE, WHOLE, body]
+    assert model.boxes == [EVERYWHERE, body, body, body, EVERYWHERE, EVERYWHERE, body]
+
+
+def test_a_tall_picture_is_searched_whole():
+    assert search_boxes(540, 720) == [[0.0, 0.0, 540.0, 720.0]]
 
 
 def test_the_box_keeps_legs_the_model_is_not_sure_of():
@@ -104,7 +121,7 @@ def test_the_box_keeps_legs_the_model_is_not_sure_of():
 
 def test_joints_are_the_models_points_of_the_same_name():
     model = FakeModel()
-    row = RTMPoseExtractor(read=model, scale=nobody).process(0.0, PICTURE)
+    row = RTMPoseExtractor(read=model).process(0.0, PICTURE)
     # Halpe26 numbers: left before right, body as in COCO, then big toes 20 and 21, heels 24 and 25.
     want = {"nose": 0, "left_shoulder": 5, "right_wrist": 10, "left_hip": 11, "right_ankle": 16,
             "left_foot_index": 20, "right_heel": 25}
@@ -112,28 +129,20 @@ def test_joints_are_the_models_points_of_the_same_name():
         assert row[JOINT_NAMES.index(name), :2] == pytest.approx(model.points[i])
 
 
-def test_the_centimetre_scale_comes_from_a_mediapipe_reading_every_two_seconds():
-    """RTMPose gives no world coordinates, and without any a track has no centimetres and no strokes."""
+def test_its_track_measures_like_mediapipes_without_world_coordinates():
     source = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
-    asked = []
-
-    def mediapipe(t, image):
-        asked.append(round(t, 2))
-        i = int(np.argmin(np.abs(source.t - t)))
-        return np.column_stack([source.xy[i], source.vis[i], source.world[i]])
-
     model = FakeModel()
-    reader = RTMPoseExtractor(read=model, scale=mediapipe)
+    reader = RTMPoseExtractor(read=model)
     built = TrackBuilder(source.width, source.height)
     for i, t in enumerate(source.t):
         for j, name in enumerate(JOINT_NAMES):
             model.points[rtmpose.HALPE26[name]] = source.xy[i, j]
         built.add(t, reader.process(float(t), PICTURE))
     track = built.build()
-    assert len(asked) == 6 and np.diff(asked).min() >= 2.0  # 10.5 seconds
-    assert np.isfinite(track.world[:, 0, 0]).sum() == 6
+    assert np.isnan(track.world).all()
     want, got = compute(source, "right"), compute(track, "right")
-    assert got.cm_per_px == pytest.approx(want.cm_per_px, rel=0.1)
+    assert np.isfinite(got.handle_cm).any()
+    assert got.handle_cm == pytest.approx(want.handle_cm, abs=0.5, nan_ok=True)
     assert got.lean == pytest.approx(want.lean, abs=0.1, nan_ok=True)
 
 
