@@ -29,6 +29,7 @@ PAGE = Path(__file__).with_name("camera.html")
 TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
+DRAIN_S = 0.02  # how often the live processes' poses are read: at most this much is added to the overlay's lag
 
 
 @dataclass
@@ -38,12 +39,19 @@ class Client:
     clock: ClockSync = field(default_factory=ClockSync)
     hello: dict = field(default_factory=dict)
     arrivals: deque = field(default_factory=lambda: deque(maxlen=300))
+    transit_ms: deque = field(default_factory=lambda: deque(maxlen=150))  # page stamp to the hub, per frame
+    frame_bytes: deque = field(default_factory=lambda: deque(maxlen=150))
     ignored: int = 0
     delay: dict = field(default_factory=dict)  # the page's own report of camera-to-stamp delay
 
     def fps(self, now: float) -> float:
         recent = [t for t in self.arrivals if now - t <= 5.0]
         return len(recent) / 5.0 if recent else 0.0
+
+
+def _median(values) -> float | None:
+    ordered = sorted(values)
+    return round(ordered[len(ordered) // 2], 1) if ordered else None
 
 
 class Hub:
@@ -98,7 +106,7 @@ class Hub:
 
     async def _drain_loop(self) -> None:
         while True:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(DRAIN_S)
             for rec in list(self.recordings.values()):
                 rec.drain()
 
@@ -120,11 +128,12 @@ class Hub:
         if rec is None:
             loop = asyncio.get_running_loop()
 
-            def on_pose(pose, view=client.view):
+            def on_pose(pose, when_ms, view=client.view):
                 target = self.clients.get(view)
                 if target is not None:  # safe from any thread
-                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(
-                        target.ws.send_json({"type": "pose", "pts": pose})))
+                    # lag_ms: from the page's stamp of the frame to now, both on the hub's clock.
+                    message = {"type": "pose", "pts": pose, "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
+                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
@@ -142,6 +151,8 @@ class Hub:
             return
         client.arrivals.append(time.monotonic())
         frame.capture_ms = client.clock.to_hub(frame.capture_ms)
+        client.transit_ms.append(time.time() * 1000.0 - frame.capture_ms)
+        client.frame_bytes.append(len(frame.payload))
         self._recording_for(client, frame.capture_ms).feed(frame)
 
     # -- http --------------------------------------------------------------
@@ -187,6 +198,8 @@ class Hub:
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
             elif kind == "delay":
                 client.delay = {"ms": None if data["ms"] is None else float(data["ms"]), "basis": str(data["basis"])}
+                if data.get("encode_ms") is not None:  # pages from before the encoder was timed leave it out
+                    client.delay["encode_ms"] = float(data["encode_ms"])
             elif kind == "hello":
                 client.hello = {k: data.get(k) for k in ("codec", "width", "height")}
                 rec = self.recordings.get(client.view)
@@ -210,10 +223,14 @@ class Hub:
                 "ignored_frames": c.ignored if c else 0,
                 "capture_delay": c.delay if c else None,
                 "codec": c.hello.get("codec") if c else None,
+                "frame_size": f"{c.hello['width']}x{c.hello['height']}" if c and c.hello.get("width") else None,
+                "frame_bytes": _median(c.frame_bytes) if c else None,
+                "transit_ms": _median(c.transit_ms) if c else None,
                 "recording": rec is not None,
                 "frames": rec.frames if rec else 0,
                 "dropped_by_live_model": rec.dropped if rec else 0,
                 "live_error": rec.live_error if rec else None,
+                "live": rec.live_stats if rec else None,
             }
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
                                   "load_average": os.getloadavg()})

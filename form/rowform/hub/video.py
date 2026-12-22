@@ -19,8 +19,12 @@ class FrameDecoder:
         self._ctx = None
         self._pending.clear()
 
-    def decode(self, kind: int, capture_ms: float, payload: bytes) -> list[tuple[float, np.ndarray]]:
+    def decode(self, kind: int, capture_ms: float, payload: bytes, keep: bool = True) -> list[tuple[float, np.ndarray]]:
+        """keep=False still decodes an H.264 picture, which the pictures after it refer to, but
+        returns nothing and skips turning it into an image."""
         if kind == JPEG:
+            if not keep:
+                return []
             import cv2
 
             img = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_COLOR)
@@ -46,6 +50,6 @@ class FrameDecoder:
         out = []
         for frame in frames:
             when = self._pending.pop(frame.pts, None)
-            if when is not None:
+            if when is not None and keep:
                 out.append((when, frame.to_ndarray(format="bgr24")))
         return out
