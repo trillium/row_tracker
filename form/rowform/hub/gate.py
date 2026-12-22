@@ -88,8 +88,8 @@ class BridgeWatcher:
                             data = json.loads(msg.data)
                         except ValueError:
                             continue
-                        # `strokes` carries the same link flag and is the one the bridge sends at once on
-                        # connect and on every link change, including while no data flows.
+                        # `strokes` carries the same link flag as `stats`; reading it too lets the hub learn
+                        # the idle state from the bridge's greeting after a bridge restart.
                         if data.get("type") in ("stats", "strokes") and isinstance(data.get("connected"), bool):
                             self.gate.update(data["connected"])
                             await self._notify()

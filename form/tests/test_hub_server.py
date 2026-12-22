@@ -256,7 +256,7 @@ async def test_the_page_reports_its_capture_delay_and_status_shows_it(client, hu
 
 
 async def test_the_link_flag_in_a_strokes_message_also_drives_the_cameras():
-    """The real bridge sends `strokes` (not `stats`) on connect and on a link change while idle."""
+    """A `strokes` message carries the link flag too, e.g. the bridge's greeting while the PM5 is idle."""
     bridge = await fake_bridge([(0.05, True)], kind="strokes")
     gate, changes = CaptureGate(grace_s=0.4), []
     watcher = BridgeWatcher(gate, f"ws://127.0.0.1:{bridge.port}/obs/ws", changes.append, tick_s=0.05)
