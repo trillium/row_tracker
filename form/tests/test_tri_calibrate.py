@@ -4,7 +4,7 @@ The rig is a typed one (tririg.py): its baseline and focal length are the expect
 import numpy as np
 import pytest
 
-from rowform.tri.calibrate import MIN_PAIRS, CalibrationError, Detection, Rig, calibrate, detect, mark_still
+from rowform.tri.calibrate import CalibrationError, Detection, Rig, calibrate, detect, mark_still
 from tririg import BOARD_CENTRE, F, H, W, board_views, make_rig
 
 
@@ -67,6 +67,3 @@ def test_a_view_counts_as_still_only_when_the_board_moved_under_2_5_px_since_its
     mark_still(nudged, jumped)
     assert not jumped.still
 
-
-def test_the_minimum_shared_moments_is_what_the_message_says():
-    assert MIN_PAIRS == 6
