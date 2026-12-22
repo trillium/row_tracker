@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mini1.rowformhub</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/run/current-system/sw/bin/uv</string>
+        <string>run</string>
+        <string>--quiet</string>
+        <string>--python</string>
+        <string>/opt/homebrew/bin/python3.14</string>
+        <string>--project</string>
+        <string>/Users/mini1/code/row_tracker/form</string>
+        <string>python</string>
+        <string>-m</string>
+        <string>rowform</string>
+        <string>hub</string>
+        <string>run</string>
+        <string>--keep</string>
+        <string>none</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/mini1/code/row_tracker/form</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>UV_PROJECT_ENVIRONMENT</key>
+        <string>/Users/mini1/.local/share/rowformhub/venv</string>
+        <key>PATH</key>
+        <string>/Users/mini1/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/mini1/Library/Logs/rowformhub.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/mini1/Library/Logs/rowformhub.err.log</string>
+</dict>
+</plist>
