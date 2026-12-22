@@ -247,6 +247,21 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   GPU or CPU, poses a second, how late each is drawn after capture, and how long
   the browser's model takes per frame. The page shows the same on its `pose`
   line.
+- **Repositioning hints.** From each live pose, whether the page's browser
+  or the hub read it, the hub names the one change
+  that would let that camera see what its checks need (`rowform.framing`), and
+  the camera page draws it over the video: "No one in view", "Turn the camera
+  left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
+  of the picture), "Move the camera back" (cut off at both), "Move the camera
+  closer" (the body under 40% of the picture each way), and on the side view
+  "Turn the camera square to your side" (the shoulders turned towards the
+  camera, so the back's outline is not side-on). A hint shows once it has held
+  1 s and clears 1 s after the view is good. Left and right are as the page
+  shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
+  connected, so the hints show then.
+- **Live posture.** The side camera's page also prints the torso's hinge and
+  the head's angle of the newest picture (as in Posture above, without the back
+  curve, which needs the body mask the live model leaves off).
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's

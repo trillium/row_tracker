@@ -21,6 +21,7 @@ import av
 import numpy as np
 import pytest
 
+from rowform import framing
 from rowform.hub import webpose
 from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
@@ -251,6 +252,26 @@ def test_a_row_read_in_the_browser_is_the_live_track_and_the_hubs_model_never_st
     assert track.meta["pose_source"] == "browser" and len(track) == 30
     assert track.joint("left_shoulder")[0] == pytest.approx([368.6, 201.1])  # KP[0]'s, in pixels
     assert rec.paths.spool.exists()  # the film stays for the heavy re-score after the row
+
+
+def test_each_pose_gives_the_side_camera_its_hint_and_the_bodys_hinge_and_neck(tmp_path):
+    """The captain: "This thing could potentially actually track my posture", and "the camera could also give
+    suggestions about repositioning, directly in the view". Whichever model read a pose, the recording keeps
+    what the newest one says, for the camera page to draw."""
+    rec = Recording("side", T0_MS, tmp_path, model="full")
+    rec.add_pose(T0_MS, (720, 1280), browser_landmarks(0))
+    # KP[0]'s side nearer the camera (right), in pixels: shoulder (329, 207), hip (356, 399), ear (339, 119).
+    # Hinge atan(-27 / 192) = -8 (leaning back); the head's line atan(10 / 88) = 6.5, so the neck is 14.5 forward.
+    assert rec.look["posture"] == pytest.approx({"hinge": -8.0, "neck": 14.5}, abs=0.5)
+    assert rec.look["hint"] is None
+    # Then nobody in view: the hint holds a second before it shows, so not at half a second, but at 1.3 s.
+    for i in range(1, 16):
+        rec.add_pose(T0_MS + i * 1000 / FPS, (720, 1280), None)
+    assert rec.look == {"hint": None, "posture": None}
+    for i in range(16, 40):
+        rec.add_pose(T0_MS + i * 1000 / FPS, (720, 1280), None)
+    assert rec.look == {"hint": framing.NOBODY, "posture": None}
+    assert rec.finish(timeout=10)
 
 
 def test_a_row_whose_page_takes_over_from_the_hub_keeps_one_track_in_time_order(tmp_path, stream):

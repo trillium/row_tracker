@@ -12,9 +12,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from rowform import framing
 from rowform.hub import server, webpose
 from rowform.hub.gate import BridgeWatcher, CaptureGate
-from rowform.hub.pipeline import PREVIEW_JOINTS, PoseMeter, preview_pose
+from rowform.hub.pipeline import PREVIEW_JOINTS, PoseMeter, Recording, preview_pose
 from rowform.hub.protocol import H264_KEY, pack
 from rowform.hub.server import Hub
 from rowform.track import JOINTS, read_csv
@@ -41,6 +42,7 @@ class FakeRecording:
         self.fail_finish = False
         self.live = []  # for each frame fed: whether the hub's own model was to read it
         self.poses = []  # (capture_ms, shape, landmarks) read by the page's browser
+        self.look = None  # the real one's reading of its newest pose; nothing to tell the page here
         self.meter = PoseMeter()
         FakeRecording.made.append(self)
 
@@ -447,6 +449,42 @@ async def test_the_hubs_pose_reaches_the_page_on_the_pages_own_clock(client, hub
     assert msg["pts"] == {"nose": [0.5, 0.25]}
     assert abs(msg["t"] - stamp) < 5.0
     await ws.close()
+
+
+async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub):
+    """The captain: "the camera could also give suggestions about repositioning, directly in the view". While
+    the hub's own model reads this view, the hint and the posture of its newest picture come with its pose."""
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await sync_clock(ws)
+    await send_frame(ws, page_now())
+    await asyncio.sleep(0.1)
+    (rec,) = FakeRecording.made
+    look = {"hint": framing.BACK, "posture": {"hinge": 31.0, "neck": -12.5}}
+    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, look)
+    assert await next_of(ws, "look") == {"type": "look", **look}
+    await ws.close()
+
+
+async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path):
+    """The same for a page whose browser reads its pose: the hub reads the landmarks the page sent and
+    answers with the side view's posture (worked out in test_hub_pipeline) and the camera's hint."""
+    gate = CaptureGate(grace_s=0.3)
+    gate.update(True)
+    real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
+    c = TestClient(TestServer(real.app()))
+    await c.start_server()
+    await real.start()
+    try:
+        ws = await browser_page(c, "side")
+        await send_frame(ws, page_now(), KP[0])
+        look = await next_of(ws, "look")
+        assert look == {"type": "look", **real.recordings["side"].look}
+        assert look["posture"]["hinge"] is not None and look["posture"]["neck"] is not None
+        await ws.close()
+    finally:
+        await real.stop()
+        await c.close()
 
 
 async def test_status_shows_who_reads_each_view_and_how_fast(client, hub):

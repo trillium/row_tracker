@@ -258,7 +258,7 @@ class Hub:
         if rec is None:
             loop = asyncio.get_running_loop()
 
-            def on_pose(pose, when_ms, view=client.view):
+            def on_pose(pose, when_ms, look=None, view=client.view):
                 target = self.clients.get(view)
                 if target is None or not target.clock.ready or self.pose_source(target) != "hub":
                     return
@@ -270,6 +270,7 @@ class Hub:
                 w, h = target.hello.get("width"), target.hello.get("height")
                 if isinstance(w, int) and isinstance(h, int):
                     loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h)
+                loop.call_soon_threadsafe(self._send_look, target, look)
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
@@ -311,9 +312,18 @@ class Hub:
         width, height = int(data["w"]), int(data["h"])
         landmarks = page_landmarks(data["lm"], data.get("wl"), width, height)
         capture_ms = client.clock.to_hub(float(data["t"]))
-        self._recording_for(client, capture_ms).add_pose(capture_ms, (height, width), landmarks)
+        rec = self._recording_for(client, capture_ms)
+        rec.add_pose(capture_ms, (height, width), landmarks)
         client.last_kp = time.monotonic()
         self._to_bridge(client.view, preview_pose(landmarks, (height, width)), width, height)
+        self._send_look(client, rec.look)
+
+    @staticmethod
+    def _send_look(client: Client, look: dict | None) -> None:
+        """Tells a page what its newest pose says (Recording.look): its camera's hint, the side view's posture.
+        Whichever model read the pose, the page draws these the same way."""
+        if look is not None:
+            asyncio.ensure_future(client.ws.send_json({"type": "look", **look}))
 
     # -- http --------------------------------------------------------------
     async def camera_page(self, request: web.Request) -> web.Response:

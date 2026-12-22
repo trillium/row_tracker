@@ -36,6 +36,8 @@ from pathlib import Path
 import numpy as np
 
 from .. import moments
+from ..framing import Framing
+from ..posture import frame_posture
 from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
@@ -291,7 +293,7 @@ class Recording:
     """One camera view, from its first frame in a PM5-connected stretch until the cameras go off."""
 
     def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str | None = None,
-                 on_pose: Callable[[dict | None, float], object] | None = None):
+                 on_pose: Callable[[dict | None, float, dict], object] | None = None):
         model = model or HUB_MODELS.get(view, LIVE_MODEL)
         self.view, self.started_ms, self.model, self.on_pose = view, started_ms, model, on_pose
         self.paths = Paths.for_recording(sessions_dir, view, started_ms)
@@ -302,6 +304,10 @@ class Recording:
         self.meter = PoseMeter()
         self._sources: set[str] = set()
         self._sink = TrackSink(view, started_ms, model)
+        self._framing = Framing(view)
+        # What the newest landmarks say about this camera and the body: the repositioning hint, and on the
+        # side view the torso's hinge and the neck (rowform.framing, rowform.posture.frame_posture).
+        self.look: dict = {"hint": None}
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None
         self._spool = SpoolWriter(self.paths)
@@ -345,6 +351,10 @@ class Recording:
         """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time."""
         self._sink.add(capture_ms, shape, landmarks)
         self._sources.add(source)
+        look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape)}
+        if self.view == "side":
+            look["posture"] = frame_posture(landmarks)
+        self.look = look
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
 
     def tail(self, seconds: float) -> PoseTrack | None:
@@ -375,7 +385,7 @@ class Recording:
                 log.error("%s live pose failed: %s", self.view, msg[1])
         if newest is not None and forward and self.on_pose:
             _, when, shape, lm = newest
-            self.on_pose(preview_pose(lm, shape), when)
+            self.on_pose(preview_pose(lm, shape), when, self.look)
 
     def finish(self, timeout: float = 120.0) -> bool:
         """Stops the hub's live process, if it ran, and writes the live track; the spool stays for the re-score."""

@@ -18,9 +18,10 @@ drawn over the first second of each sometimes pulls the wrist landmarks off
 the hands, so their handle-path readings are not used in the tests.
 
 Each was read with the checker's own pose reader (`rowform.pose`, heavy
-model) and written with `rowform.track.write_csv`, as `row form VIDEO --start S
---end E --crop ...` saves it. Where a test expects a time or a verdict, it was
-read by eye from the video frames, not taken from the checker's output.
+model, with the body mask for the back's outline) and written with
+`rowform.track.write_csv`, as `row form VIDEO --start S --end E --crop ...`
+saves it. Where a test expects a time or a verdict, it was read by eye from the
+video frames, not taken from the checker's output.
 
 `navy-feet-cut.pose.csv` is seconds 100-110.5 again, as a camera that misses the
 rower's feet sees them: cropped to 330,33,1008,567, whose lower edge runs through
@@ -50,3 +51,23 @@ on the rowing side camera; MediaPipe's `full` model then finds nobody.
 during one real row (a piece, strokes 230-239): the PM5's own numbers, no body measurements. The
 tests read their arrival delay (arrival time minus PM5 elapsed time) and give it to the PM5 side
 of two-view rows made from the Navy tracks (`tests/rowfixtures.py`).
+
+The repositioning-hint tests (`test_framing.py`) use short clips read with
+the `full` model, the one the hub runs live, from the same Navy video and from
+**"Trunk Flexion and Extension"** (DVIDS video 551847, public domain), where a
+person stands facing the camera:
+
+| File | Source, seconds | Crop (x,y,w,h) | What the picture shows |
+| --- | --- | --- | --- |
+| `framing-cut-left.pose.csv` | Navy 104-106 | 290,0,1630,1080 | the demonstration with its left 290 px cut: back and head run off the left edge |
+| `framing-cut-right.pose.csv` | Navy 104-106 | 0,0,950,1080 | the same stroke cut at 950 px: the feet run off the right edge |
+| `framing-far.pose.csv` | Navy 155-157 | none (1920x1080) | a mistake clip inside its frame: the rower fills about a third of the picture |
+| `framing-front.pose.csv` | 551847, 3-5 | none (1024x576) | a person standing face-on to the camera |
+
+The back-curve test uses **"59th MDW: Preventing Lower Back Pain"** (DVIDS
+video 823833, public domain), read with the heavy model:
+
+| File | Seconds | Crop | What the video shows |
+| --- | --- | --- | --- |
+| `lifting-flat-then-rounded.pose.csv` | 30-42 | none (1920x1080) | from the side, a person bent over to lift: the back held flat (about 31.5-35.5 s, "the spine is still neutral or flat"), then rounded (about 36.5-40.5 s, "Don't do this") |
+| `lifting-rounded-38.5s.mask.png` | 38.5 | none | the body mask the heavy model gave with that read's picture at 38.5 s (white is the body), for reading the back's outline without the video |
