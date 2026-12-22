@@ -153,7 +153,7 @@ class Hub:
                 job.metas[rec.view] = rec.paths.meta
             except Exception:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
-        if job.metas:  # queued behind the re-scores, so the joined session reads the heavy tracks
+        if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
             self._rescore_queue.put_nowait(job)
 
     async def _broadcast(self, message: dict) -> None:

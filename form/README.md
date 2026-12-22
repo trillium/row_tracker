@@ -275,7 +275,7 @@ row form join SIDE.pose.csv --front FRONT.pose.csv --pm5 ROW.strokes.jsonl   # w
 ```
 
 The hub keeps the bridge's `{"type": "stroke"}` messages of each row beside its tracks
-(`sessions/<time>-hub-pm5.strokes.jsonl`) and, once the heavy re-score is done, writes
+(`sessions/<time>-hub-pm5.strokes.jsonl`) and, once the re-score is done, writes
 `sessions/<time>-hub-joined.json`, which `row form report`, `row form today` and the `row`
 report line read. One stroke in it holds the PM5's fields, the side view's seven verdicts and
 the front-left view's three, and the bridge's session id. `row form join` does the same by hand

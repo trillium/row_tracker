@@ -1,5 +1,5 @@
 """What the hub adds to a row beyond filming it: the PM5's stroke messages on disk, the live verdicts
-sent to the bridge, and the joined session written once the heavy re-score is done."""
+sent to the bridge, and the joined session written once the re-score is done."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class StrokeLog:
 
 @dataclass
 class JoinJob:
-    """Queued behind a row's re-scores, so it reads the heavy tracks."""
+    """Queued behind a row's re-scores, so it reads the re-scored tracks."""
 
     sessions_dir: Path
     metas: dict[str, Path] = field(default_factory=dict)  # view -> the stream's meta file
