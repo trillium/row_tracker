@@ -36,7 +36,7 @@ def analyse(track: PoseTrack, side: str | None, source: str, model: str, recorde
             rows_file: str | None) -> Session:
     k = compute(track, side)
     if not np.isfinite(k.cm_per_px):
-        raise SystemExit("No body found in the video: is the rower in frame?")
+        raise SystemExit("No rower to measure in the video: are the hands, shoulders and hips in frame?")
     strokes = segment(k.handle_cm)
     results = score(k, strokes)
     return Session(

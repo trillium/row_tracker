@@ -114,6 +114,9 @@ than failed.
 3. `rowform.strokes` splits the session into strokes at the handle's turning
    points (a turn counts once the handle has come back 30 cm). A drive shorter
    than 65 cm is not a stroke, so a drink between pieces is not counted.
+   Where the pose model scores the hands as guesses for seconds on end (the
+   rower has left, or the picture misses them), there are no strokes and no
+   centimetres.
 4. `rowform.rules` scores each stroke; `rowform.report` prints it;
    `rowform.session` saves it and links the logged row; `rowform.daily` makes
    the `row` report line.

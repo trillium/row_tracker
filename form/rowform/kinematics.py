@@ -36,6 +36,14 @@ TORSO_CM = 48.0
 SCALE_SECONDS = 60.0
 _SCALE_STEP_S = 5.0
 
+# Below this score, over a few strokes' worth of pictures, the hands are the
+# model's guess: the rower has left, or the picture misses the hands. On a real
+# 80-minute row the score was 0.6 or more at every stroke the rowing machine
+# counted, and under 0.3 nearly all the time once the rower had left.
+HANDS_SCORE = 0.45
+HANDS_SECONDS = 5.0
+_HANDS_STEP_S = 0.5
+
 
 @dataclass
 class Kinematics:
@@ -114,18 +122,17 @@ def smooth(x: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
-def _torso_px(sh: np.ndarray, hip: np.ndarray, t: np.ndarray) -> np.ndarray:
-    """The torso's steady length in pixels around each frame, NaN where no torso is seen at all."""
-    px = np.linalg.norm(sh - hip, axis=1)
-    seen = np.isfinite(px)
-    t_seen, px = t[seen], px[seen]
-    at, lengths = [], []
-    for mid in np.arange(t[0], t[-1] + _SCALE_STEP_S, _SCALE_STEP_S):
-        lo, hi = np.searchsorted(t_seen, (mid - SCALE_SECONDS / 2, mid + SCALE_SECONDS / 2))
+def _rolling_median(x: np.ndarray, t: np.ndarray, seconds: float, step: float) -> np.ndarray:
+    """The median of x over `seconds` around each frame, taken every `step` seconds; NaN where x has no value at all."""
+    seen = np.isfinite(x)
+    t_seen, x = t[seen], x[seen]
+    at, medians = [], []
+    for mid in np.arange(t[0], t[-1] + step, step):
+        lo, hi = np.searchsorted(t_seen, (mid - seconds / 2, mid + seconds / 2))
         if hi > lo:
             at.append(mid)
-            lengths.append(np.median(px[lo:hi]))
-    return np.interp(t, at, lengths) if at else np.full(len(t), np.nan)
+            medians.append(np.median(x[lo:hi]))
+    return np.interp(t, at, medians) if at else np.full(len(t), np.nan)
 
 
 def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
@@ -145,7 +152,10 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     forward = 1 if np.nanmedian(an[:, 0] - hip[:, 0]) >= 0 else -1
 
-    scale = TORSO_CM / _torso_px(sh, hip, t)
+    hands = np.nan_to_num(track.joint_vis(f"{side}_wrist"))
+    hands_seen = _rolling_median(hands, t, HANDS_SECONDS, _HANDS_STEP_S) >= HANDS_SCORE
+    torso_px = np.where(hands_seen, np.linalg.norm(sh - hip, axis=1), np.nan)
+    scale = np.where(hands_seen, TORSO_CM / _rolling_median(torso_px, t, SCALE_SECONDS, _SCALE_STEP_S), np.nan)
     # The feet stay on the footplate, so one place stands for them all along.
     # Below the picture's edge the ankle is a guess that wanders by half a body
     # length, which reads as strokes when the handle is measured from it.
@@ -181,7 +191,7 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
         t=t,
         side=side,
         forward=forward,
-        cm_per_px=float(np.median(scale)),
+        cm_per_px=float(np.nanmedian(scale)) if np.isfinite(scale).any() else float("nan"),
         fps=fps,
         knee=smooth(knee, window),
         elbow=smooth(elbow, window),
