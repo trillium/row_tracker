@@ -1,5 +1,20 @@
 # row_tracker — Changelog
 
+## 2026-12-21 — chain health check (`row health`)
+
+Files: health/, row.sh, package.json, AGENTS.md, CHANGELOG.md
+
+Added `row health`, one command that checks each link of the live rowing chain
+in the order a stroke travels and names the first broken one: the PM5's
+Bluetooth link, the bridge (running, and its loop answering in under a second),
+the bridge's database keeping up with the strokes it counts, the `/obs/ws` feed,
+the public site's proxy serving that same feed, the row log's checkout, GitHub
+and Slack sign-in, and the camera hub. It exits 1 when a link is broken;
+`--json` prints the same verdicts for scripts. Every probe only reads.
+
+Verified: `npm run test:health` (readings recorded from the live chain, each
+test breaking one link), `npm run test:sh`, and runs against the live chain.
+
 ## 2026-12-13 — rowing form checker (`row form`)
 
 Files: form/, row.sh, .gitignore, package.json, AGENTS.md, CHANGELOG.md

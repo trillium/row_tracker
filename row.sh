@@ -457,6 +457,17 @@ cmd_form() {
     --sessions-dir "$FORM_SESSIONS" --rows-file "$ROWS_FILE" "$@"
 }
 
+# cmd_health — `row health [--json]`: checks each link of the live rowing chain
+# (PM5 link, bridge, db writes, /obs/ws, Caddy, row_tracker/Slack, camera hub)
+# and names the first broken one; exit 1 when one is. health/chain.py documents
+# each check and its settings, read from .env.health beside this script (git-ignored).
+# Standard-library Python, so it runs where uv and the bridge's venv are not.
+cmd_health() {
+  shift
+  if [ -f "$SCRIPT_DIR/.env.health" ]; then set -a; . "$SCRIPT_DIR/.env.health"; set +a; fi
+  exec python3 -I "$SCRIPT_DIR/health/chain.py" "$@"
+}
+
 # form_line — the day's form result for the report, or nothing. Standard-library
 # Python only, so the report never waits on uv or MediaPipe; any failure is silent.
 form_line() {
@@ -473,6 +484,7 @@ case "${1:-}" in
   last) cmd_last ;;
   timestamps) cmd_timestamps "$@" ;;
   form) cmd_form "$@" ;;
+  health) cmd_health "$@" ;;
 esac
 
 # ~~ 7. Main flow: parse args, validate, log, report ~~
@@ -506,6 +518,7 @@ SUBCOMMANDS:
   form VIDEO         Score each stroke's form in a side-view video
   form live          Score form live from the camera (q to stop)
   form report        Print the latest form session again (row form --help for all)
+  health             Check each link of the live rowing chain and name the broken one
 
 EXAMPLES:
   row                              # Dry run with current time, plus the last logged run
