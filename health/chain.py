@@ -6,6 +6,11 @@ The chain, in the order a stroke travels:
     PM5 link    the erg's Bluetooth link to the bridge (``connected`` in the feed)
     bridge      pm5_bridge.py under launchd: running, and its one event loop answering
     db writes   the bridge's rowing.db keeps up with the strokes it counts
+    tailnet     tailscaled on this computer, which carries the feed out, Caddy's copy
+                of it and every camera frame, and even the camera hub's own reads of
+                the bridge (traffic to this computer's own tailnet address goes out
+                through tailscaled and back): its launchd class, and how long a round
+                trip through it takes beside one on the LAN address
     /obs/ws     the live feed the /strokes page reads, on the tailnet address
     Caddy       the public site's reverse proxy serves this same feed
     row_tracker/Slack  the row log the bridge runs at each 5,000 m: rows.txt's
@@ -13,7 +18,9 @@ The chain, in the order a stroke travels:
     camera hub  ``row form hub``: answering, and filming while the PM5 is connected
 
 Every probe only reads: the Slack check is ``auth.test`` (posts nothing), the
-GitHub check is ``git ls-remote``, the database opens read-only. Standard
+GitHub check is ``git ls-remote``, the database opens read-only, the tailnet
+check opens and closes TCP connections. The tailnet line's fix,
+``sudo health/tailscaled-interactive.sh``, is a separate script. Standard
 library only, because macOS's own python3 (3.9) is what ``row`` runs.
 
 Configuration, all optional (row.sh loads ``.env.health`` beside it first):
@@ -34,6 +41,7 @@ import concurrent.futures
 import datetime
 import json
 import os
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -62,6 +70,17 @@ LATENCY_SAMPLES = 5
 LATENCY_SPACING_S = 0.5
 BRIDGE_PORT = 8765
 HUB_PORT = 8766
+TAILSCALED_LABEL = "com.tailscale.tailscaled"
+# launchd's class for a job whose plist sets ProcessType Interactive; without it
+# tailscaled is a "daemon (3)", throttled to priority 20.
+INTERACTIVE = "interactive (4)"
+_FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailscaled-interactive.sh")
+FIX_TAILSCALED = "sudo " + (shlex.quote(_FIX) if " " in _FIX else _FIX.replace(os.path.expanduser("~"), "~", 1))
+# A camera frame or a feed update held longer than this in tailscaled is late on
+# the page: the goal is "within a few hundred milliseconds".
+TAILNET_SLOW_MS = 300.0
+ROUND_TRIPS = 20
+ROUND_TRIP_SPACING_S = 0.15
 
 
 # -- probes (each returns plain data; nothing here decides a verdict) --------
@@ -115,6 +134,74 @@ def probe_launchd(label=None):
     last = fields.get("last exit code", "")
     return {"label": label, "loaded": True, "pid": int(pid) if pid and pid.isdigit() else None,
             "last_exit": int(last) if last.lstrip("-").isdigit() else (last or None)}
+
+
+def probe_tailscaled():
+    """tailscaled's launch daemon: {spawn_type, pid, priority}, or None where there is none.
+
+    ``tailscaled install-system-daemon`` installs that job; the Tailscale app runs its
+    own system extension instead. ``launchctl print system/...`` needs no root.
+    """
+    code, out, _ = run(["launchctl", "print", f"system/{TAILSCALED_LABEL}"], timeout=5.0)
+    if code != 0:
+        return None
+    fields = {}
+    for line in out.splitlines():
+        key, sep, value = line.strip().partition(" = ")
+        if sep and key in ("pid", "spawn type") and key not in fields:
+            fields[key] = value.strip()
+    pid = int(fields["pid"]) if fields.get("pid", "").isdigit() else None
+    priority = None
+    if pid:
+        code, out, _ = run(["ps", "-o", "pri=", "-p", str(pid)], timeout=5.0)
+        priority = int(out) if code == 0 and out.strip().isdigit() else None
+    return {"spawn_type": fields.get("spawn type"), "pid": pid, "priority": priority}
+
+
+def lan_ipv4(tailnet_ip=None):
+    """This computer's IPv4 address on its default route, or None.
+
+    Read from a UDP socket's own end after connect(), which sends nothing. With an exit
+    node the default route is the tailnet itself, so that answer is no LAN address.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))      # TEST-NET-1 (RFC 5737)
+            ip = s.getsockname()[0]
+    except OSError:
+        return None
+    return None if ip in ("0.0.0.0", tailnet_ip) else ip
+
+
+def connect_ms(ip, port, timeout=4.0):
+    """One TCP handshake's time in ms, or None when nothing answered in ``timeout``.
+
+    The kernel answers a handshake, with a SYN-ACK or a refusal alike, so no program's own
+    loop is in this time: only the path to the address and back.
+    """
+    t0 = time.monotonic()
+    try:
+        socket.create_connection((ip, port), timeout=timeout).close()
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return None
+    return round((time.monotonic() - t0) * 1000, 1)
+
+
+def probe_tailnet(tailnet_ip, lan_ip, port=BRIDGE_PORT):
+    """tailscaled's launchd job, and handshake times to this computer's own tailnet
+    address (out through tailscaled and back in) beside the same to its LAN address."""
+    out = {"tailscaled": probe_tailscaled(), "tailnet_ms": [], "lan_ms": []}
+    if not tailnet_ip:
+        return out
+    for i in range(ROUND_TRIPS):
+        if i:
+            time.sleep(ROUND_TRIP_SPACING_S)
+        out["tailnet_ms"].append(connect_ms(tailnet_ip, port))
+        if lan_ip:
+            out["lan_ms"].append(connect_ms(lan_ip, port))
+    return out
 
 
 def http_get(url, timeout=4.0, data=None, headers=None):
@@ -368,6 +455,7 @@ def gather(cfg):
             "slack": pool.submit(lambda: probe_slack(slack_creds(os.path.join(cfg["tracker_dir"], ".slack-creds")))),
             "hub": pool.submit(probe_hub, cfg["hub_url"]),
             "loopback": pool.submit(probe_loopback),
+            "tailnet": pool.submit(probe_tailnet, cfg.get("ip4"), lan_ipv4(cfg.get("ip4"))),
         }
         if public:
             jobs["public_page"] = pool.submit(http_get, public + "/strokes")
@@ -444,6 +532,8 @@ def check_bridge(r, names):
         why = next((s.get("error") or f"HTTP {s.get('status')}" for s in r["http"]), "no answer")
         return FAIL, f"not answering at {names['bridge']} ({why})"
     worst = max(s["seconds"] for s in r["http"])
+    if worst >= STALL_S and check_tailnet(r)[0] == FAIL:
+        return WARN, f"answers took up to {worst:.1f} s, but over a tailnet that is late itself (see tailnet)"
     if worst >= STALL_S:
         detail = f"its loop is stalling: answers took up to {worst:.1f} s, so strokes reach the page late"
         if _overloaded(r):
@@ -466,6 +556,36 @@ def check_db(r):
         return FAIL, (f"the bridge counted stroke {strokes.get('stroke_count')} at {_clock(counted)}, but "
                       f"rowing.db's newest is stroke {newest['stroke_count']} from {_clock(newest['t'])}")
     return OK, f"newest stroke {newest['stroke_count']} written {_ago(r['now'] - newest['t'])}"
+
+
+def check_tailnet(r):
+    tn = r.get("tailnet")
+    if tn is None:
+        return SKIP, "not checked"
+    daemon = tn["tailscaled"]
+    if daemon is None and not tn["tailnet_ms"]:
+        return SKIP, "not checked: no tailnet address and no tailscaled launch daemon here"
+    throttled = daemon is not None and daemon["spawn_type"] not in (None, INTERACTIVE)
+    prio = f" at priority {daemon['priority']}" if daemon and daemon.get("priority") is not None else ""
+    if throttled:
+        kind = f"tailscaled runs as a throttled launchd {daemon['spawn_type'].split(' (')[0]}{prio}"
+    else:
+        kind = f"tailscaled runs as {daemon['spawn_type'] or 'a launchd daemon'}{prio}" if daemon else "tailscaled"
+    trips = [ms for ms in tn["tailnet_ms"] if ms is not None]
+    lan = [ms for ms in tn["lan_ms"] if ms is not None]
+    lost = len(tn["tailnet_ms"]) - len(trips)
+    if lost or (trips and max(trips) >= TAILNET_SLOW_MS):
+        held = f"{lost} of {len(tn['tailnet_ms'])} round trips through tailscaled got no answer in 4 s" if lost \
+            else f"a round trip through tailscaled took up to {max(trips):.0f} ms"
+        if lan:
+            held += f" ({max(lan):.0f} ms on the LAN address" + (
+                ", so the delay is tailscaled's)" if max(lan) < TAILNET_SLOW_MS else ", so this computer itself is behind)")
+        detail = f"{held}, and camera frames and the feed wait as long"
+        return FAIL, detail + (f"; {kind}: {FIX_TAILSCALED}" if throttled else "")
+    upto = f"round trips through it take up to {max(trips):.0f} ms" if trips else "no round trips measured"
+    if throttled:
+        return WARN, f"{kind}, so under load camera frames and the feed wait for it ({upto} now): {FIX_TAILSCALED}"
+    return OK, f"{kind}; {upto}"
 
 
 def check_feed(r, names):
@@ -560,6 +680,7 @@ def diagnose(r, names):
         ("PM5 link",) + check_pm5(r),
         ("bridge",) + check_bridge(r, names),
         ("db writes",) + check_db(r),
+        ("tailnet",) + check_tailnet(r),
         ("/obs/ws",) + check_feed(r, names),
         ("Caddy",) + check_caddy(r),
         ("row_tracker/Slack",) + check_tracker(r),

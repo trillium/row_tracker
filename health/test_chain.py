@@ -136,6 +136,58 @@ class BrokenLinks(unittest.TestCase):
         self.assertTrue(line.startswith("Broken: camera hub."), line)
 
 
+class Tailnet(unittest.TestCase):
+    """Camera frames reached the hub 14 to 100 s late while tailscaled ran as a throttled
+    launchd daemon and crew work pushed the load past 500; the ask was to keep them within a
+    few hundred milliseconds, so row health names tailscaled when it is the slow link and
+    when its plist has lost ProcessType Interactive. Readings recorded on the bridge's
+    computer at load 700 to 1,000 (fixtures/tailnet-*.json, launchctl-*.txt)."""
+
+    def with_tailnet(self, name):
+        r = fixture("readings-healthy.json")
+        r.update(fixture(name))
+        return r
+
+    def test_tailscaled_holding_round_trips_up_is_named_as_the_tailnet_not_the_bridge(self):
+        got, line, _ = verdicts(self.with_tailnet("tailnet-throttled-held.json"))
+        self.assertEqual(got["tailnet"], (chain.FAIL, (
+            "a round trip through tailscaled took up to 451 ms (28 ms on the LAN address, so the delay is "
+            "tailscaled's), and camera frames and the feed wait as long; tailscaled runs as a throttled launchd "
+            "daemon at priority 20: " + chain.FIX_TAILSCALED)))
+        self.assertEqual(got["bridge"], (chain.WARN, (
+            "answers took up to 1.9 s, but over a tailnet that is late itself (see tailnet)")))
+        self.assertTrue(line.startswith("Broken: tailnet. A round trip through tailscaled"), line)
+
+    def test_a_throttled_tailscaled_is_named_while_the_tailnet_is_still_quick(self):
+        got, line, _ = verdicts(self.with_tailnet("tailnet-throttled-quiet.json"))
+        self.assertEqual(got["tailnet"], (chain.WARN, (
+            "tailscaled runs as a throttled launchd daemon at priority 20, so under load camera frames and the "
+            "feed wait for it (round trips through it take up to 7 ms now): " + chain.FIX_TAILSCALED)))
+        self.assertEqual(line, "All links OK. Check: tailnet, camera hub.")
+
+    def test_reads_tailscaleds_class_from_launchctl(self):
+        with open(os.path.join(HERE, "fixtures", "launchctl-tailscaled-daemon.txt"), encoding="utf-8") as f:
+            printed = f.read()
+        answers = {"launchctl": printed, "ps": "  20\n"}  # what ps -o pri= printed for that pid
+        real_run = chain.run
+        chain.run = lambda argv, **_: (0, answers[argv[0]], "")
+        try:
+            got = chain.probe_tailscaled()
+        finally:
+            chain.run = real_run
+        self.assertEqual(got, {"spawn_type": "daemon (3)", "pid": 299, "priority": 20})
+
+    def test_a_refused_handshake_still_times_a_round_trip(self):
+        # The bridge being down must not read as tailscaled losing packets.
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        ms = chain.connect_ms("127.0.0.1", port)
+        self.assertIsInstance(ms, float)
+        self.assertLess(ms, 1000)
+
+
 class FeedReader(unittest.TestCase):
     def test_reads_the_bridge_feed_as_sent(self):
         # The recorded feed, sent as the bridge's aiohttp server frames it: one
