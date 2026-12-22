@@ -70,12 +70,12 @@ def cmd_video(args: argparse.Namespace) -> None:
     crop = Crop.parse(args.crop) if args.crop else None
     builder = None
     frames = 0
-    with PoseExtractor(args.model) as extractor:
+    with PoseExtractor(args.model, outline=True) as extractor:
         for t, frame in video_frames(args.path, args.start, args.end, crop):
             if builder is None:
                 h, w = frame.shape[:2]
                 builder = TrackBuilder(w, h, {"source": Path(args.path).name, "model": args.model})
-            builder.add(t, extractor.process(t, frame))
+            builder.add(t, extractor.process(t, frame), extractor.back)
             frames += 1
             if frames % 150 == 0:
                 print(f"  ... {t:.0f} s read", file=sys.stderr, flush=True)
@@ -173,10 +173,12 @@ def cmd_report(args: argparse.Namespace) -> None:
     if args.session:
         path = Path(args.session)
     else:
-        files = sorted(Path(args.sessions_dir).glob("*.json"))
-        if not files:
+        # The folder also holds other JSON files (a row's moments), so only sessions count.
+        found = {p: json.loads(p.read_text()) for p in sorted(Path(args.sessions_dir).glob("*.json"))}
+        found = {p: d for p, d in found.items() if str(d.get("format", "")).startswith("rowform-session/")}
+        if not found:
             raise SystemExit(f"No saved sessions in {args.sessions_dir}")
-        path = max(files, key=lambda p: json.loads(p.read_text()).get("recorded_at", ""))
+        path = max(found, key=lambda p: found[p].get("recorded_at", ""))
     data = json.loads(path.read_text())
     print(render(data, detail=args.detail, color=use_color()))
 
@@ -189,14 +191,14 @@ def cmd_today(args: argparse.Namespace) -> None:
 
 def cmd_join(args: argparse.Namespace) -> None:
     from .join.pm5 import read_strokes
-    from .join.session import join_row, save as save_joined
+    from .join.session import join_row, read_posture, save as save_joined
 
     side = read_csv(args.side)
     front = read_csv(args.front) if args.front else None
     pm5 = read_strokes(args.pm5) if args.pm5 else []
     try:
         session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
-                           front_name=Path(args.front).name if args.front else "")
+                           front_name=Path(args.front).name if args.front else "", posture=read_posture(args.side))
     except ValueError as exc:
         raise SystemExit(str(exc))
     data = session.to_dict()

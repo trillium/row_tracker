@@ -32,6 +32,7 @@ from .pm5 import PM5Stroke, hub_times
 
 FORMAT = "rowform-session/2"
 ALL_RULES = RULES + FRONT_RULES
+POSTURE_FORMAT = "rowform-posture/1"
 
 
 def _rule_dict(rule) -> dict:
@@ -45,7 +46,7 @@ def _view_dict(result: StrokeResult | FrontStroke) -> dict:
     return {"t_catch": result.t_catch, "t_finish": result.t_finish, "t_next_catch": result.t_next_catch,
             "rate_spm": result.rate_spm, "drive_s": result.drive_s, "recovery_s": result.recovery_s,
             "length_cm": result.length_cm, "passed": result.passed,
-            "rules": [_rule_dict(r) for r in result.rules]}
+            "rules": [_rule_dict(r) for r in result.rules], "posture": result.posture}
 
 
 @dataclass
@@ -123,9 +124,35 @@ def _local(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
+def posture_path(track_path: str | Path) -> Path:
+    """Where the hub keeps a side track's per-stroke posture, beside the track."""
+    track_path = Path(track_path)
+    return track_path.with_name(track_path.name.removesuffix(".pose.csv") + ".posture.json")
+
+
+def save_posture(results: list[StrokeResult], track_path: str | Path) -> Path:
+    """Each stroke's posture by its catch time, beside the side track it was scored from."""
+    path = posture_path(track_path)
+    path.write_text(json.dumps({"format": POSTURE_FORMAT, "track": Path(track_path).name,
+                                "strokes": [{"t_catch": r.t_catch, "posture": r.posture} for r in results]},
+                               indent=1) + "\n")
+    return path
+
+
+def read_posture(track_path: str | Path) -> dict[float, dict]:
+    """The per-stroke posture kept beside a side track, by catch time; empty where none was kept."""
+    path = posture_path(track_path)
+    if not path.exists():
+        return {}
+    return {s["t_catch"]: s["posture"] for s in json.loads(path.read_text())["strokes"]}
+
+
 def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], rows_file: str | Path | None = None,
-             th: Thresholds | None = None, side_name: str = "", front_name: str = "") -> JoinedSession:
-    """Scores both views and pairs every side stroke with its PM5 stroke."""
+             th: Thresholds | None = None, side_name: str = "", front_name: str = "",
+             posture: dict[float, dict] | None = None) -> JoinedSession:
+    """Scores both views and pairs every side stroke with its PM5 stroke. `posture` (read_posture) replaces
+    the posture of each side stroke with that catch time: the hub's holds necks read again from the film
+    (rowform.head), which the track alone cannot give."""
     th = th or Thresholds()
     t0 = float(side.meta.get("t0", 0.0))
     k = compute(side)
@@ -133,6 +160,9 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
         raise ValueError("No body found in the side view: is the rower in frame?")
     segments = segment(k.handle_cm)
     results = score(k, segments, th)
+    for r in results:
+        # Catch times are kept to the hundredth of a second (rowform.rules.score).
+        r.posture = next((p for t, p in (posture or {}).items() if abs(t - r.t_catch) < 0.005), r.posture)
     cam = camera_strokes(k, segments, t0)
     warnings = view_warnings(k, len(results))
 

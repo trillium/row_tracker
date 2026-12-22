@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import statistics
 import sys
 from collections import Counter
 
+from .head import NECK_FROM
 from .rules import RULES, StrokeResult
 
 _SHORT = {
@@ -66,6 +68,51 @@ def stroke_panel(s: StrokeResult) -> list[str]:
     return lines
 
 
+def _deg(v: float | None) -> str:
+    return "-" if v is None else f"{v:+.0f}°"
+
+
+def _median(values: list) -> float | None:
+    values = [v for v in values if v is not None]
+    return statistics.median(values) if values else None
+
+
+def posture_lines(strokes: list[dict]) -> list[str]:
+    """The posture measures (rowform.posture) as the median stroke, for the report."""
+    rows = [s["posture"] for s in strokes if s.get("posture")]
+    if not rows:
+        return []
+
+    def med(*path: str) -> str:
+        vals = []
+        for p in rows:
+            v = p
+            for key in path:
+                v = v.get(key) if isinstance(v, dict) else None
+            vals.append(v)
+        return _deg(_median(vals))
+
+    lines = [f"Posture, median of {len(rows)} stroke{'' if len(rows) == 1 else 's'} (measured, not judged):",
+             f"  {'':<13}{'catch':<9}{'finish':<9}over the stroke",
+             f"  {'Torso hinge':<13}{med('catch', 'hinge'):<9}{med('finish', 'hinge'):<9}"
+             f"{med('hinge_back_most')} to {med('hinge_forward_most')}",
+             f"  {'Neck':<13}{med('catch', 'neck'):<9}{med('finish', 'neck'):<9}most forward {med('neck_forward_most')}",
+             f"  {'Back curve':<13}{med('catch', 'back'):<9}{med('finish', 'back'):<9}roundest {med('back_roundest')}",
+             "  hinge + toward the feet, - leaning back; neck + head forward of the torso line;",
+             "  back + rounded, - arched; - where that part was not seen"]
+    if any(p.get("neck_from") == NECK_FROM for p in rows):
+        lines.append("  neck read again by RTMPose whole-body at the catch, the finish and its most forward picture")
+    return lines
+
+
+def stroke_posture_line(p: dict) -> str:
+    c, f = p.get("catch", {}), p.get("finish", {})
+    return (f"Posture: hinge catch {_deg(c.get('hinge'))} finish {_deg(f.get('hinge'))} "
+            f"({_deg(p.get('hinge_back_most'))} to {_deg(p.get('hinge_forward_most'))}); "
+            f"neck catch {_deg(c.get('neck'))} finish {_deg(f.get('neck'))}; "
+            f"back catch {_deg(c.get('back'))} finish {_deg(f.get('back'))} (roundest {_deg(p.get('back_roundest'))})")
+
+
 def render(session: dict, detail: bool = False, color: bool = False) -> str:
     """Text report for a session dict (Session.to_dict(), or a joined row's)."""
     if str(session.get("format", "")).startswith("rowform-session/2"):
@@ -121,6 +168,11 @@ def render(session: dict, detail: bool = False, color: bool = False) -> str:
             line += f" missed: {top}"
         lines.append(line)
 
+    posture = posture_lines(strokes)
+    if posture:
+        lines.append("")
+        lines += posture
+
     if detail:
         lines.append("")
         lines.append("Stroke detail:")
@@ -139,6 +191,8 @@ def render(session: dict, detail: bool = False, color: bool = False) -> str:
                 status = "pass" if r["status"] == "pass" else "FAIL"
                 note = f" [{r['note']}]" if r["note"] else ""
                 lines.append(f"    {r['number']} {r['title']}: {status} - {checks}{note}")
+            if s.get("posture"):
+                lines.append("    " + stroke_posture_line(s["posture"]))
     else:
         lines.append("")
         lines.append(f"{c['dim']}Run with --detail for every measured angle.{c['rst']}")
@@ -215,6 +269,11 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
         colour = c["grn"] if r["fail"] == 0 else c["red"]
         lines.append(f"  {number:<2} {title:<18} {colour}{tally}{c['rst']}")
 
+    posture = posture_lines([s["views"]["side"] for s in strokes])
+    if posture:
+        lines.append("")
+        lines += posture
+
     if detail:
         lines.append("")
         lines.append("Stroke detail:")
@@ -237,6 +296,8 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
                         f"{x['name']} {('-' if x['value'] is None else format(x['value'], 'g'))} "
                         f"(want {x['target']}){'' if x['ok'] else ' X'}" for x in r["checks"])
                     lines.append(f"    {r['number']} {r['title']}: {'pass' if r['status'] == 'pass' else 'FAIL'} - {checks}")
+            if side.get("posture"):
+                lines.append("    " + stroke_posture_line(side["posture"]))
     else:
         lines.append("")
         lines.append(f"{c['dim']}Run with --detail for every measured value.{c['rst']}")

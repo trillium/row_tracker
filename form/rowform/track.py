@@ -16,8 +16,12 @@ from pathlib import Path
 import numpy as np
 
 # The MediaPipe pose landmarks the checker reads, with their MediaPipe index.
+# The ears came later (for the neck angle): a track saved before them reads
+# back with the ears missing.
 JOINTS: dict[str, int] = {
     "nose": 0,
+    "left_ear": 7,
+    "right_ear": 8,
     "left_shoulder": 11,
     "right_shoulder": 12,
     "left_elbow": 13,
@@ -42,6 +46,13 @@ JOINT_NAMES = list(JOINTS)
 # hip-centred estimate; blank where RTMPose read, rowform.rtmpose).
 _FIELDS = ("x", "y", "v", "wx", "wy", "wz")
 
+# The back's outline, read from the pose model's body mask (rowform.posture):
+# at each station, a share of the way from the hips to the shoulders, how far
+# behind the hip-to-shoulder line the back's edge lies, as a share of that
+# line's length. NaN where the edge was not read (no mask, or an arm in the way).
+BACK_STATIONS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+BACK_COLUMNS = [f"back_{round(s * 100)}" for s in BACK_STATIONS]
+
 
 @dataclass
 class PoseTrack:
@@ -54,6 +65,11 @@ class PoseTrack:
     width: int
     height: int
     meta: dict[str, str] = field(default_factory=dict)
+    back: np.ndarray | None = None  # (N, len(BACK_STATIONS)) outline offsets; None reads as all NaN
+
+    def __post_init__(self) -> None:
+        if self.back is None:
+            self.back = np.full((len(self.t), len(BACK_STATIONS)), np.nan)
 
     def __len__(self) -> int:
         return len(self.t)
@@ -76,6 +92,7 @@ class PoseTrack:
             self.width,
             self.height,
             dict(self.meta),
+            self.back[start:stop],
         )
 
 
@@ -88,13 +105,16 @@ class TrackBuilder:
         self.meta = dict(meta or {})
         self._t: list[float] = []
         self._rows: list[np.ndarray] = []
+        self._back: list[np.ndarray] = []
 
-    def add(self, t: float, landmarks: np.ndarray | None) -> None:
-        """landmarks: (J, 6) array of x_px, y_px, vis, wx, wy, wz, or None."""
+    def add(self, t: float, landmarks: np.ndarray | None, back: np.ndarray | None = None) -> None:
+        """landmarks: (J, 6) array of x_px, y_px, vis, wx, wy, wz, or None.
+        back: the back outline's offsets at BACK_STATIONS, or None when it was not read."""
         self._t.append(t)
         if landmarks is None:
             landmarks = np.full((len(JOINT_NAMES), len(_FIELDS)), np.nan)
         self._rows.append(np.asarray(landmarks, dtype=float))
+        self._back.append(np.full(len(BACK_STATIONS), np.nan) if back is None else np.asarray(back, dtype=float))
 
     def __len__(self) -> int:
         return len(self._t)
@@ -112,6 +132,7 @@ class TrackBuilder:
     def _build(self, start: int) -> PoseTrack:
         n, j = len(self._t) - start, len(JOINT_NAMES)
         rows = np.stack(self._rows[start:]) if n > 0 else np.empty((0, j, len(_FIELDS)))
+        back = np.stack(self._back[start:]) if n > 0 else np.empty((0, len(BACK_STATIONS)))
         return PoseTrack(
             t=np.asarray(self._t[start:], dtype=float),
             xy=rows[:, :, 0:2].reshape(n, j, 2),
@@ -120,7 +141,12 @@ class TrackBuilder:
             width=self.width,
             height=self.height,
             meta=dict(self.meta),
+            back=back,
         )
+
+
+def _columns() -> list[str]:
+    return ["t"] + [f"{name}_{fld}" for name in JOINT_NAMES for fld in _FIELDS] + BACK_COLUMNS
 
 
 def write_csv(track: PoseTrack, path: str | Path) -> None:
@@ -131,7 +157,7 @@ def write_csv(track: PoseTrack, path: str | Path) -> None:
         for key, value in track.meta.items():
             f.write(f"# {key}={value}\n")
         w = csv.writer(f)
-        w.writerow(["t"] + [f"{name}_{fld}" for name in JOINT_NAMES for fld in _FIELDS])
+        w.writerow(_columns())
         for i in range(len(track)):
             row = [f"{track.t[i]:.4f}"]
             for j in range(len(JOINT_NAMES)):
@@ -141,6 +167,7 @@ def write_csv(track: PoseTrack, path: str | Path) -> None:
                         row.append("")
                     else:
                         row.append(f"{val:.1f}" if k < 2 else f"{val:.3f}" if k == 2 else f"{val:.4f}")
+            row += ["" if math.isnan(val) else f"{val:.3f}" for val in track.back[i]]
             w.writerow(row)
 
 
@@ -166,11 +193,17 @@ def read_csv(path: str | Path) -> PoseTrack:
                 meta[key] = value
     reader = csv.reader(body)
     header = next(reader)
-    want = ["t"] + [f"{name}_{fld}" for name in JOINT_NAMES for fld in _FIELDS]
-    if header != want:
+    # Columns are found by name, so a track saved before a column existed (the
+    # ears, the back outline) still reads, with that column empty.
+    known = {name: i for i, name in enumerate(_columns())}
+    if not header or header[0] != "t" or any(name not in known for name in header):
         raise ValueError(f"{path}: not a pose track CSV (unexpected columns)")
+    where = np.array([known[name] for name in header[1:]], dtype=int) - 1
+    width_all = len(known) - 1
+    n_joint = len(JOINT_NAMES) * len(_FIELDS)
     builder = TrackBuilder(width, height, meta)
     for row in reader:
-        vals = np.array([float(v) if v else np.nan for v in row[1:]], dtype=float)
-        builder.add(float(row[0]), vals.reshape(len(JOINT_NAMES), len(_FIELDS)))
+        vals = np.full(width_all, np.nan)
+        vals[where] = [float(v) if v else np.nan for v in row[1:]]
+        builder.add(float(row[0]), vals[:n_joint].reshape(len(JOINT_NAMES), len(_FIELDS)), vals[n_joint:])
     return builder.build()

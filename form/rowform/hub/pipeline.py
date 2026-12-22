@@ -29,13 +29,16 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
 
+from .. import head, moments
+from ..framing import Framing
+from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
-from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
+from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
 from .video import FrameDecoder
@@ -52,15 +55,17 @@ LIVE_MODEL, RESCORE_MODEL = "full", "heavy"
 HUB_MODELS = {"side": RTMPOSE}
 
 
-def open_reader(model: str):
-    """The pose reader for a model name, as a context manager whose `process` reads one picture."""
+def open_reader(model: str, outline: bool = False):
+    """The pose reader for a model name, as a context manager whose `process` reads one picture. After
+    each picture its `back` holds the back's outline (rowform.posture.back_outline) when `outline` asks
+    for it and the model gives one, else None."""
     if model == RTMPOSE:
         from ..rtmpose import RTMPoseExtractor
 
-        return RTMPoseExtractor()
+        return RTMPoseExtractor(outline=outline)
     from ..pose import PoseExtractor
 
-    return PoseExtractor(model)
+    return PoseExtractor(model, outline=outline)
 
 
 def hub_clock() -> str:
@@ -80,13 +85,14 @@ class TrackSink:
     def __len__(self) -> int:
         return len(self._builder) if self._builder else 0
 
-    def add(self, capture_ms: float, frame_shape: tuple, landmarks: np.ndarray | None) -> None:
+    def add(self, capture_ms: float, frame_shape: tuple, landmarks: np.ndarray | None,
+            back: np.ndarray | None = None) -> None:
         if self._builder is None:
             h, w = frame_shape[:2]
             meta = {"source": "hub", "view": self.view, "clock": hub_clock(), "t0": f"{self.t0_ms / 1000:.3f}",
                     "model": self.model, **self.extra}
             self._builder = TrackBuilder(w, h, meta)
-        self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks)
+        self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks, back)
 
     @staticmethod
     def _ordered(track: PoseTrack, **meta: str) -> PoseTrack:
@@ -95,7 +101,7 @@ class TrackSink:
         order = np.argsort(track.t, kind="stable")
         order = order[np.concatenate(([True], np.diff(track.t[order]) > 0))]
         return PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
-                         track.width, track.height, {**track.meta, **meta})
+                         track.width, track.height, {**track.meta, **meta}, track.back[order])
 
     def tail(self, seconds: float) -> PoseTrack | None:
         """The last `seconds` of the track so far, for the live join; None before the first frame."""
@@ -114,12 +120,20 @@ class TrackSink:
         return True
 
 
+# The joints a live pose names. The bridge's /strokes page refuses a pose naming any
+# other, so a joint the track gains (the ears) stays out until the bridge knows it.
+PREVIEW_JOINTS = ("nose", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist",
+                  "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle",
+                  "left_heel", "right_heel", "left_foot_index", "right_foot_index")
+
+
 def preview_pose(landmarks: np.ndarray | None, shape: tuple) -> dict | None:
     if landmarks is None:
         return None
     h, w = shape[:2]
     return {name: [round(float(landmarks[i, 0]) / w, 3), round(float(landmarks[i, 1]) / h, 3)]
-            for i, name in enumerate(JOINT_NAMES) if np.isfinite(landmarks[i, 0]) and landmarks[i, 2] > 0.3}
+            for name in PREVIEW_JOINTS
+            for i in (JOINT_NAMES.index(name),) if np.isfinite(landmarks[i, 0]) and landmarks[i, 2] > 0.3}
 
 
 def _newest_first(batch: list[tuple]) -> tuple[list[tuple], bool, bool]:
@@ -272,7 +286,7 @@ class Recording:
     """One camera view, from its first frame in a PM5-connected stretch until the cameras go off."""
 
     def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str | None = None,
-                 on_pose: Callable[[dict | None, float], object] | None = None):
+                 on_pose: Callable[[dict | None, float, dict], object] | None = None):
         model = model or HUB_MODELS.get(view, LIVE_MODEL)
         self.view, self.started_ms, self.model, self.on_pose = view, started_ms, model, on_pose
         self.paths = Paths.for_recording(sessions_dir, view, started_ms)
@@ -283,6 +297,13 @@ class Recording:
         self.meter = PoseMeter()
         self._sources: set[str] = set()
         self._sink = TrackSink(view, started_ms, model)
+        self._framing = Framing(view)
+        # What the newest landmarks say about this camera and the body: the repositioning hint, and on the
+        # side view the torso's hinge (rowform.framing, rowform.posture.frame_posture).
+        self.look: dict = {"hint": None}
+        # How many pictures named each side the nearer: the live hinge reads the side most have named, as one
+        # picture alone can name the far side (RTMPose, with no depth, in 4-19% of the Navy video's pictures).
+        self._near = {"left": 0, "right": 0}
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None
         self._spool = SpoolWriter(self.paths)
@@ -326,6 +347,12 @@ class Recording:
         """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time."""
         self._sink.add(capture_ms, shape, landmarks)
         self._sources.add(source)
+        look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape)}
+        if self.view == "side":
+            if landmarks is not None:
+                self._near[near_side(landmarks)] += 1
+            look["posture"] = frame_posture(landmarks, max(self._near, key=self._near.get))
+        self.look = look
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
 
     def tail(self, seconds: float) -> PoseTrack | None:
@@ -356,7 +383,7 @@ class Recording:
                 log.error("%s live pose failed: %s", self.view, msg[1])
         if newest is not None and forward and self.on_pose:
             _, when, shape, lm = newest
-            self.on_pose(preview_pose(lm, shape), when)
+            self.on_pose(preview_pose(lm, shape), when, self.look)
 
     def finish(self, timeout: float = 120.0) -> bool:
         """Stops the hub's live process, if it ran, and writes the live track; the spool stays for the re-score."""
@@ -387,15 +414,64 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
     sink = TrackSink(meta["view"], meta["started_ms"], model, {"rescored": "1"})
     decoder = FrameDecoder()
-    with open_reader(model) as extractor:
+    # Only the side view's sessions use the back's outline, and reading it costs model time on every picture.
+    with open_reader(model, outline=meta["view"] == "side") as extractor:
         for frame in read_spool(paths.spool):
             for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
-                sink.add(when, image.shape, extractor.process((when - meta["started_ms"]) / 1000.0, image))
+                lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
+                sink.add(when, image.shape, lm, extractor.back)
     if not sink.write(paths.track):
         raise RuntimeError(f"nothing could be decoded from {paths.spool.name}")
+    if meta["view"] == "side":
+        # The side view sees the whole back: each stroke's posture and the moments to ask about come from it.
+        # Both read the film while it still exists, before retention may delete it, and the track as saved,
+        # which the row's joined session reads after them (rowform.hub.rowjoin) and finds the same strokes in.
+        track = read_csv(paths.track)
+        for step in (save_side_posture, save_moments):
+            try:
+                step(track, paths, sessions_dir)
+            except Exception:  # the track is safe on disk; one step failing must not lose the rest
+                log.exception("%s after the re-score of %s failed", step.__name__, paths.spool.name)
     write_meta(paths, state="rescored", rescored_at=time.time(), rescore_model=model, rescore_frames=len(sink))
     apply_retention(sessions_dir, keep)
     return paths.track
+
+
+def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarray]]:
+    """The spooled film again, as (track seconds, BGR picture)."""
+    decoder = FrameDecoder()
+    for frame in read_spool(paths.spool):
+        for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
+            yield (when - t0_ms) / 1000.0, image
+
+
+def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+    """Each stroke's posture, its neck read again by RTMPose whole-body from the film (rowform.head), kept
+    beside the track for the row's joined session (rowform.join.session.read_posture). None when the row had
+    no stroke the video could see."""
+    from ..join.session import save_posture
+    from ..kinematics import compute
+    from ..rules import score
+    from ..strokes import segment
+
+    k = compute(track)
+    if not np.isfinite(k.cm_per_px):
+        return None
+    strokes = segment(k.handle_cm)
+    results = score(k, strokes)
+    if not results:
+        return None
+    try:
+        head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0),
+                          head.Reader())
+    except Exception:  # the posture is still worth keeping with the track's own necks
+        log.exception("RTMPose could not read the necks of %s", paths.spool.name)
+    return save_posture(results, paths.track)
+
+
+def save_moments(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+    """The moments a hand went to the lower back, each with its GIF from the spooled film."""
+    return moments.save(paths.track, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0))
 
 
 def start_rescore(meta_path: Path, sessions_dir: Path, keep: str) -> subprocess.Popen:

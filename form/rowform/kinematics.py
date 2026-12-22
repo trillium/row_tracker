@@ -9,6 +9,8 @@ Conventions (image coordinates, y grows downward):
                 catch, largest at the finish.
   wrist_cm      wrist height above the feet.
   wrist_frac    wrist position along the torso: 0 at the hip, 1 at the shoulder.
+  neck, back    posture measures in degrees (rowform.posture); NaN where the
+                ears or the back's outline were not read.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .posture import back_bend, hinge_angle, neck_angle
 from .track import PoseTrack
 
 _SIDE_JOINTS = ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")
@@ -59,6 +62,8 @@ class Kinematics:
     handle_cm: np.ndarray
     wrist_cm: np.ndarray
     wrist_frac: np.ndarray
+    neck: np.ndarray
+    back: np.ndarray
     visibility: np.ndarray  # mean visibility of the side's joints, per frame
     side_on_ratio: float  # shoulder separation / torso length; near 0 when side-on
 
@@ -163,13 +168,15 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)
-    lean = np.degrees(np.arctan2(forward * (sh[:, 0] - hip[:, 0]), hip[:, 1] - sh[:, 1]))
+    lean = hinge_angle(sh, hip, forward)
     shin = np.degrees(np.arctan2(np.abs(kn[:, 0] - an[:, 0]), an[:, 1] - kn[:, 1]))
     handle_cm = forward * (foot[0] - wr[:, 0]) * scale
     wrist_cm = (foot[1] - wr[:, 1]) * scale
     axis = sh - hip
     with np.errstate(invalid="ignore", divide="ignore"):
         wrist_frac = np.sum((wr - hip) * axis, axis=1) / np.sum(axis * axis, axis=1)
+    neck = neck_angle(sh, pt("ear"), lean, forward)
+    back = _fill_gaps(back_bend(track.back), t)
 
     # A frame with nobody detected counts as nothing visible.
     with warnings.catch_warnings():
@@ -200,6 +207,8 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
         handle_cm=smooth(handle_cm, window),
         wrist_cm=smooth(wrist_cm, window),
         wrist_frac=smooth(wrist_frac, window),
+        neck=smooth(neck, window),
+        back=smooth(back, window),
         visibility=vis,
         side_on_ratio=side_on_ratio,
     )

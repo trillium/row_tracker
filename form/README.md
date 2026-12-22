@@ -20,6 +20,9 @@ It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
 creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp, PyAV and rtmlib, and downloads the pose
 model (about 30 MB for the heavy model used on videos, 9 MB for the full model
 used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
+The camera hub's first re-score of a side view also downloads RTMPose
+whole-body there (a 213 MB zip, checked against its published SHA-256, kept as
+a 229 MB model).
 
 ## Recording
 
@@ -102,10 +105,57 @@ A rule whose body part could not be seen (the rower left the frame or was
 hidden for over half a drive or recovery) is shown as `-`, not judged, rather
 than failed.
 
+## Posture
+
+Beside the rules, each stroke records three posture measures from the side
+view (`rowform.posture`), at the catch, at the finish, and their extremes over
+the stroke. They are measures, not verdicts: no rule passes or fails on them.
+
+| Measure | What it is | Sign |
+| --- | --- | --- |
+| Torso hinge | the hip-to-shoulder line's angle from vertical | + toward the feet, - leaning back |
+| Neck | the shoulder-to-ear line's angle from the hip-to-shoulder line | + head forward of the torso's line, - back |
+| Back curve | the angle between straight lines along the lower and upper half of the back's outline | + rounded, - arched, 0 flat |
+
+The back's outline is read from MediaPipe's body mask: at nine points
+along the hip-to-shoulder line, the edge of the body straight behind it. On the
+side view, which RTMPose reads, the hub's re-score runs MediaPipe's `heavy`
+model on each picture as well, for its mask alone, and RTMPose's points place
+the back on it; a picture where MediaPipe finds nobody, or puts the body
+elsewhere so that its mask misses RTMPose's hip-to-shoulder line, has no
+outline. A
+point is left out where the edge runs off the picture or lies next to an arm
+(at the finish the elbows pass behind the back, so the upper back's outline is
+often hidden there and the finish's back curve reads `-`; the catch and the
+recovery show the whole back). Each body has its own resting curve, so the change between strokes, or from the finish to the catch, says
+more than the number itself. `row form video` and the side view's re-score read the
+mask; the live views leave it off to keep the model fast, so live sessions have
+no back curve. The report prints the session's medians; `--detail` adds each
+stroke's.
+
+The camera hub reads the neck again after the row with RTMPose whole-body
+(`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0), whose
+head points hold steadier than the body models': on side-camera pictures of
+real strokes with a cap painted on, MediaPipe's head tilt moved a median 11-13°
+a stroke and RTMPose's 3-4°; on the Navy video's strokes, the RTMPose body
+model that reads the side view's track moved the catch's neck 2-3.5° under a
+painted cap and 5.5-7° in dimmed pictures, the whole-body model under 1° and
+0-3.5°. RTMPose also puts the ear point on the ear, where MediaPipe puts it
+ahead of the ear on the cheek, so on the Navy video's strokes MediaPipe reads
+the neck 6-14° further forward. The whole-body model takes about a third of a
+second a picture on the hub's computer, so it reads at most three a stroke: the
+catch, the finish, and the picture where the track's neck reads most forward,
+whose reading becomes the stroke's most forward neck. Its box around the body
+comes from the track's points of the same picture. Strokes read this way carry
+`"neck_from": "rtmpose"` in their posture; `row form video` and `row form
+track` keep their track's neck, and the live views show none.
+
 ## How it works
 
-1. `rowform.pose` runs MediaPipe's pose landmarker on each frame and keeps 17
-   landmarks (`rowform.track`, saved as `.pose.csv`).
+1. `rowform.pose` runs MediaPipe's pose landmarker on each frame and keeps 19
+   landmarks, and the back's outline where the body mask is read
+   (`rowform.track`, saved as `.pose.csv`; tracks saved before the ears and
+   the outline were kept read with them missing).
 2. `rowform.kinematics` picks the side facing the camera and computes knee and
    elbow angles, torso and shin angles from vertical, and the handle (wrist)
    position: its distance from the feet, which stay in one place, in centimetres.
@@ -185,7 +235,9 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at the finish the back runs off the picture's edge; the `heavy` model finds a
   body in nine pictures in ten, but in the wrong place at most finishes. RTMPose
   read 97 to 100% of them, 97% in the right place. RTMPose has no world
-  coordinates, so this view's track leaves those columns empty. Its published
+  coordinates, so this view's track leaves those columns empty. Its re-score
+  also runs MediaPipe's `heavy` model on each picture, for the body mask the
+  back's outline is read from (Posture above). Its published
   model is fetched once into the model cache and checked against a pinned
   SHA-256. `/api/status` shows `pose_source: hub` for this view.
 - **Pose.** Live, the 45-degree page runs MediaPipe's `full` model in its own
@@ -222,6 +274,23 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   GPU or CPU, poses a second, how late each is drawn after capture, and how long
   the browser's model takes per frame. The page shows the same on its `pose`
   line.
+- **Repositioning hints.** From each live pose, whether the page's browser
+  or the hub read it, the hub names the one change
+  that would let that camera see what its checks need (`rowform.framing`), and
+  the camera page draws it over the video: "No one in view", "Turn the camera
+  left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
+  of the picture), "Move the camera back" (cut off at both), "Move the camera
+  closer" (the body under 40% of the picture each way), and on the side view
+  "Turn the camera square to your side" (the shoulders turned towards the
+  camera, so the back's outline is not side-on). A hint shows once it has held
+  1 s and clears 1 s after the view is good. Left and right are as the page
+  shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
+  connected, so the hints show then.
+- **Live posture.** The side camera's page also prints the torso's hinge of
+  the newest picture (as in Posture above). It prints no neck: each stroke's
+  neck is read after the row by RTMPose whole-body (Posture above), and the
+  live model's head points can put it up to 12° elsewhere at a catch; and no
+  back curve, which needs MediaPipe's body mask, read only in the re-score.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
@@ -231,6 +300,23 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
   keeps it. A stream whose re-score failed, or that a restart interrupted, is
   kept and re-scored when the hub next starts. All of it stays out of git.
+  After the side view's re-score the hub keeps each stroke's posture, its
+  neck read again by RTMPose (Posture above), in
+  `<time>-hub-side.posture.json`, where the row's joined session takes it
+  from (Joining a row with the PM5 below).
+- **Back check.** The side view's re-score looks for moments a hand stayed on
+  the lower back (`rowform.moments`): held 2 s, or 0.75 s when the back's curve
+  in the 20 s before was 3° rounder than the row's usual. Each moment keeps a
+  GIF (from 2 s before the hand arrived, at most 8 s, 360 px wide) cut from the
+  stream before it is deleted, in `sessions/<time>-hub-side.moments.json` and
+  `.moment-NN.gif`. The camera pages then link to
+  `https://studio.hippo-tilapia.ts.net:8766/back`, which shows each moment's
+  GIF and time in the row and asks whether the back hurt then; the yes or no
+  answer is saved with the moment (`GET /api/moments`,
+  `POST /api/moments/answer`). A hand on the back can as well be a shirt or
+  an itch: a moment is a prompt to ask, never a diagnosis. No public recording
+  of a hand on a lower back seen from the side was found to test the detector
+  on, so its limits are starting values.
 - **Network.** Plain HTTP on `127.0.0.1:8767` only. A browser only allows a
   camera on HTTPS or localhost, so the hub also serves HTTPS on port 8766 on
   the computer's tailnet address only, with a certificate from `tailscale cert`
@@ -243,6 +329,8 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at most 10 a second (`POSE_OUT_HZ`), never a picture. The bridge passes it only
   to the `/strokes` pages on the tailnet, which draw it as a stick figure per
   view, and keeps none of it. A slow link drops older poses instead of falling behind.
+  The side view's pose also carries its `posture` (`{"hinge": -37.6}`, as the
+  camera page prints it), which the rowing page prints under the side figure.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
@@ -281,8 +369,9 @@ The hub keeps the bridge's `{"type": "stroke"}` messages of each row beside its 
 (`sessions/<time>-hub-pm5.strokes.jsonl`) and, once the re-score is done, writes
 `sessions/<time>-hub-joined.json`, which `row form report`, `row form today` and the `row`
 report line read. One stroke in it holds the PM5's fields, the side view's seven verdicts and
-the front-left view's three, and the bridge's session id. `row form join` does the same by hand
-from saved tracks.
+posture (Posture above) and the front-left view's three verdicts, and the bridge's session id.
+`row form join` does the same by hand from saved tracks, taking the posture kept beside the side
+track where there is one.
 
 - **Capture offset.** Each camera keeps a fixed error of its own (encoder, network, which
   clock its stamps follow) that the page's pings cannot see. `rowform.join.offsets` lines up the

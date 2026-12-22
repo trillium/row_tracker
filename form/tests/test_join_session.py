@@ -127,3 +127,31 @@ def test_row_form_join_writes_the_session_and_report_prints_it(tmp_path):
     assert json.loads(saved[0].read_text())["bridge_session"] == 38
     assert "PM5 session: 38" in run("report")
     assert run("today", "--day", json.loads(saved[0].read_text())["recorded_at"][:10]).startswith("Form: 0/8")
+
+
+def test_each_stroke_keeps_the_posture_the_hub_read_after_the_row(tmp_path, scored):
+    """The captain: "This thing could potentially actually track my posture pretty well", recorded per stroke.
+    After the row the hub keeps each side stroke's posture beside the track, its neck read again by RTMPose
+    whole-body (rowform.head); the joined session it then writes carries that posture, and the report prints it."""
+    from conftest import recorded_rtmpose
+    from rowform import head
+    from rowform.hub.rowjoin import JoinJob, run_join
+    from rowform.hub.spool import Paths
+    from rowform.join.session import save_posture
+
+    k, strokes, results = scored("navy-lunge")
+    track, pictures, read, _ = recorded_rtmpose("navy-lunge")
+    head.reread_necks(results, strokes, k, track, pictures, read)
+    meta = tmp_path / ".spool" / "20261222T010000-hub-side.json"
+    meta.parent.mkdir()
+    side = Paths.from_meta(tmp_path, meta).track
+    write_csv(track, side)
+    save_posture(results, side)
+
+    data = json.loads(run_join(JoinJob(tmp_path, {"side": meta}), rows_file=None).read_text())
+    assert [s["views"]["side"]["posture"] for s in data["strokes"]] == [r.posture for r in results]
+    assert {s["views"]["side"]["posture"]["neck_from"] for s in data["strokes"]} == {"rtmpose"}
+    text = render(data, detail=True)
+    assert "Posture, median of 2 strokes (measured, not judged):" in text
+    assert "neck read again by RTMPose whole-body" in text
+    assert text.count("    Posture: hinge catch ") == 2

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..join.pm5 import read_strokes
-from ..join.session import join_row, save
+from ..join.session import join_row, read_posture, save
 from ..track import read_csv
 from .spool import Paths, stamp
 
@@ -57,7 +57,8 @@ def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
     pm5 = read_strokes(job.strokes) if job.strokes is not None and job.strokes.exists() else []
     front = tracks.get("front45")
     session = join_row(tracks["side"][1], front[1] if front else None, pm5, rows_file,
-                       side_name=tracks["side"][0].name, front_name=front[0].name if front else "")
+                       side_name=tracks["side"][0].name, front_name=front[0].name if front else "",
+                       posture=read_posture(tracks["side"][0]))
     path = save(session, job.sessions_dir)
     log.info("joined row saved: %s (%d strokes, %d matched to the PM5)", path.name, len(session.strokes),
              session.summary()["matched_to_pm5"])

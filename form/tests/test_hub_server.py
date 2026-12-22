@@ -12,12 +12,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from rowform import framing
 from rowform.hub import server, webpose
 from rowform.hub.gate import BridgeWatcher, CaptureGate
-from rowform.hub.pipeline import PoseMeter, preview_pose
+from rowform.hub.pipeline import PREVIEW_JOINTS, PoseMeter, Recording, preview_pose
 from rowform.hub.protocol import H264_KEY, pack
 from rowform.hub.server import Hub
-from rowform.track import JOINT_NAMES, JOINTS, read_csv
+from rowform.track import JOINTS, read_csv
 
 from conftest import FIXTURES
 
@@ -41,6 +42,7 @@ class FakeRecording:
         self.fail_finish = False
         self.live = []  # for each frame fed: whether the hub's own model was to read it
         self.poses = []  # (capture_ms, shape, landmarks) read by the page's browser
+        self.look = None  # the real one's reading of its newest pose; nothing to tell the page here
         self.meter = PoseMeter()
         FakeRecording.made.append(self)
 
@@ -449,6 +451,54 @@ async def test_the_hubs_pose_reaches_the_page_on_the_pages_own_clock(client, hub
     await ws.close()
 
 
+async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub):
+    """The captain: "the camera could also give suggestions about repositioning, directly in the view". While
+    the hub's own model reads this view, the hint and the posture of its newest picture come with its pose,
+    and the posture goes up the bridge feed beside the joints."""
+    bridge, watcher, got = await watched_bridge(hub)
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await ws.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1920, "height": 1080}))
+    await sync_clock(ws)
+    await send_frame(ws, page_now())
+    await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
+    (rec,) = FakeRecording.made
+    look = {"hint": framing.BACK, "posture": {"hinge": 31.0}}
+    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, look)
+    assert await next_of(ws, "look") == {"type": "look", **look}
+    await until(lambda: got)
+    assert got[0]["posture"] == look["posture"]
+    await ws.close()
+    await watcher.stop()
+    await bridge.close()
+
+
+async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path):
+    """The same for a page whose browser reads its pose, the 45-degree view's (the hub reads the side view
+    itself): the hub reads the landmarks the page sent and answers with the camera's hint. Only the side
+    view has a posture, so neither the page nor the bridge feed gets one here."""
+    gate = CaptureGate(grace_s=0.3)
+    gate.update(True)
+    real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
+    c = TestClient(TestServer(real.app()))
+    await c.start_server()
+    await real.start()
+    bridge, watcher, got = await watched_bridge(real)
+    try:
+        ws = await browser_page(c, "front45")
+        await send_frame(ws, page_now(), KP[0])
+        look = await next_of(ws, "look")
+        assert look == {"type": "look", **real.recordings["front45"].look} == {"type": "look", "hint": None}
+        await until(lambda: got)
+        assert got[0]["pts"] and "posture" not in got[0]
+        await ws.close()
+    finally:
+        await watcher.stop()
+        await bridge.close()
+        await real.stop()
+        await c.close()
+
+
 async def test_status_shows_who_reads_each_view_and_how_fast(client, hub):
     ws = await browser_page(client, "front45")
     for i in range(3):
@@ -619,7 +669,7 @@ async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub):
     (msg,) = got
     assert {k: msg[k] for k in ("type", "view", "w", "h")} == {"type": "pose", "view": "front45", "w": 1280, "h": 720}
     lm = KP[0]["lm"]  # 33 landmarks of x, y (shares of the picture), z, visibility
-    want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in JOINT_NAMES if lm[4 * JOINTS[name] + 3] > 0.3}
+    want = {name: lm[4 * JOINTS[name]:4 * JOINTS[name] + 2] for name in PREVIEW_JOINTS if lm[4 * JOINTS[name] + 3] > 0.3}
     assert msg["pts"].keys() == want.keys()
     for name, (x, y) in want.items():
         assert msg["pts"][name] == pytest.approx([x, y], abs=6e-4)
@@ -642,3 +692,58 @@ async def test_a_pose_not_yet_sent_is_replaced_by_the_newer_one():
     assert [m["pts"] for m in got] == [newer]
     await watcher.stop()
     await bridge.close()
+
+
+# -- the after-row question about the back ------------------------------------
+def kept_moment(sessions_dir):
+    """What a re-score leaves after a row with one hand-to-back moment: the moments file and its GIF."""
+    from rowform.moments import Moment, MomentsFile
+
+    gif = sessions_dir / "20261222T070500-hub-side.moment-01.gif"
+    gif.write_bytes(b"GIF89a")
+    MomentsFile("20261222T070500-hub-side.pose.csv", 1_797_951_900.0,
+                [Moment(1, 754.2, 757.6, "right", 14.0, 9.5, gif.name)]
+                ).write(sessions_dir / "20261222T070500-hub-side.moments.json")
+
+
+async def test_after_a_row_the_pages_point_to_the_back_check(client, hub, tmp_path):
+    # The captain: "after the rowing session is over, it can ask me". The re-score is what finds the
+    # moments, so its end tells the open camera pages how many wait.
+    ws = await client.ws_connect("/ws?view=side")
+    await next_of(ws, "page")
+    kept_moment(tmp_path)
+    await hub._rescore_queue.put(tmp_path / "side.json")
+    assert await next_of(ws, "moments") == {"type": "moments", "waiting": 1}
+    late = await client.ws_connect("/ws?view=front45")  # a page opened later is told at once
+    assert await next_of(late, "moments") == {"type": "moments", "waiting": 1}
+    page = await client.get("/back")
+    assert page.status == 200 and "Was your back hurting then?" in await page.text()
+    await ws.close()
+    await late.close()
+
+
+async def test_the_back_check_lists_each_moment_with_its_gif_and_keeps_the_answer(client, hub, tmp_path):
+    kept_moment(tmp_path)
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert [(r["file"], [m["start"] for m in r["moments"]]) for r in rows] == \
+        [("20261222T070500-hub-side.moments.json", [754.2])]
+    gif = await client.get("/back/gif/" + rows[0]["moments"][0]["gif"])
+    assert gif.status == 200 and await gif.read() == b"GIF89a"
+
+    resp = await client.post("/api/moments/answer", json={"file": rows[0]["file"], "number": 1, "answer": "no"})
+    assert resp.status == 200 and (await resp.json())["answer"] == "no"
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert rows[0]["moments"][0]["answer"] == "no"
+
+
+async def test_the_back_check_serves_only_the_moments_gifs_and_answers_only_from_its_own_page(client, tmp_path):
+    kept_moment(tmp_path)
+    (tmp_path / "20261222T070500-hub-side.pose.csv").write_text("t\n")
+    assert (await client.get("/back/gif/20261222T070500-hub-side.pose.csv")).status == 404
+    assert (await client.get("/back/gif/..%2F20261222T070500-hub-side.moment-01.gif")).status == 404
+    answer = {"file": "20261222T070500-hub-side.moments.json", "number": 1, "answer": "yes"}
+    assert (await client.post("/api/moments/answer", json=answer,
+                              headers={"Origin": "https://evil.example"})).status == 403
+    assert (await client.post("/api/moments/answer", json={**answer, "answer": "sometimes"})).status == 400
+    rows = (await (await client.get("/api/moments")).json())["rows"]
+    assert rows[0]["moments"][0]["answer"] is None

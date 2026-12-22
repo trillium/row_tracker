@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from rowform.kinematics import compute
@@ -24,6 +26,23 @@ def scored():
         return k, strokes, score(k, strokes)
 
     return load
+
+
+def recorded_rtmpose(name: str):
+    """A Navy fixture track with what RTMPose whole-body read at the pictures the hub asks it for
+    (fixtures/navy-rtmpose.json): (track, pictures as the re-score gives them, a reader of those readings, the
+    pictures it read). Each picture of the film is stood in for by its time, which the reader looks the
+    reading up by."""
+    track = read_csv(FIXTURES / f"{name}.pose.csv")
+    readings = {r["t"]: r for r in json.loads((FIXTURES / "navy-rtmpose.json").read_text())[name]}
+    read_at = []
+
+    def read(picture, box):
+        read_at.append(picture)
+        r = readings[picture]
+        return np.array(r["points"]), np.array(r["scores"])
+
+    return track, [(float(t), round(float(t), 3)) for t in track.t], read, read_at
 
 
 def check(rule, name: str):

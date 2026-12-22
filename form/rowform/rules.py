@@ -26,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 
 from .kinematics import Kinematics
+from .posture import stroke_posture
 from .strokes import Stroke
 
 
@@ -142,6 +143,7 @@ class StrokeResult:
     recovery_s: float
     length_cm: float
     rules: list[RuleResult]
+    posture: dict = field(default_factory=dict)  # rowform.posture.stroke_posture: measures, not judged
 
     @property
     def passed(self) -> bool:
@@ -362,5 +364,6 @@ def score(k: Kinematics, strokes: list[Stroke], th: Thresholds | None = None) ->
             recovery_s=round(recovery, 2),
             length_cm=round(metrics[i]["length"], 1),
             rules=rules,
+            posture=stroke_posture(k, s.catch, s.finish, s.next_catch),
         ))
     return results

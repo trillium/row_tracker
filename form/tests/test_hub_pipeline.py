@@ -21,6 +21,7 @@ import av
 import numpy as np
 import pytest
 
+from rowform import framing
 from rowform.hub import webpose
 from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
@@ -251,6 +252,50 @@ def test_a_row_read_in_the_browser_is_the_live_track_and_the_hubs_model_never_st
     assert track.meta["pose_source"] == "browser" and len(track) == 30
     assert track.joint("left_shoulder")[0] == pytest.approx([368.6, 201.1])  # KP[0]'s, in pixels
     assert rec.paths.spool.exists()  # the film stays for the heavy re-score after the row
+
+
+def test_each_pose_gives_the_side_camera_its_hint_and_the_bodys_hinge(tmp_path):
+    """The captain: "This thing could potentially actually track my posture", and "the camera could also give
+    suggestions about repositioning, directly in the view". Whichever model read a pose, the recording keeps
+    what the newest one says, for the camera page to draw."""
+    rec = Recording("side", T0_MS, tmp_path, model="full")
+    rec.add_pose(T0_MS, (720, 1280), browser_landmarks(0))
+    # KP[0]'s side nearer the camera (right), in pixels: shoulder (329, 207), hip (356, 399).
+    # Hinge atan(-27 / 192) = -8 (leaning back).
+    assert rec.look["posture"] == pytest.approx({"hinge": -8.0}, abs=0.5)
+    assert rec.look["hint"] is None
+    # Then nobody in view: the hint holds a second before it shows, so not at half a second, but at 1.3 s.
+    for i in range(1, 16):
+        rec.add_pose(T0_MS + i * 1000 / FPS, (720, 1280), None)
+    assert rec.look == {"hint": None, "posture": None}
+    for i in range(16, 40):
+        rec.add_pose(T0_MS + i * 1000 / FPS, (720, 1280), None)
+    assert rec.look == {"hint": framing.NOBODY, "posture": None}
+    assert rec.finish(timeout=10)
+
+
+def test_the_live_hinge_keeps_to_the_side_most_pictures_name_the_nearer(tmp_path):
+    """RTMPose gives no depth, so picture by picture its scores name the nearer side, and on the Navy video cut
+    at the hips (fixtures/README.md) they name the far side in 30 of 157 pictures. A hinge read from the
+    far side's shoulder and hip jumps a few degrees, so the live hinge reads the side most pictures named."""
+    track = read_csv(Path(__file__).parent / "fixtures" / "navy-feet-cut.pose.csv")
+    rec = Recording("side", T0_MS, tmp_path, model="rtmpose-m")
+
+    def hinge(i: int, side: str) -> float:
+        # The rower faces the right of the picture.
+        (sx, sy), (hx, hy) = track.joint(f"{side}_shoulder")[i], track.joint(f"{side}_hip")[i]
+        return float(np.degrees(np.arctan2(sx - hx, hy - sy)))
+
+    read = []
+    for i in range(len(track)):
+        landmarks = np.concatenate([track.xy[i], track.vis[i][:, None], track.world[i]], axis=1)
+        rec.add_pose(T0_MS + track.t[i] * 1000, (track.height, track.width), landmarks)
+        got = rec.look["posture"]["hinge"]
+        read.append(min(("right", "left"), key=lambda side: abs(hinge(i, side) - got)))
+    # The near side is the right. The first 14 pictures name the left; from the 40th on, the hinge is always
+    # the right side's, though 16 of those pictures alone name the left.
+    assert set(read[40:]) == {"right"}
+    assert rec.finish(timeout=10)
 
 
 def test_a_row_whose_page_takes_over_from_the_hub_keeps_one_track_in_time_order(tmp_path, stream):
