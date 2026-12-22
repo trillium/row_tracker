@@ -167,14 +167,17 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   runs on loopback only, logs why, and tries the HTTPS port again every minute.
 - **launchd.** `launchd/com.mini1.rowformhub.plist` (the hub, KeepAlive) and
   `launchd/com.mini1.rowformhub-cert.plist` (weekly renewal): copy them to
-  `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each.
+  `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each. The hub's agent
+  runs Homebrew's Python 3.14 in its own environment: the macOS application firewall
+  allows that interpreter, while uv's downloaded Python is not on the allow list, so
+  a hub run through it accepts connections on the HTTPS port and never answers.
 
 ## Tests
 
 From the repository's top folder:
 
 ```
-uv run --project form pytest
+npm run test:form   # uv run --project form pytest form
 ```
 
 The tests run on pose tracks read from a public-domain U.S. Navy rowing video
