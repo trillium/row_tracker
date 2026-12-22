@@ -1,8 +1,8 @@
 """The neck angle at each stroke's catch and finish, read again after the row with RTMPose whole-body.
 
-On the side camera MediaPipe's ear point moves under a cap: with a cap painted onto side-view pictures
-of a real row, its shoulder-to-ear angle moved 11° a stroke, while RTMPose whole-body (rtmlib,
-Apache-2.0) moved 2.3°. RTMPose takes about a third of a second a picture on the hub's computer, far
+On the side camera MediaPipe places the head's points unsteadily: on side-view pictures of real strokes
+with a cap painted on, its head tilt moved a median 11-13° a stroke, RTMPose whole-body's (rtmlib,
+Apache-2.0) 3-4°. RTMPose takes about a third of a second a picture on the hub's computer, far
 too slow for every picture, so after the row it reads only the pictures a stroke's neck is recorded from
 (rowform.posture.stroke_posture): the catch, the finish, and the picture where MediaPipe's neck reads
 most forward. Its box around the body comes from MediaPipe's landmarks of the same picture, so

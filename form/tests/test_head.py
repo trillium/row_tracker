@@ -1,7 +1,7 @@
 """The neck read again by RTMPose after the row (rowform.head), on the Navy video's real pictures.
 
-On the side camera MediaPipe's ear point moves under a cap (11° a stroke with a cap painted on), RTMPose
-whole-body's held 2.3°, so the hub's record of each stroke's neck comes from RTMPose at a few pictures a
+On the side camera MediaPipe's head points move under a cap (a median 11-13° a stroke with a cap painted
+on), RTMPose whole-body's 3-4°, so the hub's record of each stroke's neck comes from RTMPose at a few pictures a
 stroke. fixtures/navy-rtmpose.json holds what RTMPose read at the pictures the hub asks it for; here each
 picture of the film is stood in for by its time, which the reader looks the reading up by."""
 

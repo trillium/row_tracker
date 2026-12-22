@@ -384,12 +384,10 @@ function cameraOff() {
 // The hub names the one change to this camera that would help its checks most; it holds a hint a second
 // before showing or clearing it.
 function showHint(text) { $('hint').hidden = !text; $('hint').textContent = text || ''; }
-// Hinge: the shoulder-to-hip line from vertical, + toward the feet. Neck: the ear ahead of that line, + forward.
+// Hinge: the shoulder-to-hip line from vertical, + toward the feet.
 function showPosture(p) {
-  const deg = (v) => `${Math.abs(Math.round(v))}°`;
   $('posture').textContent = p && p.hinge != null
-    ? `torso ${deg(p.hinge)} ${p.hinge >= 0 ? 'forward' : 'back'}` + (p.neck != null ? `, head ${deg(p.neck)} ${p.neck >= 0 ? 'forward' : 'back'}` : '')
-    : '-';
+    ? `torso ${Math.abs(Math.round(p.hinge))}° ${p.hinge >= 0 ? 'forward' : 'back'}` : '-';
 }
 function paint() {
   if (!up) return state('Cannot reach the camera hub; trying again…', 'bad');

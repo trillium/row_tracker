@@ -225,16 +225,16 @@ def near_side(landmarks: np.ndarray) -> str:
 
 
 def frame_posture(landmarks: np.ndarray | None) -> dict | None:
-    """The hinge and the neck of one picture, for the live views, which read no outline and so no back
-    curve. The side nearer the camera is read, as Kinematics reads the side facing it. None when nobody
-    is seen or it cannot tell which way the body faces."""
+    """The hinge of one picture, for the live views. They read no outline, so no back curve, and no neck:
+    on the side camera MediaPipe's head tilt changes a median 17° from one reading to the next while
+    rowing and moves under a cap, so the neck is read after the row by RTMPose (rowform.head). The side nearer
+    the camera is read, as Kinematics reads the side facing it. None when nobody is seen or it cannot
+    tell which way the body faces."""
     if landmarks is None:
         return None
     forward = facing(landmarks)
     if forward == 0:
         return None
     side = near_side(landmarks)
-    sh, hip, ear = (_j(landmarks, f"{side}_{j}")[None, :] for j in ("shoulder", "hip", "ear"))
-    lean = hinge_angle(sh, hip, forward)
-    neck = neck_angle(sh, ear, lean, forward)
-    return {"hinge": _at(lean, 0), "neck": _at(neck, 0)}
+    sh, hip = (_j(landmarks, f"{side}_{j}")[None, :] for j in ("shoulder", "hip"))
+    return {"hinge": _at(hinge_angle(sh, hip, forward), 0)}

@@ -463,7 +463,7 @@ async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub
     await send_frame(ws, page_now())
     await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
     (rec,) = FakeRecording.made
-    look = {"hint": framing.BACK, "posture": {"hinge": 31.0, "neck": -12.5}}
+    look = {"hint": framing.BACK, "posture": {"hinge": 31.0}}
     rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, look)
     assert await next_of(ws, "look") == {"type": "look", **look}
     await until(lambda: got)
@@ -489,7 +489,7 @@ async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp
         await send_frame(ws, page_now(), KP[0])
         look = await next_of(ws, "look")
         assert look == {"type": "look", **real.recordings["side"].look}
-        assert look["posture"]["hinge"] is not None and look["posture"]["neck"] is not None
+        assert look["posture"]["hinge"] is not None
         await until(lambda: got)  # and the rowing page's feed gets the same posture beside the joints
         assert got[0]["posture"] == look["posture"]
         await ws.close()

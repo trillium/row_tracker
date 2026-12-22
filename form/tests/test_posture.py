@@ -40,12 +40,12 @@ def test_the_head_stays_up_while_the_torso_hinges(scored):
     assert p["finish"]["neck"] > 40
 
 
-def test_one_live_picture_reads_the_side_facing_the_camera():
-    # Both shoulders read fully visible, and the far one sits about 85 px from the near one: a side picked by
-    # visibility alone read the finish's neck near 30°, short of the 40° and more the picture shows.
+def test_one_live_picture_reads_the_torso_lying_back_at_the_finish():
+    # The live views show the newest picture's hinge and no neck, which RTMPose reads after the row (test_head):
+    # MediaPipe's side-view ear point is too unsteady. By eye the torso lies about 40° back at 104.57 s.
     _, lm, seconds = pictures("navy-demo-stroke")
     finish = frame_posture(lm[int(np.argmin(np.abs(seconds - 104.57)))])
-    assert -60 < finish["hinge"] < -30 and finish["neck"] > 40
+    assert finish.keys() == {"hinge"} and -60 < finish["hinge"] < -30
 
 
 def test_a_body_bent_over_with_its_head_hanging_faces_the_way_it_does():

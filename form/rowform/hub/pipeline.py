@@ -306,7 +306,7 @@ class Recording:
         self._sink = TrackSink(view, started_ms, model)
         self._framing = Framing(view)
         # What the newest landmarks say about this camera and the body: the repositioning hint, and on the
-        # side view the torso's hinge and the neck (rowform.framing, rowform.posture.frame_posture).
+        # side view the torso's hinge (rowform.framing, rowform.posture.frame_posture).
         self.look: dict = {"hint": None}
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None

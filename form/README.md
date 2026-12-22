@@ -130,9 +130,11 @@ stroke's.
 
 The camera hub reads the neck again after the row with RTMPose whole-body
 (`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0),
-because MediaPipe places the ear less steadily under a cap: with a cap painted
-onto side-view pictures of a real row, MediaPipe's shoulder-to-ear angle moved
-11° a stroke and RTMPose's 2.3°. RTMPose also puts the ear point on the ear,
+because MediaPipe places the head's points less steadily from the side: on
+side-camera pictures of real strokes with a cap painted on, MediaPipe's head
+tilt moved a median 11-13° a stroke and RTMPose's 3-4°, and while rowing
+MediaPipe's changed a median 17° from one reading to the next, RTMPose's 5°.
+RTMPose also puts the ear point on the ear,
 where MediaPipe puts it ahead of the ear on the cheek, so on the Navy video's
 strokes MediaPipe reads the neck 6-14° further forward than RTMPose. RTMPose
 takes about a third of a second a picture on the hub's computer, so it reads at
@@ -140,7 +142,8 @@ most three a stroke: the catch, the finish, and the picture where MediaPipe's
 neck reads most forward, whose reading becomes the stroke's most forward neck.
 Its box around the body comes from MediaPipe's landmarks of the same picture.
 Strokes read this way carry `"neck_from": "rtmpose"` in their posture; `row
-form video`, `row form track` and the live views keep MediaPipe's neck.
+form video` and `row form track` keep MediaPipe's neck, and the live views show
+none.
 
 ## How it works
 
@@ -276,12 +279,12 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   1 s and clears 1 s after the view is good. Left and right are as the page
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
-- **Live posture.** The side camera's page also prints the torso's hinge and
-  the head's angle of the newest picture, from whichever model read it (as in
-  Posture above, without the back curve, which needs the body mask the live
-  model leaves off). This head angle is MediaPipe's: it reads further forward
-  than the row's saved one, which RTMPose reads after the row (Posture above),
-  and under a cap it moves more, so read it as rough.
+- **Live posture.** The side camera's page also prints the torso's hinge of
+  the newest picture, from whichever model read it (as in Posture above). It
+  prints no neck, since MediaPipe's head points are too unsteady from the side
+  and RTMPose too slow for every picture, so the neck waits for the row's
+  re-score (Posture above); and no back curve, which needs the body mask the
+  live model leaves off.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
@@ -319,8 +322,8 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at most 10 a second (`POSE_OUT_HZ`), never a picture. The bridge passes it only
   to the `/strokes` pages on the tailnet, which draw it as a stick figure per
   view, and keeps none of it. A slow link drops older poses instead of falling behind.
-  The side view's pose also carries its `posture` (`hinge` and `neck`, as the
-  camera page prints them); the bridge does not pass that on yet.
+  The side view's pose also carries its `posture` (`{"hinge": -37.6}`, as the
+  camera page prints it), which the rowing page prints under the side figure.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
