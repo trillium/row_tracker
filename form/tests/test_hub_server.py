@@ -453,36 +453,49 @@ async def test_the_hubs_pose_reaches_the_page_on_the_pages_own_clock(client, hub
 
 async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub):
     """The captain: "the camera could also give suggestions about repositioning, directly in the view". While
-    the hub's own model reads this view, the hint and the posture of its newest picture come with its pose."""
+    the hub's own model reads this view, the hint and the posture of its newest picture come with its pose,
+    and the posture goes up the bridge feed beside the joints."""
+    bridge, watcher, got = await watched_bridge(hub)
     ws = await client.ws_connect("/ws?view=side")
     await ws.receive()
+    await ws.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1920, "height": 1080}))
     await sync_clock(ws)
     await send_frame(ws, page_now())
-    await asyncio.sleep(0.1)
+    await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
     (rec,) = FakeRecording.made
     look = {"hint": framing.BACK, "posture": {"hinge": 31.0, "neck": -12.5}}
     rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, look)
     assert await next_of(ws, "look") == {"type": "look", **look}
+    await until(lambda: got)
+    assert got[0]["posture"] == look["posture"]
     await ws.close()
+    await watcher.stop()
+    await bridge.close()
 
 
 async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path):
     """The same for a page whose browser reads its pose: the hub reads the landmarks the page sent and
-    answers with the side view's posture (worked out in test_hub_pipeline) and the camera's hint."""
+    answers with the side view's posture (worked out in test_hub_pipeline) and the camera's hint. The
+    posture also goes up the bridge feed beside the joints, for the rowing page to print."""
     gate = CaptureGate(grace_s=0.3)
     gate.update(True)
     real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
     c = TestClient(TestServer(real.app()))
     await c.start_server()
     await real.start()
+    bridge, watcher, got = await watched_bridge(real)
     try:
         ws = await browser_page(c, "side")
         await send_frame(ws, page_now(), KP[0])
         look = await next_of(ws, "look")
         assert look == {"type": "look", **real.recordings["side"].look}
         assert look["posture"]["hinge"] is not None and look["posture"]["neck"] is not None
+        await until(lambda: got)  # and the rowing page's feed gets the same posture beside the joints
+        assert got[0]["posture"] == look["posture"]
         await ws.close()
     finally:
+        await watcher.stop()
+        await bridge.close()
         await real.stop()
         await c.close()
 

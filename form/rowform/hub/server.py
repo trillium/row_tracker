@@ -269,22 +269,25 @@ class Hub:
                 loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
                 w, h = target.hello.get("width"), target.hello.get("height")
                 if isinstance(w, int) and isinstance(h, int):
-                    loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h)
+                    loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h, look)
                 loop.call_soon_threadsafe(self._send_look, target, look)
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
         return rec
 
-    def _to_bridge(self, view: str, pts: dict | None, width: int, height: int) -> None:
+    def _to_bridge(self, view: str, pts: dict | None, width: int, height: int, look: dict | None = None) -> None:
         """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
         The points are shares of the picture's width and height, so a drawing needs the picture's size
-        to keep the body's proportions."""
+        to keep the body's proportions. The side view's also carries its posture (Recording.look)."""
         now = time.monotonic()
         if self.pose_out is None or width <= 0 or height <= 0 or now - self._pose_out_at.get(view, -1e9) < 1 / POSE_OUT_HZ:
             return
         self._pose_out_at[view] = now
-        self.pose_out(view, {"type": "pose", "view": view, "w": width, "h": height, "pts": pts})
+        message = {"type": "pose", "view": view, "w": width, "h": height, "pts": pts}
+        if look and "posture" in look:
+            message["posture"] = look["posture"]
+        self.pose_out(view, message)
 
     def accept_frame(self, client: Client, data: bytes) -> None:
         try:
@@ -315,7 +318,7 @@ class Hub:
         rec = self._recording_for(client, capture_ms)
         rec.add_pose(capture_ms, (height, width), landmarks)
         client.last_kp = time.monotonic()
-        self._to_bridge(client.view, preview_pose(landmarks, (height, width)), width, height)
+        self._to_bridge(client.view, preview_pose(landmarks, (height, width)), width, height, rec.look)
         self._send_look(client, rec.look)
 
     @staticmethod

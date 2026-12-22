@@ -260,8 +260,11 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
 - **Live posture.** The side camera's page also prints the torso's hinge and
-  the head's angle of the newest picture (as in Posture above, without the back
-  curve, which needs the body mask the live model leaves off).
+  the head's angle of the newest picture, from whichever model read it (as in
+  Posture above, without the back curve, which needs the body mask the live
+  model leaves off). Under a cap, MediaPipe places the ear less steadily: with
+  a cap painted onto side-view frames of a real row, the shoulder-to-ear angle
+  moved 11° a stroke, so read the head's angle as rough when one is worn.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
@@ -299,6 +302,8 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at most 10 a second (`POSE_OUT_HZ`), never a picture. The bridge passes it only
   to the `/strokes` pages on the tailnet, which draw it as a stick figure per
   view, and keeps none of it. A slow link drops older poses instead of falling behind.
+  The side view's pose also carries its `posture` (`hinge` and `neck`, as the
+  camera page prints them); the bridge does not pass that on yet.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
