@@ -219,8 +219,13 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   the cameras film, and a page that reconnects after a restart compares the
   version the hub names.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
-  hub uses the offset from the lowest round trip of the last 20 and puts every
-  frame's stamp on its own clock, the hub computer's. Each time a camera starts,
+  hub uses the offset from the ping with the smallest possible error (half its
+  round trip, plus the drift two clocks can build up since) and puts every
+  frame's stamp on its own clock, the hub computer's. While the network stalls
+  and every ping is slow, the last quick one stays in use, so the stamps do not
+  jump. A round trip over 1 s never sets the clock: a page that connects during a
+  stall is filmed from its first quicker ping, and its frames until then count
+  as `ignored_frames`. Each time a camera starts,
   the page decides once which stamp its frames carry: if the browser's frame timestamp
   reads as a small positive age on the page's clock, the camera's capture time;
   otherwise the time the page received the frame. `capture_delay` in

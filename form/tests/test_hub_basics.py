@@ -1,5 +1,5 @@
-"""Camera hub building blocks: frames placed on the hub's clock from the lowest round trip of the
-last 20 pings, cameras on only while the PM5 is connected and for 60 s after, and the video retention
+"""Camera hub building blocks: frames placed on the hub's clock from the ping with the smallest possible
+error, which a stalled network does not move, cameras on only while the PM5 is connected and for 60 s after, and the video retention
 setting (none deletes a stream once it is re-scored)."""
 
 import json
@@ -47,11 +47,42 @@ def test_one_slow_ping_does_not_move_the_estimate():
     assert steady == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
 
 
-def test_only_the_last_twenty_pings_count():
+@pytest.mark.parametrize("back_ms", [900.0, 3200.0, 20_000.0])
+def test_a_stall_longer_than_twenty_pings_does_not_move_the_estimate(back_ms):
+    """An answer that comes back late reads half its round trip too low: following the best of only slow
+    ones would step every frame's stamp back by that much."""
+    clock = ClockSync()
+    ping(clock, 1_800_000_000_000, 4.0, 4.0)
+    for i in range(1, 61):
+        ping(clock, 1_800_000_000_000 + i * 5000, 4.0, back_ms)
+        assert clock.offset_ms == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
+
+
+def test_a_page_that_starts_in_a_stall_is_placed_in_time_by_its_first_quick_ping():
+    clock = ClockSync()
+    for i in range(6):
+        ping(clock, 1_800_000_000_000 + i * 250, 4.0, 3200.0)
+    assert not clock.ready  # an estimate from these would be 1.6 s off, and correcting it would step the stamps
+    ping(clock, 1_800_000_010_000, 4.0, 4.0)
+    assert clock.offset_ms == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
+
+
+def test_slowly_drifting_clocks_stay_within_an_ordinary_pings_error():
+    """The quickest ping of an hour does not outlive its use while the two clocks drift apart."""
+    clock = ClockSync()
+    start = 1_800_000_000_000
+    clock.add(start, start + 2.0 + PAGE_BEHIND_HUB_MS, start + 4.0)
+    for i in range(1, 721):
+        c0 = start + i * 5000
+        behind = PAGE_BEHIND_HUB_MS + 15e-6 * i * 5000  # 54 ms in the hour
+        clock.add(c0, c0 + 5.0 + behind, c0 + 10.0)
+        assert abs(clock.offset_ms - behind) <= 5.0
+
+
+def test_a_clock_that_was_set_is_followed_at_the_next_quick_ping():
     clock = ClockSync()
     clock.add(1_800_000_000_000.0, 1_800_000_000_000.5 + 5000.0, 1_800_000_000_001.0)  # best ping, an old clock relation
-    for i in range(20):
-        ping(clock, 1_800_000_010_000 + i * 5000, 6.0, 6.0)
+    ping(clock, 1_800_000_005_000, 6.0, 6.0)
     assert clock.offset_ms == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
 
 
