@@ -48,3 +48,19 @@ def test_hands_that_go_part_way_out_and_back_are_not_a_stroke():
     strokes = segment(k.handle_cm)
     assert len(strokes) == 1
     assert k.t[strokes[0].finish] == pytest.approx(4.7, abs=0.3)
+
+
+def test_hands_outside_the_picture_give_no_strokes_and_no_centimetres():
+    # The ask: the side view "stops reporting the numbers it cannot measure".
+    # The demonstration with the feet out of the picture, then once more as a
+    # picture that ends below the hands: there the hands are guesses, which
+    # read as 17 strokes at twice the scale.
+    seen, unseen = (read_csv(FIXTURES / f"navy-{name}-cut.pose.csv") for name in ("feet", "hands"))
+    turn = seen.t[-1] + 1 / 15
+    k = compute(PoseTrack(np.r_[seen.t, turn + unseen.t], np.r_[seen.xy, unseen.xy], np.r_[seen.vis, unseen.vis],
+                          np.r_[seen.world, unseen.world], seen.width, seen.height))
+    strokes = segment(k.handle_cm)
+    assert [float(k.t[s.finish]) for s in strokes] == pytest.approx([4.7], abs=0.3)
+    # The score is taken over 5 s, so the turn itself is known to half of that.
+    assert np.isnan(k.handle_cm[k.t > turn + 2.5]).all()
+    assert np.isfinite(k.handle_cm[k.t < turn - 2.5]).all()

@@ -28,6 +28,10 @@ the hips, every second frame, and read by RTMPose (`rtmpose-m`, Halpe26 points).
 and ankles are the model's guesses at what lies below the picture. RTMPose reads
 no world coordinates, so those columns are empty.
 
+`navy-hands-cut.pose.csv` is the same seconds read the same way, cropped to
+330,540,960,540, whose upper edge runs below the hands: only the legs are in the
+picture, and the hands, shoulders and elbows are the model's guesses.
+
 `navy-browser-kp.jsonl` holds the first 30 landmark messages (`kp`) a camera
 page sent the hub while Chrome played seconds 98-110 of the same video,
 scaled to 1280x720, as its camera: one JSON message per line, as the page
