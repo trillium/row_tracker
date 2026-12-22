@@ -212,6 +212,12 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   (`row form hub cert`, then renewed weekly). It never touches Tailscale Serve
   or Funnel. Without a certificate (or before the tailnet address is up after a login) the hub
   runs on loopback only, logs why, and tries the HTTPS port again every minute.
+- **Live pose on `/strokes`.** The hub sends each view's newest live pose, from
+  whichever model reads it (the page's browser or the hub's own), up its bridge
+  feed socket: up to 17 points as shares of the picture, with the picture's size,
+  at most 10 a second (`POSE_OUT_HZ`), never a picture. The bridge passes it only
+  to the `/strokes` pages on the tailnet, which draw it as a stick figure per
+  view, and keeps none of it. A slow link drops older poses instead of falling behind.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
