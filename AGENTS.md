@@ -22,7 +22,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   (`form/sessions/`) measure a person's body: git-ignored, never committed or
   posted. `row form hub` is the laptop camera hub (aiohttp, launchd on mini1,
   HTTPS by `tailscale cert`, never Tailscale Serve): see the README's Camera hub
-  section. Tests: `npm run test:form` (`uv run --project form pytest`), on real
+  section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
   pose tracks in `form/tests/fixtures/`, no camera needed.
 
 ## Maintaining this file
