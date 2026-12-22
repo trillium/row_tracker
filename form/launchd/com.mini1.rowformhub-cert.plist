@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mini1.rowformhub-cert</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/run/current-system/sw/bin/uv</string>
+        <string>run</string>
+        <string>--quiet</string>
+        <string>--project</string>
+        <string>/Users/mini1/code/row_tracker/form</string>
+        <string>python</string>
+        <string>-m</string>
+        <string>rowform</string>
+        <string>hub</string>
+        <string>cert</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/mini1/code/row_tracker/form</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/Users/mini1/.local/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key>
+        <integer>0</integer>
+        <key>Hour</key>
+        <integer>4</integer>
+        <key>Minute</key>
+        <integer>15</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/mini1/Library/Logs/rowformhub-cert.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/mini1/Library/Logs/rowformhub-cert.err.log</string>
+</dict>
+</plist>

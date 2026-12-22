@@ -123,6 +123,45 @@ common coaching targets, not lab standards. Later options: multi-camera 3D
 (OpenCap or Pose2Sim), foot force plates, a load cell on the handle (S-type
 cell and HX711), or Open Rowing Monitor for the flywheel.
 
+## Camera hub (`row form hub`)
+
+A service that takes the laptops' cameras as video, so the pose model runs on
+mini1 and each laptop only keeps a web page open. It films only while the
+bridge's `/obs/ws` feed says the PM5 is connected, and for 60 s after it drops.
+
+```
+row form hub                 # run the hub (launchd keeps it running)
+row form hub cert            # renew the tailnet certificate (a weekly launchd job)
+row form hub rescore FILE    # re-score one stream by hand (the hub does this itself)
+```
+
+- **Pages.** `/camera?view=side` (the camera 90° to the rower's right) and
+  `/camera?view=front45` (about 45° front-left). Each page asks for 1280x720 at
+  30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
+  each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
+  sends the frames, so a background tab keeps capturing. `GET /api/status`
+  shows each view's clock, frame rate and drops, and the load average.
+- **Clock.** A page pings the hub every 5 s and reports each round trip; the
+  hub uses the offset from the lowest round trip of the last 20 and puts every
+  frame's capture time on its own (mini1's) clock.
+- **Pose.** One MediaPipe `full` process per camera live; once the cameras go
+  off, a low-priority process re-scores the whole stream with `heavy`.
+- **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
+  extra header lines `view`, `clock=mini1` and `t0` (seconds since the epoch of
+  `t = 0`), so a frame's absolute time is `t0 + t`. The encoded stream is
+  spooled in `sessions/.spool/` and deleted once the re-score succeeds
+  (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
+  keeps it. A stream whose re-score failed, or that a restart interrupted, is
+  kept and re-scored when the hub next starts. All of it stays out of git.
+- **Network.** Plain HTTP on `127.0.0.1:8767` only. A browser only allows a
+  camera on HTTPS or localhost, so the hub also serves HTTPS on port 8766 on
+  mini1's tailnet address only, with a certificate from `tailscale cert`
+  (`row form hub cert`, then renewed weekly). It never touches Tailscale Serve
+  or Funnel. Without a certificate the hub runs on loopback only and logs why.
+- **launchd.** `launchd/com.mini1.rowformhub.plist` (the hub, KeepAlive) and
+  `launchd/com.mini1.rowformhub-cert.plist` (weekly renewal): copy them to
+  `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each.
+
 ## Tests
 
 From the repository's top folder:
@@ -132,4 +171,5 @@ uv run --project form pytest
 ```
 
 The tests run on pose tracks read from a public-domain U.S. Navy rowing video
-(`tests/fixtures/README.md`), so they need no camera or video.
+(`tests/fixtures/README.md`), so they need no camera or video. The hub's pipeline tests
+run MediaPipe's full model on rendered H.264 pictures (the model downloads once).

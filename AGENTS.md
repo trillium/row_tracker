@@ -20,7 +20,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The form checker (`row form`) is a Python add-on in `form/`, run through uv;
   `form/README.md` covers usage, rules and layout. Its sessions
   (`form/sessions/`) measure a person's body: git-ignored, never committed or
-  posted. Tests: `npm run test:form` (`uv run --project form pytest`), on real
+  posted. `row form hub` is the laptop camera hub (aiohttp, launchd on mini1,
+  HTTPS by `tailscale cert`, never Tailscale Serve): see the README's Camera hub
+  section. Tests: `npm run test:form` (`uv run --project form pytest`), on real
   pose tracks in `form/tests/fixtures/`, no camera needed.
 
 ## Maintaining this file

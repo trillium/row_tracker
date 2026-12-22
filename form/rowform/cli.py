@@ -186,6 +186,30 @@ def cmd_today(args: argparse.Namespace) -> None:
     print(line or f"No form sessions recorded on {day}.")
 
 
+def cmd_hub(args: argparse.Namespace) -> None:
+    import asyncio
+    import logging
+
+    from .hub import server
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    sessions = Path(args.sessions_dir)
+    if args.action == "cert":
+        dns, _ = server.tailnet_name_and_ip()
+        server.renew_cert(dns)
+        print(f"Certificate for {dns} written to {server.CERT_DIR}")
+    elif args.action == "rescore":
+        from .hub.pipeline import rescore
+
+        rescore(Path(args.target), sessions, keep=args.keep)
+    else:
+        hub = server.Hub(sessions, keep=args.keep)
+        try:
+            asyncio.run(server.serve(hub, args.bridge, args.port, args.tls_port, args.local_only))
+        except KeyboardInterrupt:
+            pass
+
+
 def annotate(video: str, track: PoseTrack, session: Session, out: str, start: float,
              end: float | None, crop) -> None:
     """Writes the video again with the tracked side drawn and each stroke's verdict."""
@@ -269,12 +293,23 @@ def build_parser() -> argparse.ArgumentParser:
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
     td.set_defaults(func=cmd_today)
+    hb = sub.add_parser("hub", help="the camera hub: laptop cameras in, private pose tracks out")
+    hb.add_argument("action", nargs="?", default="run", choices=["run", "cert", "rescore"],
+                    help="run the hub (default); cert: renew its tailnet certificate; rescore: re-run a stream's pose track")
+    hb.add_argument("target", nargs="?", help="rescore: the stream's .json file in sessions/.spool")
+    hb.add_argument("--keep", default="none", choices=["none", "week", "all"],
+                    help="video after the re-score: none deletes it (default), week keeps 7 days, all keeps it")
+    hb.add_argument("--port", type=int, default=8767, help="loopback port (default 8767)")
+    hb.add_argument("--tls-port", type=int, default=8766, help="HTTPS port on the tailnet address (default 8766)")
+    hb.add_argument("--bridge", default="ws://127.0.0.1:8765/obs/ws", help="the bridge feed that says the PM5 is connected")
+    hb.add_argument("--local-only", action="store_true", help="no HTTPS port")
+    hb.set_defaults(func=cmd_hub)
     return p
 
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)
