@@ -101,7 +101,7 @@ def posture_lines(strokes: list[dict]) -> list[str]:
              "  hinge + toward the feet, - leaning back; neck + head forward of the torso line;",
              "  back + rounded, - arched; - where that part was not seen"]
     if any(p.get("neck_from") == NECK_FROM for p in rows):
-        lines.append("  neck read by RTMPose at the catch, the finish and its most forward picture")
+        lines.append("  neck read again by RTMPose whole-body at the catch, the finish and its most forward picture")
     return lines
 
 

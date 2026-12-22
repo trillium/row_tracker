@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .posture import back_outline
 from .track import JOINT_NAMES
 
 MODEL_NAME = "rtmpose-m"
@@ -125,24 +126,38 @@ class RTMPoseExtractor:
     """Follows one rower through the pictures: each is read in the box around the body in the one before.
 
     With no body yet, or long after losing it, the picture is read in each of `search_boxes` and the reading
-    the model scores best is kept, so no separate person detector runs."""
+    the model scores best is kept, so no separate person detector runs.
 
-    def __init__(self, read: Callable | None = None):
+    RTMPose gives no body mask. With `outline`, MediaPipe's heavy model reads each picture too, for its mask
+    alone, and the back's outline is placed by RTMPose's points (rowform.posture.back_outline): `back` holds
+    the outline of the picture `process` last read, None without one. Where MediaPipe finds nobody there is
+    no outline; where it puts the body elsewhere, its mask misses RTMPose's hip-to-shoulder line and
+    back_outline reads nothing."""
+
+    def __init__(self, read: Callable | None = None, outline: bool = False):
         """`read(image, bboxes)` gives points (1, K, 2) and scores (1, K); without it the model is loaded."""
         self._read = read or _load(model_file())
         self._box: list[float] | None = None
         self._seen_at = -np.inf
-        self.back = None  # no body mask, so no back outline (rowform.posture)
+        self.back: np.ndarray | None = None
+        self._masker = None
+        if outline:
+            from .pose import PoseExtractor
+
+            self._masker = PoseExtractor("heavy", outline=True)
 
     def __enter__(self) -> "RTMPoseExtractor":
         return self
 
     def __exit__(self, *exc: object) -> None:
-        pass  # onnxruntime frees its session with the object, unlike MediaPipe's landmarker
+        # onnxruntime frees its session with the object; MediaPipe's landmarker must be closed.
+        if self._masker is not None:
+            self._masker.close()
 
     def process(self, t: float, frame_bgr: np.ndarray) -> np.ndarray | None:
         """Landmarks for one frame as a (J, 6) array, or None when nobody is seen (see PoseExtractor)."""
         h, w = frame_bgr.shape[:2]
+        self.back = None
         near = self._box is not None and t - self._seen_at <= KEEP_BOX_S
         points, scores = self._read(frame_bgr, bboxes=[self._box] if near else search_boxes(w, h))
         best = int(np.argmax(scores[:, :BODY].mean(axis=1)))
@@ -155,4 +170,8 @@ class RTMPoseExtractor:
         idx = [HALPE26[name] for name in JOINT_NAMES]
         out[:, 0:2] = points[idx]
         out[:, 2] = np.clip(scores[idx], 0.0, 1.0)
+        if self._masker is not None:
+            self._masker.process(t, frame_bgr)
+            if self._masker.mask is not None:
+                self.back = back_outline(self._masker.mask, out)
         return out

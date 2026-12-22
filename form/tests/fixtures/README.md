@@ -75,7 +75,7 @@ video 823833, public domain), read with the heavy model:
 `navy-rtmpose.json` holds what RTMPose whole-body (`rowform.head`, the
 rtmw-dw-x-l 256x192 model) read at the pictures the hub's re-score asks it for
 in `navy-demo-stroke` and `navy-lunge`: each stroke's catch, finish and most
-forward neck by MediaPipe (`places`, as stroke index and place). Per picture:
-its track time `t`, the box around MediaPipe's landmarks it was given (pixels),
-and RTMPose's first 17 points (COCO's body points, x and y in pixels) with
-their scores.
+forward neck by the track (`places`, as stroke index and place; strokes as
+`rowform.strokes` splits these tracks). Per picture: its track time `t`, the
+box around the track's landmarks it was given (pixels), and RTMPose's first 17
+points (COCO's body points, x and y in pixels) with their scores.

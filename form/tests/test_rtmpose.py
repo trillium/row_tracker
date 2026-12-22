@@ -1,6 +1,7 @@
 """The side view's pose reader. A rower whose back runs off the picture's edge at the finish is still read,
-where MediaPipe's full model reads nobody; an empty room is nobody; and the track it makes has
-centimetres, though RTMPose gives no world coordinates.
+where MediaPipe's full model reads nobody; an empty room is nobody; the track it makes has
+centimetres, though RTMPose gives no world coordinates; and it reads the back's outline, though RTMPose
+gives no body mask.
 
 The picture is a frame of the Navy rowing video at the finish (fixtures/README.md). Its true points are the
 heavy MediaPipe track of the same video, which sees the whole body."""
@@ -62,6 +63,26 @@ def test_the_first_picture_already_finds_the_rower_not_the_machine(finish, mirro
             for n in range(3):
                 row = reader.process(i * 10 + n / 30, picture)  # ten seconds on, the last body is forgotten
                 assert row[hip, :2] == pytest.approx([x, y], abs=30), (cut, n)
+
+
+def test_the_back_outline_is_read_though_rtmpose_gives_no_body_mask(finish):
+    """The captain asked for the back's rounding from the side view, which RTMPose reads. MediaPipe's heavy
+    model reads the picture for its body mask, and RTMPose's points place the back on it: at this finish the
+    elbows hide the upper back, and the lower back's edge lies where the heavy track's outline has it."""
+    image, _ = finish
+    heavy = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
+    want = heavy.back[np.argmin(np.abs(heavy.t - FINISH_S))]
+    with RTMPoseExtractor(outline=True) as reader:
+        for i in range(3):
+            reader.process(i / 30, image)
+        got = reader.back
+    both = np.isfinite(want) & np.isfinite(got)
+    assert both[:4].all()  # the lower back: 10 to 40% of the way from the hips to the shoulders
+    # Offsets are shares of the torso's length, 145 pixels here: within 7 pixels.
+    assert np.abs(got[both] - want[both]).max() < 0.05
+    with RTMPoseExtractor() as reader:
+        reader.process(0.0, image)
+        assert reader.back is None  # the live view asks for no outline
 
 
 def test_an_empty_room_is_nobody(finish):

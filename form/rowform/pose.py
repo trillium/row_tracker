@@ -159,15 +159,17 @@ class PoseExtractor:
     """Runs the MediaPipe pose landmarker frame by frame (VIDEO mode).
 
     With `outline` the model also gives its body mask, which is read for the
-    back's outline (rowform.posture.back_outline) and then let go: `back` holds
-    the outline of the frame `process` last read, None without one. The mask
-    costs model time, so the live views leave it off and the recordings'
-    reads turn it on."""
+    back's outline (rowform.posture.back_outline): `back` holds the outline of
+    the frame `process` last read, None without one, and `mask` that frame's
+    mask, which MediaPipe reuses, so it holds only until the next `process`.
+    The mask costs model time, so the live views leave it off and the
+    recordings' reads turn it on."""
 
     def __init__(self, variant: str = "full", outline: bool = False):
         path = model_path(variant)
         self._outline = outline
         self.back: np.ndarray | None = None
+        self.mask: np.ndarray | None = None
         with _quiet_native_stderr():
             from mediapipe.tasks.python import BaseOptions
             from mediapipe.tasks.python import vision
@@ -209,7 +211,7 @@ class PoseExtractor:
             self._first = False
         else:
             result = self._landmarker.detect_for_video(image, ms)
-        self.back = None
+        self.back = self.mask = None
         if not result.pose_landmarks:
             return None
         h, w = frame_bgr.shape[:2]
@@ -224,5 +226,6 @@ class PoseExtractor:
                 wl = world[JOINTS[name]]
                 out[j, 3:6] = (wl.x, wl.y, wl.z)
         if self._outline and result.segmentation_masks:
-            self.back = back_outline(result.segmentation_masks[0].numpy_view(), out)
+            self.mask = result.segmentation_masks[0].numpy_view()
+            self.back = back_outline(self.mask, out)
         return out

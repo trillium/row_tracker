@@ -474,9 +474,9 @@ async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub
 
 
 async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path):
-    """The same for a page whose browser reads its pose: the hub reads the landmarks the page sent and
-    answers with the side view's posture (worked out in test_hub_pipeline) and the camera's hint. The
-    posture also goes up the bridge feed beside the joints, for the rowing page to print."""
+    """The same for a page whose browser reads its pose, the 45-degree view's (the hub reads the side view
+    itself): the hub reads the landmarks the page sent and answers with the camera's hint. Only the side
+    view has a posture, so neither the page nor the bridge feed gets one here."""
     gate = CaptureGate(grace_s=0.3)
     gate.update(True)
     real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
@@ -485,13 +485,12 @@ async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp
     await real.start()
     bridge, watcher, got = await watched_bridge(real)
     try:
-        ws = await browser_page(c, "side")
+        ws = await browser_page(c, "front45")
         await send_frame(ws, page_now(), KP[0])
         look = await next_of(ws, "look")
-        assert look == {"type": "look", **real.recordings["side"].look}
-        assert look["posture"]["hinge"] is not None
-        await until(lambda: got)  # and the rowing page's feed gets the same posture beside the joints
-        assert got[0]["posture"] == look["posture"]
+        assert look == {"type": "look", **real.recordings["front45"].look} == {"type": "look", "hint": None}
+        await until(lambda: got)
+        assert got[0]["pts"] and "posture" not in got[0]
         await ws.close()
     finally:
         await watcher.stop()

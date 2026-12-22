@@ -37,7 +37,7 @@ import numpy as np
 
 from .. import head, moments
 from ..framing import Framing
-from ..posture import frame_posture
+from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
@@ -63,7 +63,7 @@ def open_reader(model: str, outline: bool = False):
     if model == RTMPOSE:
         from ..rtmpose import RTMPoseExtractor
 
-        return RTMPoseExtractor()
+        return RTMPoseExtractor(outline=outline)
     from ..pose import PoseExtractor
 
     return PoseExtractor(model, outline=outline)
@@ -308,6 +308,9 @@ class Recording:
         # What the newest landmarks say about this camera and the body: the repositioning hint, and on the
         # side view the torso's hinge (rowform.framing, rowform.posture.frame_posture).
         self.look: dict = {"hint": None}
+        # How many pictures named each side the nearer: the live hinge reads the side most have named, as one
+        # picture alone can name the far side (RTMPose, with no depth, in 4-19% of the Navy video's pictures).
+        self._near = {"left": 0, "right": 0}
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None
         self._spool = SpoolWriter(self.paths)
@@ -353,7 +356,9 @@ class Recording:
         self._sources.add(source)
         look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape)}
         if self.view == "side":
-            look["posture"] = frame_posture(landmarks)
+            if landmarks is not None:
+                self._near[near_side(landmarks)] += 1
+            look["posture"] = frame_posture(landmarks, max(self._near, key=self._near.get))
         self.look = look
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
 
@@ -416,7 +421,8 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
     sink = TrackSink(meta["view"], meta["started_ms"], model, {"rescored": "1"})
     decoder = FrameDecoder()
-    with open_reader(model, outline=True) as extractor:
+    # Only the side view's sessions use the back's outline, and reading it costs model time on every picture.
+    with open_reader(model, outline=meta["view"] == "side") as extractor:
         for frame in read_spool(paths.spool):
             for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
                 lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
@@ -447,8 +453,8 @@ def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarr
 
 def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
     """Scores the side view's strokes, posture included, as `row form track` would, with the necks read
-    again by RTMPose from the film (rowform.head), and saves the session beside the track. None when the
-    row had no stroke the video could see."""
+    again by RTMPose whole-body from the film (rowform.head), and saves the session beside the track. None
+    when the row had no stroke the video could see."""
     from ..kinematics import compute
     from ..rules import score
     from ..session import Session, camera_info, save, view_warnings
@@ -464,7 +470,7 @@ def save_side_session(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Pat
     try:
         head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0),
                           head.Reader())
-    except Exception:  # the strokes are still worth saving with MediaPipe's necks
+    except Exception:  # the strokes are still worth saving with the track's own necks
         log.exception("RTMPose could not read the necks of %s", paths.spool.name)
     recorded_at = datetime.fromtimestamp(float(track.meta["t0"])).astimezone().isoformat(timespec="seconds")
     # session.save names the file from the time and the source: this one lands beside the track, as

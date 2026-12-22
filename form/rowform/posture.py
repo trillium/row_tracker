@@ -5,9 +5,10 @@
   neck   the shoulder-to-ear line's angle from the hip-to-shoulder line:
          0 is the head in line with the torso, positive is the head forward
          of that line (toward the feet), negative is the head back.
-  back   the bend of the back's own outline, read from the pose model's body
-         mask: the angle between a line along the lower half of the back and
-         a line along the upper half. 0 is a flat back, positive is rounded
+  back   the bend of the back's own outline, read from MediaPipe's body
+         mask where the track's points place the back: the angle between a
+         line along the lower half of the back and a line along the upper
+         half. 0 is a flat back, positive is rounded
          (bowed out behind), negative is arched (hollow). Each body has its own
          resting curve, so a change from stroke to stroke or from the finish to
          the catch says more than the number itself.
@@ -15,9 +16,9 @@
 All three are measures, not verdicts: no rule passes or fails on them.
 
 The outline is read from the picture while the model still has it
-(back_outline, called by rowform.pose) and kept in the pose track as offsets
-from the hip-to-shoulder line (track.BACK_STATIONS); everything after that is
-pure numpy on the track.
+(back_outline, called by rowform.pose, or by rowform.rtmpose for the side
+view) and kept in the pose track as offsets from the hip-to-shoulder line
+(track.BACK_STATIONS); everything after that is pure numpy on the track.
 """
 
 from __future__ import annotations
@@ -210,8 +211,9 @@ def stroke_posture(k, catch: int, finish: int, next_catch: int) -> dict:
 def near_side(landmarks: np.ndarray) -> str:
     """The body side nearer the camera in one picture, "left" or "right": the side the model places best.
 
-    The model's world depth says it (a smaller z is nearer); visibility often
-    reads 1.0 on both sides of a side-on body, so it only breaks a tie in depth."""
+    MediaPipe's world depth says it (a smaller z is nearer); its visibility often reads 1.0 on both sides of
+    a side-on body, so it only breaks a tie in depth. RTMPose gives no depth, so its scores decide, and they
+    name the far side in 4-19% of the Navy video's pictures (so Recording counts the pictures' calls)."""
     def mean(side: str, column: int, joints: tuple) -> float:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # a side not seen at all
@@ -224,17 +226,17 @@ def near_side(landmarks: np.ndarray) -> str:
     return "left" if mean("left", 2, joints) >= mean("right", 2, joints) else "right"
 
 
-def frame_posture(landmarks: np.ndarray | None) -> dict | None:
+def frame_posture(landmarks: np.ndarray | None, side: str | None = None) -> dict | None:
     """The hinge of one picture, for the live views. They read no outline, so no back curve, and no neck:
-    on the side camera MediaPipe's head tilt changes a median 17° from one reading to the next while
-    rowing and moves under a cap, so the neck is read after the row by RTMPose (rowform.head). The side nearer
-    the camera is read, as Kinematics reads the side facing it. None when nobody is seen or it cannot
-    tell which way the body faces."""
+    each stroke's neck is read after the row by RTMPose whole-body (rowform.head), and the live model's
+    head points can put it elsewhere (on the Navy video, up to 12° at a catch). The given side is read, else
+    the side nearer the camera in this picture, as Kinematics reads the side facing it. None when nobody is
+    seen or it cannot tell which way the body faces."""
     if landmarks is None:
         return None
     forward = facing(landmarks)
     if forward == 0:
         return None
-    side = near_side(landmarks)
+    side = side or near_side(landmarks)
     sh, hip = (_j(landmarks, f"{side}_{j}")[None, :] for j in ("shoulder", "hip"))
     return {"hinge": _at(hinge_angle(sh, hip, forward), 0)}

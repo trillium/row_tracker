@@ -1,36 +1,33 @@
 """The neck angle at each stroke's catch and finish, read again after the row with RTMPose whole-body.
 
-On the side camera MediaPipe places the head's points unsteadily: on side-view pictures of real strokes
-with a cap painted on, its head tilt moved a median 11-13° a stroke, RTMPose whole-body's (rtmlib,
-Apache-2.0) 3-4°. RTMPose takes about a third of a second a picture on the hub's computer, far
-too slow for every picture, so after the row it reads only the pictures a stroke's neck is recorded from
-(rowform.posture.stroke_posture): the catch, the finish, and the picture where MediaPipe's neck reads
-most forward. Its box around the body comes from MediaPipe's landmarks of the same picture, so
-RTMPose's own person detector never runs.
+The side view's track comes from RTMPose's body model (rowform.rtmpose), whose head points move more than
+those of RTMPose whole-body (rtmlib, Apache-2.0): on the Navy video's three strokes with a cap painted on,
+the body model's neck at the catch moved 2-3.5°, the whole-body model's under 1°; with the pictures dimmed
+like the side camera's, 5.5-7° against 0-3.5°. The whole-body model takes about a third of a second a
+picture on the hub's computer, far too slow for every picture, so after the row it reads only the pictures
+a stroke's neck is recorded from (rowform.posture.stroke_posture): the catch, the finish, and the picture
+where the track's neck reads most forward. Its box around the body comes from the track's points of the
+same picture, so its person detector never runs.
 
-The hinge stays MediaPipe's: a cap moves the ear, not the shoulders or the hips.
+The hinge stays the track's: a cap moves the ear, not the shoulders or the hips.
 """
 
 from __future__ import annotations
 
-import hashlib
 import math
-import os
-import urllib.request
-import zipfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import numpy as np
 
 from .posture import hinge_angle, neck_angle
+from .rtmpose import model_file
 from .track import PoseTrack
 
 MODEL_URL = ("https://download.openmmlab.com/mmpose/v1/projects/rtmw/onnx_sdk/"
              "rtmw-dw-x-l_simcc-cocktail14_270e-256x192_20231122.zip")
 # The zip as OpenMMLab published it: another is refused before it is opened.
 MODEL_SHA256 = "1e3e77558dfc199129bfff1c583e51b4ee190914de6ae30688243c20163c148c"
-MODEL_MEMBER = "end2end.onnx"
 MODEL_INPUT = (192, 256)  # width, height: the model's name says 256x192, height first
 
 # COCO-WholeBody's first 17 points are COCO's body points; these are the ones the neck needs.
@@ -46,38 +43,6 @@ NECK_FROM = "rtmpose"
 Read = Callable[[np.ndarray, list], tuple[np.ndarray, np.ndarray]]
 
 
-def model_file(fetch: Callable[[str, Path], None] = urllib.request.urlretrieve) -> Path:
-    """The model in the model cache (ROWFORM_MODEL_DIR), downloading and checking it the first time."""
-    cache = Path(os.environ.get("ROWFORM_MODEL_DIR", Path.home() / ".cache" / "rowform"))
-    path = cache / (Path(MODEL_URL).stem + ".onnx")
-    if path.exists():
-        return path
-    cache.mkdir(parents=True, exist_ok=True)
-    download = path.with_suffix(".zip.part")
-    print(f"Downloading RTMPose whole-body to {path} ...", flush=True)
-    try:
-        fetch(MODEL_URL, download)
-        unpack(download, path)
-    finally:
-        download.unlink(missing_ok=True)
-    return path
-
-
-def unpack(zip_path: Path, path: Path) -> None:
-    """Writes the model out of its published zip, whole or not at all, once the zip matches its hash."""
-    digest = hashlib.sha256()
-    with open(zip_path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != MODEL_SHA256:
-        raise ValueError(f"{Path(MODEL_URL).name} does not match its published sha256")
-    tmp = path.with_suffix(".onnx.part")
-    with zipfile.ZipFile(zip_path) as z, z.open(MODEL_MEMBER) as src, open(tmp, "wb") as dst:
-        while chunk := src.read(1 << 20):
-            dst.write(chunk)
-    os.replace(tmp, path)
-
-
 class Reader:
     """RTMPose whole-body on the CPU, loaded on its first picture."""
 
@@ -88,8 +53,8 @@ class Reader:
         if self._pose is None:
             from rtmlib import RTMPose
 
-            self._pose = RTMPose(str(self._model or model_file()), model_input_size=MODEL_INPUT,
-                                 backend="onnxruntime", device="cpu")
+            model = self._model or model_file(MODEL_URL, MODEL_SHA256)
+            self._pose = RTMPose(str(model), model_input_size=MODEL_INPUT, backend="onnxruntime", device="cpu")
         points, scores = self._pose(image, bboxes=[box])
         return points[0], scores[0]
 
@@ -122,7 +87,7 @@ def neck_from(points: np.ndarray, scores: np.ndarray, forward: int) -> float | N
 
 def frames_to_read(k, strokes) -> dict[int, list[tuple[int, str]]]:
     """Per track frame, the strokes (by index) and places whose neck is read from it: "catch", "finish",
-    and "most", where MediaPipe's neck reads most forward between the catch and the next catch."""
+    and "most", where the track's neck reads most forward between the catch and the next catch."""
     want: dict[int, list[tuple[int, str]]] = {}
     for n, s in enumerate(strokes):
         places = [("catch", s.catch), ("finish", s.finish)]
@@ -157,7 +122,7 @@ def read_necks(frames: Iterable[int], track: PoseTrack, pictures: Iterable[tuple
 def reread_necks(results, strokes, k, track: PoseTrack, pictures: Iterable[tuple[float, np.ndarray]],
                  read: Read) -> int:
     """Replaces each stroke's neck readings (StrokeResult.posture) with RTMPose's from the film, and
-    marks them so. Leaves them as MediaPipe read them when the film has none of the pictures.
+    marks them so. Leaves them as the track read them when the film has none of the pictures.
     Returns how many pictures RTMPose read."""
     want = frames_to_read(k, strokes)
     necks = read_necks(want, track, pictures, read, k.forward)

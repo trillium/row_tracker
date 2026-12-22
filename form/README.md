@@ -117,33 +117,38 @@ the stroke. They are measures, not verdicts: no rule passes or fails on them.
 | Neck | the shoulder-to-ear line's angle from the hip-to-shoulder line | + head forward of the torso's line, - back |
 | Back curve | the angle between straight lines along the lower and upper half of the back's outline | + rounded, - arched, 0 flat |
 
-The back's outline is read from the pose model's body mask: at nine points
-along the hip-to-shoulder line, the edge of the body straight behind it. A
+The back's outline is read from MediaPipe's body mask: at nine points
+along the hip-to-shoulder line, the edge of the body straight behind it. On the
+side view, which RTMPose reads, the hub's re-score runs MediaPipe's `heavy`
+model on each picture as well, for its mask alone, and RTMPose's points place
+the back on it; a picture where MediaPipe finds nobody, or puts the body
+elsewhere so that its mask misses RTMPose's hip-to-shoulder line, has no
+outline. A
 point is left out where the edge runs off the picture or lies next to an arm
 (at the finish the elbows pass behind the back, so the upper back's outline is
 often hidden there and the finish's back curve reads `-`; the catch and the
 recovery show the whole back). Each body has its own resting curve, so the change between strokes, or from the finish to the catch, says
-more than the number itself. `row form video` and the hub's re-score read the
+more than the number itself. `row form video` and the side view's re-score read the
 mask; the live views leave it off to keep the model fast, so live sessions have
 no back curve. The report prints the session's medians; `--detail` adds each
 stroke's.
 
 The camera hub reads the neck again after the row with RTMPose whole-body
-(`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0),
-because MediaPipe places the head's points less steadily from the side: on
-side-camera pictures of real strokes with a cap painted on, MediaPipe's head
-tilt moved a median 11-13° a stroke and RTMPose's 3-4°, and while rowing
-MediaPipe's changed a median 17° from one reading to the next, RTMPose's 5°.
-RTMPose also puts the ear point on the ear,
-where MediaPipe puts it ahead of the ear on the cheek, so on the Navy video's
-strokes MediaPipe reads the neck 6-14° further forward than RTMPose. RTMPose
-takes about a third of a second a picture on the hub's computer, so it reads at
-most three a stroke: the catch, the finish, and the picture where MediaPipe's
-neck reads most forward, whose reading becomes the stroke's most forward neck.
-Its box around the body comes from MediaPipe's landmarks of the same picture.
-Strokes read this way carry `"neck_from": "rtmpose"` in their posture; `row
-form video` and `row form track` keep MediaPipe's neck, and the live views show
-none.
+(`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0), whose
+head points hold steadier than the body models': on side-camera pictures of
+real strokes with a cap painted on, MediaPipe's head tilt moved a median 11-13°
+a stroke and RTMPose's 3-4°; on the Navy video's strokes, the RTMPose body
+model that reads the side view's track moved the catch's neck 2-3.5° under a
+painted cap and 5.5-7° in dimmed pictures, the whole-body model under 1° and
+0-3.5°. RTMPose also puts the ear point on the ear, where MediaPipe puts it
+ahead of the ear on the cheek, so on the Navy video's strokes MediaPipe reads
+the neck 6-14° further forward. The whole-body model takes about a third of a
+second a picture on the hub's computer, so it reads at most three a stroke: the
+catch, the finish, and the picture where the track's neck reads most forward,
+whose reading becomes the stroke's most forward neck. Its box around the body
+comes from the track's points of the same picture. Strokes read this way carry
+`"neck_from": "rtmpose"` in their posture; `row form video` and `row form
+track` keep their track's neck, and the live views show none.
 
 ## How it works
 
@@ -230,7 +235,9 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   at the finish the back runs off the picture's edge; the `heavy` model finds a
   body in nine pictures in ten, but in the wrong place at most finishes. RTMPose
   read 97 to 100% of them, 97% in the right place. RTMPose has no world
-  coordinates, so this view's track leaves those columns empty. Its published
+  coordinates, so this view's track leaves those columns empty. Its re-score
+  also runs MediaPipe's `heavy` model on each picture, for the body mask the
+  back's outline is read from (Posture above). Its published
   model is fetched once into the model cache and checked against a pinned
   SHA-256. `/api/status` shows `pose_source: hub` for this view.
 - **Pose.** Live, the 45-degree page runs MediaPipe's `full` model in its own
@@ -280,11 +287,10 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
 - **Live posture.** The side camera's page also prints the torso's hinge of
-  the newest picture, from whichever model read it (as in Posture above). It
-  prints no neck, since MediaPipe's head points are too unsteady from the side
-  and RTMPose too slow for every picture, so the neck waits for the row's
-  re-score (Posture above); and no back curve, which needs the body mask the
-  live model leaves off.
+  the newest picture (as in Posture above). It prints no neck: each stroke's
+  neck is read after the row by RTMPose whole-body (Posture above), and the
+  live model's head points can put it up to 12° elsewhere at a catch; and no
+  back curve, which needs MediaPipe's body mask, read only in the re-score.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
