@@ -58,16 +58,23 @@ def _segment_distance(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
 def facing(landmarks: np.ndarray) -> int:
     """Which way along x the body faces in one picture: +1, -1, or 0 when it cannot tell.
 
-    The nose is ahead of the ears whatever the body does, seated, standing or
-    bent over; the feet are the fallback, ahead of the hips on a rowing machine."""
+    The nose is ahead of the ears along the body's front, square to the
+    hip-to-shoulder line, whatever the body does: seated, leaning back, or bent
+    over with the head hanging, where the nose is below the ears rather than
+    ahead of them in x. The feet are the fallback, ahead of the hips on a rowing
+    machine."""
     nose = _j(landmarks, "nose")
     ears = (_j(landmarks, "left_ear") + _j(landmarks, "right_ear")) / 2
     hip = (_j(landmarks, "left_hip") + _j(landmarks, "right_hip")) / 2
+    sh = (_j(landmarks, "left_shoulder") + _j(landmarks, "right_shoulder")) / 2
     feet = (_j(landmarks, "left_ankle") + _j(landmarks, "right_ankle")) / 2
-    for ahead, behind in ((nose, ears), (feet, hip)):
-        dx = float(ahead[0] - behind[0])
-        if math.isfinite(dx) and dx != 0.0:
-            return 1 if dx > 0 else -1
+    axis = sh - hip
+    # The front of a body facing +x: behind_of's direction turned around.
+    front = np.array([-axis[1], axis[0]]) if np.all(np.isfinite(axis)) and np.any(axis) else np.array([1.0, 0.0])
+    for along, ahead, behind in ((front, nose, ears), (np.array([1.0, 0.0]), feet, hip)):
+        d = float((ahead - behind) @ along)
+        if math.isfinite(d) and d != 0.0:
+            return 1 if d > 0 else -1
     return 0
 
 
@@ -195,18 +202,33 @@ def stroke_posture(k, catch: int, finish: int, next_catch: int) -> dict:
     return out
 
 
+def near_side(landmarks: np.ndarray) -> str:
+    """The body side nearer the camera in one picture, "left" or "right": the side the model places best.
+
+    The model's world depth says it (a smaller z is nearer); visibility often
+    reads 1.0 on both sides of a side-on body, so it only breaks a tie in depth."""
+    def mean(side: str, column: int, joints: tuple) -> float:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # a side not seen at all
+            return float(np.nanmean(landmarks[[JOINT_NAMES.index(f"{side}_{j}") for j in joints], column]))
+
+    left, right = mean("left", 5, ("shoulder", "hip")), mean("right", 5, ("shoulder", "hip"))
+    if math.isfinite(left) and math.isfinite(right) and left != right:
+        return "left" if left < right else "right"
+    joints = ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")
+    return "left" if mean("left", 2, joints) >= mean("right", 2, joints) else "right"
+
+
 def frame_posture(landmarks: np.ndarray | None) -> dict | None:
     """The hinge and the neck of one picture, for the live views, which read no outline and so no back
-    curve. The side whose shoulder and hip the model sees best is read, as Kinematics reads the side
-    facing the camera. None when nobody is seen or it cannot tell which way the body faces."""
+    curve. The side nearer the camera is read, as Kinematics reads the side facing it. None when nobody
+    is seen or it cannot tell which way the body faces."""
     if landmarks is None:
         return None
     forward = facing(landmarks)
     if forward == 0:
         return None
-    vis = {s: np.nansum(landmarks[[JOINT_NAMES.index(f"{s}_shoulder"), JOINT_NAMES.index(f"{s}_hip")], 2])
-           for s in ("left", "right")}
-    side = max(vis, key=vis.get)
+    side = near_side(landmarks)
     sh, hip, ear = (_j(landmarks, f"{side}_{j}")[None, :] for j in ("shoulder", "hip", "ear"))
     lean = np.degrees(np.arctan2(forward * (sh[:, 0] - hip[:, 0]), hip[:, 1] - sh[:, 1]))
     neck = neck_angle(sh, ear, lean, forward)
