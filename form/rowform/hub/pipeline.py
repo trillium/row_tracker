@@ -4,6 +4,12 @@ Live, each camera has its own process (MediaPipe holds a core while it works,
 and a crash there must not stop the other camera or the clock). The parent
 spools every frame it receives, even those the live process was too busy for,
 so the re-score after the row sees the whole film.
+
+The live process always runs the model on the newest picture it has: when the
+model falls behind, it decodes the pictures that piled up (each H.264 picture
+needs the one before) and skips the model on all but the last, so the pose a
+page draws is never more than one model run old. The live track then has gaps,
+which the re-score fills.
 """
 
 from __future__ import annotations
@@ -22,14 +28,14 @@ from pathlib import Path
 import numpy as np
 
 from ..track import JOINT_NAMES, TrackBuilder, write_csv
-from .protocol import H264_DELTA, Frame
+from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
 from .video import FrameDecoder
 
 log = logging.getLogger("rowform.hub.pipeline")
 
-LIVE_QUEUE = 150  # five seconds of 30 fps; past that the live model is behind and drops
-POSE_EVERY = 3  # one preview pose message per this many frames
+LIVE_QUEUE = 150  # five seconds of 30 fps; past that even the decoder is behind and frames drop
+STATS_EVERY_S = 2.0
 
 
 def hub_clock() -> str:
@@ -75,32 +81,115 @@ def preview_pose(landmarks: np.ndarray | None, shape: tuple) -> dict | None:
             for i, name in enumerate(JOINT_NAMES) if np.isfinite(landmarks[i, 0]) and landmarks[i, 2] > 0.3}
 
 
+def _newest_first(batch: list[tuple]) -> tuple[list[tuple], bool, bool]:
+    """What the live process does with what piled up: (frames to decode, reset first, stop after).
+
+    Frames before the last keyframe (or JPEG, which stands alone) are never needed: nothing after
+    it refers to them. A reset means the page's stream started again, so what came before goes too."""
+    frames, reset, stop = [], False, False
+    for msg in batch:
+        if msg[0] == "stop":
+            stop = True
+            break
+        if msg[0] == "reset":
+            frames, reset = [], True
+        else:
+            frames.append(msg)
+    last_key = max((i for i, f in enumerate(frames) if f[1] in (H264_KEY, JPEG)), default=0)
+    if last_key:
+        frames, reset = frames[last_key:], True
+    return frames, reset, stop
+
+
+def _ms(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, int(q * len(ordered)))], 1)
+
+
+class LiveStats:
+    """The live process's own timings over the last few seconds, as the hub's /api/status shows them."""
+
+    def __init__(self) -> None:
+        self.received = self.skipped = 0  # since the camera started
+        self.width = self.height = None
+        self._window()
+
+    def _window(self) -> None:
+        self.since = time.monotonic()
+        self.model_ms, self.decode_ms, self.wait_ms, self.lag_ms = [], [], [], []
+        self.runs = self.detected = 0
+
+    def due(self) -> bool:
+        return time.monotonic() - self.since >= STATS_EVERY_S
+
+    def report(self) -> dict:
+        span = max(time.monotonic() - self.since, 1e-6)
+        out = {
+            "model_fps": round(self.runs / span, 1),
+            "model_ms": _ms(self.model_ms, 0.5), "model_ms_p95": _ms(self.model_ms, 0.95),
+            "decode_ms": _ms(self.decode_ms, 0.5),
+            "queue_ms": _ms(self.wait_ms, 0.5),
+            "pose_lag_ms": _ms(self.lag_ms, 0.5), "pose_lag_ms_p95": _ms(self.lag_ms, 0.95),
+            "detected": round(self.detected / self.runs, 2) if self.runs else None,
+            "received": self.received, "skipped": self.skipped,
+            "frame": f"{self.width}x{self.height}" if self.width else None,
+        }
+        self._window()
+        return out
+
+
 def live_worker(inq, outq, view: str, t0_ms: float, track_path: str, model: str) -> None:
-    """The live process: decode, run the pose model, keep the track, write it when told to stop."""
+    """The live process: decode, run the pose model on the newest picture, keep the track, write it when told to stop."""
     from ..pose import PoseExtractor
 
-    decoder, sink, n = FrameDecoder(), TrackSink(view, t0_ms, model), 0
+    decoder, sink = FrameDecoder(), TrackSink(view, t0_ms, model)
     try:
         extractor = PoseExtractor(model)
     except Exception as exc:  # the parent must hear why there is no live pose
         outq.put(("error", repr(exc)))
         return
     outq.put(("ready", None))
+    stats = LiveStats()
     with extractor:
-        while True:
-            msg = inq.get()
-            if msg[0] == "stop":
-                break
-            if msg[0] == "reset":
+        stop = False
+        while not stop:
+            batch = [inq.get()]
+            while True:
+                try:
+                    batch.append(inq.get_nowait())
+                except queue.Empty:
+                    break
+            got_ms = time.time() * 1000.0
+            frames, reset, stop = _newest_first(batch)
+            n_frames = sum(1 for m in batch if m[0] == "frame")
+            stats.received += n_frames
+            if reset:
                 decoder.reset()
-                continue
-            _, kind, capture_ms, payload = msg
-            for when, image in decoder.decode(kind, capture_ms, payload):
+            newest = None
+            for i, (_, kind, capture_ms, queued_ms, payload) in enumerate(frames):
+                last = i == len(frames) - 1
+                t = time.perf_counter()
+                out = decoder.decode(kind, capture_ms, payload, keep=last)
+                stats.decode_ms.append((time.perf_counter() - t) * 1000.0)
+                if out:
+                    newest = out[-1]
+                    stats.wait_ms.append(got_ms - queued_ms)
+            stats.skipped += n_frames - (1 if newest else 0)
+            if newest is not None:
+                when, image = newest
+                t = time.perf_counter()
                 lm = extractor.process((when - t0_ms) / 1000.0, image)
+                stats.model_ms.append((time.perf_counter() - t) * 1000.0)
                 sink.add(when, image.shape, lm)
-                n += 1
-                if n % POSE_EVERY == 0:
-                    outq.put(("pose", when, preview_pose(lm, image.shape)))
+                stats.runs += 1
+                stats.detected += lm is not None
+                stats.height, stats.width = image.shape[:2]
+                stats.lag_ms.append(time.time() * 1000.0 - when)
+                outq.put(("pose", when, preview_pose(lm, image.shape)))
+            if stats.due() or stop:
+                outq.put(("stats", stats.report()))
     wrote = sink.write(Path(track_path))
     outq.put(("done", len(sink) if wrote else 0))
 
@@ -109,12 +198,13 @@ class Recording:
     """One camera view, from its first frame in a PM5-connected stretch until the cameras go off."""
 
     def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str = "full",
-                 on_pose: Callable[[dict | None], object] | None = None):
+                 on_pose: Callable[[dict | None, float], object] | None = None):
         self.view, self.started_ms, self.model, self.on_pose = view, started_ms, model, on_pose
         self.paths = Paths.for_recording(sessions_dir, view, started_ms)
         self.frames = 0
         self.dropped = 0
         self.live_error: str | None = None
+        self.live_stats: dict | None = None
         self._need_key = False
         self._spool = SpoolWriter(self.paths)
         write_meta(self.paths, view=view, started_ms=started_ms, state="recording", live_model=model)
@@ -135,7 +225,7 @@ class Recording:
             if self._need_key:
                 self._in.put_nowait(("reset",))
                 self._need_key = False
-            self._in.put_nowait(("frame", frame.kind, frame.capture_ms, frame.payload))
+            self._in.put_nowait(("frame", frame.kind, frame.capture_ms, time.time() * 1000.0, frame.payload))
         except queue.Full:
             # A dropped delta picture breaks the ones after it, so wait for the next keyframe.
             self.dropped += 1
@@ -146,21 +236,27 @@ class Recording:
         self._need_key = True
 
     def drain(self, forward: bool = True) -> None:
-        """Reads what the live process has said; the hub calls it a few times a second.
+        """Reads what the live process has said; the hub calls it many times a second.
 
+        Only the newest pose of what piled up goes on: an older one would be drawn and replaced at once.
         finish() runs on a worker thread and drains without forwarding: a preview
         pose has nobody left to see it, and the hub's callback belongs to its event loop."""
+        newest = None
         while True:
             try:
                 msg = self._out.get_nowait()
             except queue.Empty:
-                return
+                break
             if msg[0] == "pose":
-                if forward and self.on_pose:
-                    self.on_pose(msg[2])
+                newest = msg
+            elif msg[0] == "stats":
+                self.live_stats = msg[1]
             elif msg[0] == "error":
                 self.live_error = msg[1]
                 log.error("%s live pose failed: %s", self.view, msg[1])
+        if newest is not None and forward and self.on_pose:
+            _, when, pose = newest
+            self.on_pose(pose, when)
 
     def finish(self, timeout: float = 120.0) -> bool:
         """Stops the live process and writes the live track; the spool stays for the re-score."""

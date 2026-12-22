@@ -38,6 +38,10 @@
     <true/>
     <key>ThrottleInterval</key>
     <integer>10</integer>
+    <!-- Without a ProcessType launchd throttles the job and its children to priority 20; on a busy
+         computer the live pose model then got about a tenth of a core and fell minutes behind. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>/Users/m1studio1/Library/Logs/rowformhub.log</string>
     <key>StandardErrorPath</key>

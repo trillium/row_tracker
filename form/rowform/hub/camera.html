@@ -25,6 +25,7 @@
     <dt>clock</dt><dd id="clock">-</dd>
     <dt>sent</dt><dd id="sent">-</dd>
     <dt>codec</dt><dd id="codec">-</dd>
+    <dt>pose</dt><dd id="pose">-</dd>
   </dl>
 </main>
 
@@ -93,8 +94,10 @@ async function makeEncoder(w, h) {
       if (support.supported) {
         encoder = new VideoEncoder({
           output: (chunk) => {
-            const t = captured.get(chunk.timestamp); captured.delete(chunk.timestamp);
-            if (t === undefined || ws.readyState !== 1) return;
+            const c = captured.get(chunk.timestamp); captured.delete(chunk.timestamp);
+            if (c === undefined || ws.readyState !== 1) return;
+            const [t, encodeStart] = c;
+            encodeSum += performance.now() - encodeStart; encodeN++;
             const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes);
             ws.send(pack(chunk.type === 'key' ? KEY : DELTA, t, bytes)); sent++; lastSentAt = t;
           },
@@ -111,7 +114,7 @@ async function makeEncoder(w, h) {
 // Which stamp a frame carries is decided once per camera start, on its first frame. If the frame's
 // timestamp reads as a small positive age on the page's clock (ms since the page loaded), every frame is
 // stamped with its own capture time (now minus that age); otherwise every frame is stamped on arrival.
-let pageOrigin = 0, basis = null, delaySum = 0, delayN = 0;
+let pageOrigin = 0, basis = null, delaySum = 0, delayN = 0, encodeSum = 0, encodeN = 0;
 function stampOf(frame) {
   const arrival = epoch();
   const age = (arrival - pageOrigin) - frame.timestamp / 1000;
@@ -122,9 +125,10 @@ function stampOf(frame) {
 }
 setInterval(() => {
   if (ws && ws.readyState === 1 && capturing && basis !== null) {
-    ws.send(JSON.stringify({ type: 'delay', basis, ms: basis === 'frame' && delayN ? delaySum / delayN : null }));
+    ws.send(JSON.stringify({ type: 'delay', basis, ms: basis === 'frame' && delayN ? delaySum / delayN : null,
+                             encode_ms: encodeN ? encodeSum / encodeN : null }));
   }
-  delaySum = 0; delayN = 0;
+  delaySum = 0; delayN = 0; encodeSum = 0; encodeN = 0;
 }, 5000);
 
 async function handle(frame) {
@@ -138,13 +142,15 @@ async function handle(frame) {
     }
     if (codec === 'h264') {
       if (encoder.encodeQueueSize > 6) { needKey = true; return; }
-      captured.set(frame.timestamp, t);
+      captured.set(frame.timestamp, [t, performance.now()]);
       encoder.encode(frame, { keyFrame: needKey || n % 30 === 0 });  // a keyframe each second
       needKey = false; n++;
     } else {
+      const encodeStart = performance.now();
       const canvas = new OffscreenCanvas(frame.displayWidth, frame.displayHeight);
       canvas.getContext('2d').drawImage(frame, 0, 0);
       const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+      encodeSum += performance.now() - encodeStart; encodeN++;
       ws.send(pack(JPEG, t, new Uint8Array(await blob.arrayBuffer()))); sent++; lastSentAt = t;
     }
   } finally { frame.close(); }
@@ -179,6 +185,7 @@ worker.postMessage({ type: 'init', origin: performance.timeOrigin, jpeg: new URL
   url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` });
 
 let stream = null, sentNow = 0, sentAt = performance.now(), fps = 0, up = false, capturing = false, pose = null;
+let poses = [];  // [arrival, lag_ms] of the last second's poses
 const BONES = [['left_shoulder','right_shoulder'],['left_hip','right_hip'],['left_shoulder','left_hip'],['right_shoulder','right_hip'],
   ['left_shoulder','left_elbow'],['left_elbow','left_wrist'],['right_shoulder','right_elbow'],['right_elbow','right_wrist'],
   ['left_hip','left_knee'],['left_knee','left_ankle'],['right_hip','right_knee'],['right_knee','right_ankle'],
@@ -217,17 +224,31 @@ function draw() {
   c.width = v.clientWidth; c.height = v.clientHeight;
   const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height);
   if (!pose) return;
+  // The video is fitted whole into the stage (object-fit: contain), so a camera whose shape is not the
+  // stage's has bars; the pose's 0-1 coordinates are of the picture, not the stage.
+  const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+  const scale = Math.min(c.width / vw, c.height / vh), w = vw * scale, h = vh * scale;
+  const x0 = (c.width - w) / 2, y0 = (c.height - h) / 2;
+  const at = (p) => [x0 + p[0] * w, y0 + p[1] * h];
   g.strokeStyle = '#6fdc8c'; g.lineWidth = 3; g.fillStyle = '#ffd54f';
   for (const [a, b] of BONES) if (pose[a] && pose[b]) {
-    g.beginPath(); g.moveTo(pose[a][0] * c.width, pose[a][1] * c.height); g.lineTo(pose[b][0] * c.width, pose[b][1] * c.height); g.stroke();
+    g.beginPath(); g.moveTo(...at(pose[a])); g.lineTo(...at(pose[b])); g.stroke();
   }
-  for (const p of Object.values(pose)) { g.beginPath(); g.arc(p[0] * c.width, p[1] * c.height, 4, 0, 7); g.fill(); }
+  for (const p of Object.values(pose)) { g.beginPath(); g.arc(...at(p), 4, 0, 7); g.fill(); }
 }
+function showPoseRate() {
+  const now = performance.now();
+  poses = poses.filter(([t]) => now - t <= 1000);
+  if (!poses.length) { $('pose').textContent = capturing ? 'none in the last second' : '-'; return; }
+  const lags = poses.map(([, l]) => l).filter((l) => l != null).sort((a, b) => a - b);
+  $('pose').textContent = `${poses.length} per second` + (lags.length ? `, ${Math.round(lags[lags.length >> 1])} ms behind the camera` : '');
+}
+setInterval(showPoseRate, 1000);
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'link') { up = m.up; if (m.taken) state('Another page took this view; close this one.', 'bad'); else paint(); }
   else if (m.type === 'capture') { capturing = m.on; m.on ? cameraOn() : cameraOff(); paint(); }
-  else if (m.type === 'pose') { pose = m.pts; draw(); }
+  else if (m.type === 'pose') { pose = m.pts; poses.push([performance.now(), m.lag_ms]); draw(); }
   else if (m.type === 'codec') $('codec').textContent = `${m.codec} ${m.width}x${m.height}`;
   else if (m.type === 'rtt') $('clock').textContent = `round trip ${m.rtt.toFixed(1)} ms`;
   else if (m.type === 'sent') {

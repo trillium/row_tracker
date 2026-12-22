@@ -1,11 +1,13 @@
 """The pose pipeline on real encoded video: a live full-model track, a heavy re-score from the stream after
 the row, the hub's absolute time and the view in the track, and the video deleted after the re-score when
-retention is none.
+retention is none. Live, the model runs on the newest picture, so the overlay a camera page draws never waits
+behind a backlog (a page's pose was 20 s to minutes old when the model fell behind).
 
 The pictures are rendered here (a moving figure on a plain wall, encoded by libx264 the way a browser
 encoder's Annex B output arrives): there is no camera in the tests."""
 
 import io
+import queue
 import socket
 import time
 
@@ -13,7 +15,7 @@ import av
 import numpy as np
 import pytest
 
-from rowform.hub.pipeline import Recording, TrackSink, rescore
+from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, rescore
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from rowform.hub.spool import read_meta
 from rowform.hub.video import FrameDecoder
@@ -79,6 +81,60 @@ def test_decoder_reads_jpeg_fallback_frames():
     assert t == T0_MS and img.shape == (H, W, 3)
 
 
+def test_decoding_a_picture_without_keeping_it_leaves_the_next_one_whole(stream):
+    """The live process decodes every picture of a backlog, since each refers to the one before, but needs only
+    the last as an image."""
+    dec = FrameDecoder()
+    for i, (kind, payload) in enumerate(stream[:9]):
+        assert dec.decode(kind, T0_MS + i, payload, keep=False) == []
+    (t, img), = dec.decode(stream[9][0], T0_MS + 9, stream[9][1])
+    assert t == T0_MS + 9
+    x = 100 + 9 * 6  # where picture(9) drew the block
+    assert abs(float(img[150, x + 30, 0]) - 40) < 25  # inside the block (blue channel)
+    assert abs(float(img[150, x - 30, 0]) - 200) < 25  # the wall just left of it
+
+
+def frame_msgs(stream):
+    return [("frame", kind, T0_MS + i * 1000 / FPS, 0.0, payload) for i, (kind, payload) in enumerate(stream)]
+
+
+def test_a_backlog_is_decoded_from_its_last_keyframe(stream):
+    keys = [i for i, (kind, _) in enumerate(stream) if kind == H264_KEY]
+    assert keys == [0, 30]  # a keyframe each second, as the page sends
+    frames, reset, stop = _newest_first(frame_msgs(stream))
+    assert [m[2] for m in frames] == [T0_MS + i * 1000 / FPS for i in range(30, 60)]
+    assert reset and not stop  # the decoder starts again at that keyframe
+
+
+def test_a_backlog_without_a_newer_keyframe_continues_the_stream(stream):
+    frames, reset, _ = _newest_first(frame_msgs(stream)[31:40])
+    assert len(frames) == 9 and not reset
+
+
+def test_a_reset_drops_what_came_before_it_and_a_stop_ends_the_backlog(stream):
+    msgs = frame_msgs(stream)
+    frames, reset, stop = _newest_first(msgs[31:35] + [("reset",)] + msgs[30:33] + [("stop",)] + msgs[33:36])
+    assert [m[2] for m in frames] == [m[2] for m in msgs[30:33]]
+    assert reset and stop
+
+
+def test_the_live_model_runs_on_the_newest_picture_of_a_backlog(tmp_path, stream):
+    """The overlay's lag: a page sees the pose of the newest picture, not one queued seconds earlier."""
+    inq, outq = queue.Queue(), queue.Queue()
+    for i, (kind, payload) in enumerate(stream):
+        inq.put(("frame", kind, T0_MS + i * 1000 / FPS, time.time() * 1000.0, payload))
+    inq.put(("stop",))
+    live_worker(inq, outq, "side", T0_MS, str(tmp_path / "side.pose.csv"), "full")
+    said = []
+    while not outq.empty():
+        said.append(outq.get())
+    assert [m[1] for m in said if m[0] == "pose"] == [T0_MS + 59 * 1000 / FPS]  # one model run, on the last picture
+    (stats,) = [m[1] for m in said if m[0] == "stats"]
+    assert stats["received"] == 60 and stats["skipped"] == 59 and stats["model_fps"] > 0
+    track = read_csv(tmp_path / "side.pose.csv")
+    assert len(track) == 1 and track.t[0] == pytest.approx(59 / FPS, abs=0.001)
+
+
 def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
     rec = Recording("front45", T0_MS, tmp_path, model="full")
     for i, (kind, payload) in enumerate(stream):
@@ -88,14 +144,16 @@ def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
     live = read_csv(rec.paths.track)
     assert live.meta["view"] == "front45" and live.meta["model"] == "full"
     assert float(live.meta["t0"]) == pytest.approx(T0_MS / 1000, abs=0.001)  # absolute hub time of t = 0
-    assert len(live) == 60
-    assert live.t[1] - live.t[0] == pytest.approx(1 / FPS, abs=0.001)
+    # Fed faster than real time, the live model skips to the newest picture: a gappy track ending on the last one.
+    assert live.t[-1] == pytest.approx(59 / FPS, abs=0.001)
+    assert rec.live_stats["received"] == 60 and rec.live_stats["frame"] == f"{W}x{H}"
     assert read_meta(rec.paths.meta)["state"] == "pending"
     assert rec.paths.spool.exists()  # the only copy of the film until it is re-scored
 
     rescore(rec.paths.meta, tmp_path, model="full", keep="none")
     heavy = read_csv(rec.paths.track)
-    assert heavy.meta["rescored"] == "1" and len(heavy) == 60
+    assert heavy.meta["rescored"] == "1" and len(heavy) == 60  # the re-score sees every picture
+    assert heavy.t[1] - heavy.t[0] == pytest.approx(1 / FPS, abs=0.001)
     assert not rec.paths.spool.exists() and not rec.paths.meta.exists()
 
 

@@ -22,16 +22,21 @@ class FakeRecording:
     made = []
 
     def __init__(self, view, started_ms, sessions_dir, on_pose=None):
-        self.view, self.frames, self.on_pose = view, [], on_pose
+        self.view, self.fed, self.on_pose = view, [], on_pose
         self.paths = type("P", (), {"meta": sessions_dir / f"{view}.json"})()
         self.finished = False
         self.dropped = 0
         self.live_error = None
+        self.live_stats = None
         self.fail_finish = False
         FakeRecording.made.append(self)
 
     def feed(self, frame):
-        self.frames.append(frame)
+        self.fed.append(frame)
+
+    @property
+    def frames(self):  # a count, as the real one's
+        return len(self.fed)
 
     def feed_reset(self):
         pass
@@ -43,7 +48,7 @@ class FakeRecording:
         if self.fail_finish:
             raise RuntimeError("the pose process would not stop")
         if self.on_pose:  # the real one drains the live process, which can hand over a preview pose
-            self.on_pose({"nose": [0.5, 0.5]})
+            self.on_pose({"nose": [0.5, 0.5]}, time.time() * 1000.0)
         self.finished = True
         return True
 
@@ -104,7 +109,7 @@ async def test_frames_land_on_hub_time_within_five_milliseconds(client, hub):
     await asyncio.sleep(0.1)
     (rec,) = FakeRecording.made
     assert rec.view == "side"
-    assert abs(rec.frames[0].capture_ms - real_ms) < 5.0
+    assert abs(rec.fed[0].capture_ms - real_ms) < 5.0
     await ws.close()
 
 
@@ -165,7 +170,7 @@ async def test_a_second_page_for_a_view_replaces_the_first(client, hub):
     await sync_clock(second)
     await second.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
     await asyncio.sleep(0.1)
-    assert len(FakeRecording.made[0].frames) == 1  # the new page's frame is the one that was filmed
+    assert len(FakeRecording.made[0].fed) == 1  # the new page's frame is the one that was filmed
     await second.close()
 
 
@@ -178,6 +183,32 @@ async def test_status_reports_clock_and_load(client, hub):
     assert not side["connected"]
     assert front["connected"] and front["clock_ok"] and front["clock_jitter_ms"] < 5
     assert len(status["load_average"]) == 3
+    await ws.close()
+
+
+async def test_status_shows_each_views_frame_size_bytes_and_transit(client, hub):
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await sync_clock(ws)
+    await ws.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1280, "height": 720}))
+    await ws.send_bytes(pack(H264_KEY, page_now() - 40.0, b"\x00\x00\x00\x01" + bytes(996)))  # stamped 40 ms ago
+    await asyncio.sleep(0.1)
+    side = (await (await client.get("/api/status")).json())["views"]["side"]
+    assert side["frame_size"] == "1280x720" and side["frame_bytes"] == 1000
+    assert 35 < side["transit_ms"] < 60  # 40 ms, give or take the clock estimate and local delivery
+    await ws.close()
+
+
+async def test_a_pose_tells_the_page_how_far_behind_the_camera_it_is(client, hub):
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await sync_clock(ws)
+    await ws.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
+    await asyncio.sleep(0.1)
+    FakeRecording.made[0].on_pose({"nose": [0.5, 0.5]}, time.time() * 1000.0 - 120.0)  # a picture stamped 120 ms ago
+    msg = json.loads((await ws.receive()).data)
+    assert msg["type"] == "pose" and msg["pts"] == {"nose": [0.5, 0.5]}
+    assert 120 <= msg["lag_ms"] < 170
     await ws.close()
 
 
@@ -252,6 +283,10 @@ async def test_the_page_reports_its_capture_delay_and_status_shows_it(client, hu
     await asyncio.sleep(0.05)
     status = await (await client.get("/api/status")).json()
     assert status["views"]["side"]["capture_delay"] == {"ms": None, "basis": "arrival"}  # not measured, not zero
+    await ws.send_str(json.dumps({"type": "delay", "ms": None, "basis": "arrival", "encode_ms": 6.5}))
+    await asyncio.sleep(0.05)
+    status = await (await client.get("/api/status")).json()
+    assert status["views"]["side"]["capture_delay"]["encode_ms"] == 6.5  # the page's own encoder time
     await ws.close()
 
 
