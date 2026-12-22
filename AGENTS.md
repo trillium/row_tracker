@@ -24,6 +24,14 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   beside the PM5 bridge, which it must share a computer and clock with; HTTPS by
   `tailscale cert`, never Tailscale Serve): see the README's Camera hub section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
   pose tracks in `form/tests/fixtures/`, no camera needed.
+- `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
+  live chain (PM5 link, bridge, db writes, /obs/ws, Caddy, row_tracker/Slack,
+  camera hub) and names the first broken one; run it on the bridge's computer.
+  Its probes only read (Slack `auth.test`, `git ls-remote`, read-only db). Local
+  settings such as `ROW_PUBLIC_URL` go in the git-ignored `.env.health`; the
+  module docstring lists them. Tests: `npm run test:health`, on readings
+  recorded from the live chain in `health/fixtures/`. Probe the bridge on its
+  tailnet address: on the Studio, 127.0.0.1:8765 belongs to another program.
 
 ## Maintaining this file
 

@@ -1,0 +1,512 @@
+{
+ "status": 101,
+ "error": null,
+ "messages": [
+  [
+   0.0,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.0,
+   {
+    "type": "strokes",
+    "stroke_count": 183,
+    "last_stroke_at": 1797924332.4059598,
+    "in_row": false,
+    "distance_m": 1958.3
+   }
+  ],
+  [
+   0.439,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.441,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.442,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.856,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.858,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   0.859,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.382,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.383,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.385,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.914,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.915,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   1.915,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.442,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.442,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.443,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.955,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.957,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   2.959,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.481,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.482,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.585,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.904,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.905,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   3.906,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.433,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.434,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.434,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.952,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.954,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ],
+  [
+   4.954,
+   {
+    "type": "stats",
+    "connected": true,
+    "raw": {
+     "elapsed_time_s": 641.71,
+     "distance_m": 1958.3,
+     "pace_s_per_500m": 305.37,
+     "avg_pace_s_per_500m": 163.89,
+     "stroke_rate": 19,
+     "speed_ms": 1.64,
+     "heart_rate_bpm": null
+    }
+   }
+  ]
+ ]
+}

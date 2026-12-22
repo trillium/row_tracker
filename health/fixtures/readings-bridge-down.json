@@ -1,0 +1,151 @@
+{
+ "launchd": {
+  "label": "com.m1studio1.pm5bridge",
+  "loaded": true,
+  "pid": 80448,
+  "last_exit": 0
+ },
+ "http": [
+  {
+   "error": "[Errno 61] Connection refused",
+   "seconds": 0.029531874999999985
+  },
+  {
+   "error": "[Errno 61] Connection refused",
+   "seconds": 0.009186957999999912
+  },
+  {
+   "error": "[Errno 61] Connection refused",
+   "seconds": 0.0027439170000000956
+  },
+  {
+   "error": "[Errno 61] Connection refused",
+   "seconds": 0.004173749999999643
+  },
+  {
+   "error": "[Errno 61] Connection refused",
+   "seconds": 0.010117790999999876
+  }
+ ],
+ "feed": {
+  "status": null,
+  "error": "[Errno 61] Connection refused",
+  "messages": []
+ },
+ "tracker": {
+  "exists": true,
+  "last_row": "2026-12-21T12:58:09-08:00",
+  "remote": {
+   "ok": true,
+   "error": null
+  }
+ },
+ "slack": {
+  "ok": true,
+  "error": null
+ },
+ "hub": {
+  "status": 200,
+  "json": {
+   "capture": true,
+   "keep": "none",
+   "views": {
+    "side": {
+     "connected": false,
+     "clock_offset_ms": null,
+     "clock_rtt_ms": null,
+     "clock_jitter_ms": null,
+     "clock_ok": false,
+     "fps": 0.0,
+     "ignored_frames": 0,
+     "capture_delay": null,
+     "codec": null,
+     "recording": false,
+     "frames": 0,
+     "dropped_by_live_model": 0,
+     "live_error": null
+    },
+    "front45": {
+     "connected": false,
+     "clock_offset_ms": null,
+     "clock_rtt_ms": null,
+     "clock_jitter_ms": null,
+     "clock_ok": false,
+     "fps": 0.0,
+     "ignored_frames": 0,
+     "capture_delay": null,
+     "codec": null,
+     "recording": false,
+     "frames": 0,
+     "dropped_by_live_model": 0,
+     "live_error": null
+    }
+   },
+   "load_average": [
+    353.00341796875,
+    501.78857421875,
+    433.33544921875
+   ]
+  }
+ },
+ "loopback": {
+  "bridge": false,
+  "owner": "speech-to-speech (pid 831)",
+  "answer": 404
+ },
+ "db": {
+  "newest": {
+   "session_id": 38,
+   "t": 1797924782.947967,
+   "stroke_count": 214
+  },
+  "row_log": [
+   {
+    "session_id": 36,
+    "mark": 1,
+    "ts": "2026-12-21T12:58:09-08:00",
+    "state": "logged",
+    "attempts": 1,
+    "note": null
+   },
+   {
+    "session_id": 35,
+    "mark": 2,
+    "ts": "2026-12-21T00:58:12-08:00",
+    "state": "logged",
+    "attempts": 1,
+    "note": null
+   },
+   {
+    "session_id": 35,
+    "mark": 1,
+    "ts": "2026-12-21T00:32:18-08:00",
+    "state": "logged",
+    "attempts": 1,
+    "note": null
+   },
+   {
+    "session_id": 34,
+    "mark": 1,
+    "ts": "2026-12-19T12:25:28-08:00",
+    "state": "logged",
+    "attempts": 1,
+    "note": null
+   },
+   {
+    "session_id": 32,
+    "mark": 1,
+    "ts": "2026-12-19T11:26:36-08:00",
+    "state": "logged",
+    "attempts": 1,
+    "note": null
+   }
+  ]
+ },
+ "now": 1797924792.110701,
+ "load": {
+  "one_minute": 340.8310546875,
+  "cores": 10
+ },
+ "public": null
+}
