@@ -558,6 +558,11 @@ def check_db(r):
     return OK, f"newest stroke {newest['stroke_count']} written {_ago(r['now'] - newest['t'])}"
 
 
+def _tailscaled_throttled(r):
+    daemon = (r.get("tailnet") or {}).get("tailscaled")
+    return daemon is not None and daemon["spawn_type"] not in (None, INTERACTIVE)
+
+
 def check_tailnet(r):
     tn = r.get("tailnet")
     if tn is None:
@@ -565,12 +570,14 @@ def check_tailnet(r):
     daemon = tn["tailscaled"]
     if daemon is None and not tn["tailnet_ms"]:
         return SKIP, "not checked: no tailnet address and no tailscaled launch daemon here"
-    throttled = daemon is not None and daemon["spawn_type"] not in (None, INTERACTIVE)
+    throttled = _tailscaled_throttled(r)
     prio = f" at priority {daemon['priority']}" if daemon and daemon.get("priority") is not None else ""
     if throttled:
         kind = f"tailscaled runs as a throttled launchd {daemon['spawn_type'].split(' (')[0]}{prio}"
+    elif daemon and daemon["spawn_type"] == INTERACTIVE:
+        kind = f"tailscaled runs as an interactive launchd job{prio}"
     else:
-        kind = f"tailscaled runs as {daemon['spawn_type'] or 'a launchd daemon'}{prio}" if daemon else "tailscaled"
+        kind = f"tailscaled runs as a launchd daemon{prio}" if daemon else "tailscaled"
     trips = [ms for ms in tn["tailnet_ms"] if ms is not None]
     lan = [ms for ms in tn["lan_ms"] if ms is not None]
     lost = len(tn["tailnet_ms"]) - len(trips)
@@ -581,10 +588,10 @@ def check_tailnet(r):
             held += f" ({max(lan):.0f} ms on the LAN address" + (
                 ", so the delay is tailscaled's)" if max(lan) < TAILNET_SLOW_MS else ", so this computer itself is behind)")
         detail = f"{held}, and camera frames and the feed wait as long"
-        return FAIL, detail + (f"; {kind}: {FIX_TAILSCALED}" if throttled else "")
+        return FAIL, detail + (f"; {kind} (see the note for the fix)" if throttled else "")
     upto = f"round trips through it take up to {max(trips):.0f} ms" if trips else "no round trips measured"
     if throttled:
-        return WARN, f"{kind}, so under load camera frames and the feed wait for it ({upto} now): {FIX_TAILSCALED}"
+        return WARN, f"{kind}, so under load camera frames and the feed wait for it ({upto} now; see the note for the fix)"
     return OK, f"{kind}; {upto}"
 
 
@@ -691,6 +698,11 @@ def diagnose(r, names):
     if lb.get("bridge") is False and lb.get("owner"):
         notes.append(f"127.0.0.1:{BRIDGE_PORT} is {lb['owner']}, not the bridge: anything on this computer "
                      f"that uses localhost:{BRIDGE_PORT} misses the bridge")
+    if _tailscaled_throttled(r):
+        # A note, not the tailnet line: the summary line ends its detail with a period, which a
+        # copied command would take along.
+        notes.append(f"to run tailscaled at the normal priority, between rows (the tailnet drops for a few "
+                     f"seconds): {FIX_TAILSCALED}")
     if _overloaded(r):
         notes.append(f"this computer's load is {r['load']['one_minute']:.0f} on {r['load']['cores']} cores, "
                      "so the bridge can fall behind during a row")

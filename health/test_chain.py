@@ -141,7 +141,8 @@ class Tailnet(unittest.TestCase):
     launchd daemon and crew work pushed the load past 500; the ask was to keep them within a
     few hundred milliseconds, so row health names tailscaled when it is the slow link and
     when its plist has lost ProcessType Interactive. Readings recorded on the bridge's
-    computer at load 700 to 1,000 (fixtures/tailnet-*.json, launchctl-*.txt)."""
+    computer at load 700 to 1,000 (fixtures/tailnet-*.json, launchctl-*.txt): throttled-*
+    before tailscaled-interactive.sh ran, interactive-loaded after it."""
 
     def with_tailnet(self, name):
         r = fixture("readings-healthy.json")
@@ -149,21 +150,30 @@ class Tailnet(unittest.TestCase):
         return r
 
     def test_tailscaled_holding_round_trips_up_is_named_as_the_tailnet_not_the_bridge(self):
-        got, line, _ = verdicts(self.with_tailnet("tailnet-throttled-held.json"))
+        got, line, notes = verdicts(self.with_tailnet("tailnet-throttled-held.json"))
         self.assertEqual(got["tailnet"], (chain.FAIL, (
             "a round trip through tailscaled took up to 451 ms (28 ms on the LAN address, so the delay is "
             "tailscaled's), and camera frames and the feed wait as long; tailscaled runs as a throttled launchd "
-            "daemon at priority 20: " + chain.FIX_TAILSCALED)))
+            "daemon at priority 20 (see the note for the fix)")))
         self.assertEqual(got["bridge"], (chain.WARN, (
             "answers took up to 1.9 s, but over a tailnet that is late itself (see tailnet)")))
         self.assertTrue(line.startswith("Broken: tailnet. A round trip through tailscaled"), line)
+        # The fix sits in a note: the summary line ends with a period a copied command would keep.
+        self.assertIn("to run tailscaled at the normal priority, between rows (the tailnet drops for a few "
+                      "seconds): " + chain.FIX_TAILSCALED, notes)
 
     def test_a_throttled_tailscaled_is_named_while_the_tailnet_is_still_quick(self):
         got, line, _ = verdicts(self.with_tailnet("tailnet-throttled-quiet.json"))
         self.assertEqual(got["tailnet"], (chain.WARN, (
             "tailscaled runs as a throttled launchd daemon at priority 20, so under load camera frames and the "
-            "feed wait for it (round trips through it take up to 7 ms now): " + chain.FIX_TAILSCALED)))
+            "feed wait for it (round trips through it take up to 7 ms now; see the note for the fix)")))
         self.assertEqual(line, "All links OK. Check: tailnet, camera hub.")
+
+    def test_an_interactive_tailscaled_under_load_reads_ok_with_no_fix(self):
+        got, _, notes = verdicts(self.with_tailnet("tailnet-interactive-loaded.json"))
+        self.assertEqual(got["tailnet"], (chain.OK, (
+            "tailscaled runs as an interactive launchd job at priority 31; round trips through it take up to 14 ms")))
+        self.assertFalse([n for n in notes if "tailscaled" in n], notes)
 
     def test_reads_tailscaleds_class_from_launchctl(self):
         with open(os.path.join(HERE, "fixtures", "launchctl-tailscaled-daemon.txt"), encoding="utf-8") as f:
