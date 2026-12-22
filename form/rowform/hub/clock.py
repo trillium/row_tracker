@@ -1,4 +1,4 @@
-"""Maps a camera page's clock onto mini1's clock.
+"""Maps a camera page's clock onto the hub's clock.
 
 A page pings the hub and reports, for each round trip, when it sent the ping
 (c0), when the hub answered (s, hub time) and when the answer arrived (c1), all

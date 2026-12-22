@@ -15,7 +15,7 @@ from rowform.hub.protocol import H264_KEY, JPEG, ProtocolError, pack, unpack
 from rowform.hub.spool import Paths, SpoolWriter, apply_retention, read_spool, write_meta
 from rowform.hub.protocol import Frame
 
-PAGE_BEHIND_HUB_MS = 1234.5  # the page's clock reads this much less than mini1's
+PAGE_BEHIND_HUB_MS = 1234.5  # the page's clock reads this much less than the hub's
 
 
 def ping(clock: ClockSync, t: float, out_ms: float, back_ms: float) -> None:
