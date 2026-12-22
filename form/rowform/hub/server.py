@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -19,7 +20,8 @@ from aiohttp import WSMsgType, web
 
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
-from .pipeline import Recording, pending, start_rescore
+from . import webpose
+from .pipeline import Recording, page_landmarks, pending, start_rescore
 from .protocol import VIEWS, ProtocolError, unpack
 from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 
@@ -30,6 +32,17 @@ TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
 DRAIN_S = 0.02  # how often the live processes' poses are read: at most this much is added to the overlay's lag
+# A page that says it reads the pose itself gets this long, from when it said so or the cameras came on,
+# to send its first landmarks (loading the model in the browser), and is then read by the hub's own model
+# whenever its landmarks stop for POSE_STALL_S while its frames keep coming.
+POSE_LOAD_GRACE_S = 15.0
+POSE_STALL_S = 2.0
+PAGE_POSE_KEYS = ("source", "delegate", "per_second", "latency_ms", "latency_p95_ms", "infer_ms", "reason")
+
+
+def page_version() -> str:
+    """Names the camera page's current text; a page showing another version reloads itself."""
+    return hashlib.sha256(PAGE.read_bytes()).hexdigest()[:12]
 
 
 @dataclass
@@ -43,6 +56,11 @@ class Client:
     frame_bytes: deque = field(default_factory=lambda: deque(maxlen=150))
     ignored: int = 0
     delay: dict = field(default_factory=dict)  # the page's own report of camera-to-stamp delay
+    pose: str = "hub"  # who the page says reads its pose: "browser" (itself) or "hub"
+    pose_since: float = field(default_factory=time.monotonic)
+    last_kp: float | None = None  # when the page's last landmarks arrived
+    shown_source: str | None = None  # the source the page was last told
+    page_pose: dict = field(default_factory=dict)  # the page's own report of the pose it draws
 
     def fps(self, now: float) -> float:
         recent = [t for t in self.arrivals if now - t <= 5.0]
@@ -83,6 +101,8 @@ class Hub:
 
     async def on_gate(self, on: bool) -> None:
         log.info("cameras %s", "on" if on else "off")
+        for client in self.clients.values():  # a new stretch of filming: each page's model gets its grace again
+            client.pose_since, client.last_kp = time.monotonic(), None
         await self._broadcast({"type": "capture", "on": on})
         if not on:
             await self.close_recordings()
@@ -123,6 +143,22 @@ class Hub:
                 log.exception("re-score of %s could not start", meta_path.name)
 
     # -- frames ------------------------------------------------------------
+    def pose_source(self, client: Client, now: float | None = None) -> str:
+        """Who reads this view's pose now: the page's own browser while it says so and its landmarks keep
+        coming, otherwise the hub's model."""
+        now = time.monotonic() if now is None else now
+        if client.pose != "browser":
+            return "hub"
+        if client.last_kp is not None and client.last_kp >= client.pose_since:
+            return "browser" if now - client.last_kp < POSE_STALL_S else "hub"
+        return "browser" if now - client.pose_since < POSE_LOAD_GRACE_S else "hub"
+
+    def _tell_source(self, client: Client, source: str) -> None:
+        if source != client.shown_source:
+            client.shown_source = source
+            log.info("%s pose is read by the %s", client.view, "page's browser" if source == "browser" else "hub")
+            asyncio.ensure_future(client.ws.send_json({"type": "pose_source", "source": source}))
+
     def _recording_for(self, client: Client, hub_ms: float) -> Recording:
         rec = self.recordings.get(client.view)
         if rec is None:
@@ -130,10 +166,13 @@ class Hub:
 
             def on_pose(pose, when_ms, view=client.view):
                 target = self.clients.get(view)
-                if target is not None:  # safe from any thread
-                    # lag_ms: from the page's stamp of the frame to now, both on the hub's clock.
-                    message = {"type": "pose", "pts": pose, "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
-                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
+                if target is None or not target.clock.ready or self.pose_source(target) != "hub":
+                    return
+                # t: the frame's stamp back on the page's clock, so the page can time this pose itself.
+                # lag_ms: from that stamp to now, both on the hub's clock.
+                message = {"type": "pose", "pts": pose, "t": round(when_ms - target.clock.offset_ms, 1),
+                           "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
+                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
@@ -153,14 +192,38 @@ class Hub:
         frame.capture_ms = client.clock.to_hub(frame.capture_ms)
         client.transit_ms.append(time.time() * 1000.0 - frame.capture_ms)
         client.frame_bytes.append(len(frame.payload))
-        self._recording_for(client, frame.capture_ms).feed(frame)
+        source = self.pose_source(client)
+        self._tell_source(client, source)
+        self._recording_for(client, frame.capture_ms).feed(frame, live=source == "hub")
+
+    def accept_landmarks(self, client: Client, data: dict) -> None:
+        """One frame's landmarks from the page's own pose model, stamped like its frame."""
+        if not self.gate.on or not client.clock.ready:
+            return
+        width, height = int(data["w"]), int(data["h"])
+        landmarks = page_landmarks(data["lm"], data.get("wl"), width, height)
+        capture_ms = client.clock.to_hub(float(data["t"]))
+        self._recording_for(client, capture_ms).add_pose(capture_ms, (height, width), landmarks)
+        client.last_kp = time.monotonic()
 
     # -- http --------------------------------------------------------------
     async def camera_page(self, request: web.Request) -> web.Response:
         if request.query.get("view") not in VIEWS:
             raise web.HTTPBadRequest(text=f"view must be one of: {', '.join(VIEWS)}")
-        return web.Response(body=PAGE.read_bytes(), content_type="text/html",
-                            headers={"Cache-Control": "no-store"})
+        body = PAGE.read_bytes()
+        body = body.replace(b"__PAGE_VERSION__", page_version().encode())
+        body = body.replace(b"__POSE_BASE__", f"/pose/{webpose.VERSION}/".encode())
+        return web.Response(body=body, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    async def pose_asset(self, request: web.Request) -> web.StreamResponse:
+        """The browser pose model's files; the path names the package version, so a page may keep them."""
+        if request.match_info["version"] != webpose.VERSION:
+            raise web.HTTPNotFound()
+        found = await asyncio.get_running_loop().run_in_executor(None, webpose.asset, request.match_info["name"])
+        if found is None:
+            raise web.HTTPNotFound()
+        path, content_type = found
+        return web.FileResponse(path, headers={"Content-Type": content_type, "Cache-Control": "max-age=604800"})
 
     async def socket(self, request: web.Request) -> web.StreamResponse:
         view = request.query.get("view")
@@ -177,6 +240,7 @@ class Hub:
         if previous is not None:
             await previous.ws.close(message=b"another page took this view")
         await ws.send_json({"type": "capture", "on": self.gate.on})
+        await ws.send_json({"type": "page", "version": page_version()})
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -196,6 +260,16 @@ class Hub:
                 await client.ws.send_json({"type": "pong", "c0": float(data["c0"]), "s": time.time() * 1000.0})
             elif kind == "sample":
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
+            elif kind == "kp":
+                self.accept_landmarks(client, data)
+            elif kind == "pose_source":
+                if data["source"] in ("browser", "hub"):
+                    if data["source"] != client.pose:
+                        client.pose_since = time.monotonic()
+                    client.pose = data["source"]
+                    client.page_pose = {"source": data["source"], "reason": str(data.get("reason") or "")}
+            elif kind == "posestats":
+                client.page_pose = {k: data[k] for k in PAGE_POSE_KEYS if isinstance(data.get(k), (int, float, str))}
             elif kind == "delay":
                 client.delay = {"ms": None if data["ms"] is None else float(data["ms"]), "basis": str(data["basis"])}
                 if data.get("encode_ms") is not None:  # pages from before the encoder was timed leave it out
@@ -230,7 +304,11 @@ class Hub:
                 "frames": rec.frames if rec else 0,
                 "dropped_by_live_model": rec.dropped if rec else 0,
                 "live_error": rec.live_error if rec else None,
-                "live": rec.live_stats if rec else None,
+                "live": rec.live_stats if rec else None,  # the hub's own model, when it reads this view
+                "pose_source": self.pose_source(c) if c else None,
+                # landmarks as they reach the hub, from whichever source: rate, and delay after capture
+                "pose": rec.meter.reading() if rec else None,
+                "page_pose": c.page_pose if c else None,
             }
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
                                   "load_average": os.getloadavg()})
@@ -240,6 +318,7 @@ class Hub:
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
         app.router.add_get("/api/status", self.status)
+        app.router.add_get("/pose/{version}/{name}", self.pose_asset)
         return app
 
 
@@ -292,6 +371,14 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
             log.error("no HTTPS port yet: %s. Run `row form hub cert` once; a page cannot use a camera over plain http.", exc)
 
     await hub.start()
+
+    def fetch_web_pose() -> None:
+        try:
+            webpose.ensure()
+        except Exception as exc:  # the pages then read no pose themselves, and the hub's model reads it
+            log.error("cannot serve the pose model to the camera pages: %s", exc)
+
+    asyncio.get_running_loop().run_in_executor(None, fetch_web_pose)
     watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate)
     await watcher.start()
     reloaded = time.monotonic()

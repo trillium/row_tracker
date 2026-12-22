@@ -1,15 +1,19 @@
 """One camera's pose pipeline: live with the full model, then re-scored with the heavy one.
 
-Live, each camera has its own process (MediaPipe holds a core while it works,
-and a crash there must not stop the other camera or the clock). The parent
-spools every frame it receives, even those the live process was too busy for,
-so the re-score after the row sees the whole film.
+Live, a view's landmarks come from one of two places. Normally the camera page
+runs the pose model in its own browser and sends the landmarks with each
+frame's stamp (`Recording.add_pose`). Otherwise the hub runs it: each camera has
+its own process (MediaPipe holds a core while it works, and a crash there must
+not stop the other camera or the clock), started on the first frame it is given.
+Either way the parent keeps the one live track of the view, and spools every
+frame it receives, even those no live model read, so the re-score after the row
+sees the whole film.
 
-The live process always runs the model on the newest picture it has: when the
-model falls behind, it decodes the pictures that piled up (each H.264 picture
-needs the one before) and skips the model on all but the last, so the pose a
-page draws is never more than one model run old. The live track then has gaps,
-which the re-score fills.
+The hub's live process always runs the model on the newest picture it has: when
+the model falls behind, it decodes the pictures that piled up (each H.264
+picture needs the one before) and skips the model on all but the last, so the
+pose a page draws is never more than one model run old. The live track then has
+gaps, which the re-score fills.
 """
 
 from __future__ import annotations
@@ -22,12 +26,13 @@ import socket
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
-from ..track import JOINT_NAMES, TrackBuilder, write_csv
+from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
 from .video import FrameDecoder
@@ -63,12 +68,19 @@ class TrackSink:
             self._builder = TrackBuilder(w, h, meta)
         self._builder.add((capture_ms - self.t0_ms) / 1000.0, landmarks)
 
-    def write(self, path: Path) -> bool:
+    def write(self, path: Path, **meta: str) -> bool:
         if self._builder is None or len(self._builder) == 0:
             return False
+        track = self._builder.build()
+        # Landmarks from the browser and from the hub's own model can arrive out of order when a view
+        # switches between them mid-row (the hub's model may still be reading frames it queued earlier).
+        order = np.argsort(track.t, kind="stable")
+        order = order[np.concatenate(([True], np.diff(track.t[order]) > 0))]
+        track = PoseTrack(track.t[order], track.xy[order], track.vis[order], track.world[order],
+                          track.width, track.height, {**track.meta, **meta})
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".part")
-        write_csv(self._builder.build(), tmp)
+        write_csv(track, tmp)
         os.replace(tmp, path)  # a reader never sees a half-written track
         return True
 
@@ -140,11 +152,49 @@ class LiveStats:
         return out
 
 
-def live_worker(inq, outq, view: str, t0_ms: float, track_path: str, model: str) -> None:
-    """The live process: decode, run the pose model on the newest picture, keep the track, write it when told to stop."""
+def page_landmarks(points: list, world: list | None, width: int, height: int) -> np.ndarray | None:
+    """A page's landmarks as a track row: (J, 6) of x, y in pixels, visibility, world x, y, z.
+
+    `points` holds MediaPipe's 33 pose landmarks as flat x, y, z, visibility (x and y are fractions of
+    the frame), `world` their 33 world x, y, z in metres; the empty list means nobody was seen."""
+    if not points:
+        return None
+    pts = np.asarray(points, dtype=float).reshape(33, 4)
+    wl = np.asarray(world, dtype=float).reshape(33, 3) if world else np.full((33, 3), np.nan)
+    idx = [JOINTS[name] for name in JOINT_NAMES]
+    out = np.empty((len(JOINT_NAMES), 6))
+    out[:, 0] = pts[idx, 0] * width
+    out[:, 1] = pts[idx, 1] * height
+    out[:, 2] = pts[idx, 3]
+    out[:, 3:6] = wl[idx]
+    return out
+
+
+class PoseMeter:
+    """A view's landmarks as they reach the hub: how many a second, and how long after the frame's capture."""
+
+    def __init__(self, window_s: float = 5.0):
+        self.window_s = window_s
+        self._seen: deque[tuple[float, float]] = deque(maxlen=1000)  # (monotonic s, latency ms)
+
+    def add(self, latency_ms: float, now: float | None = None) -> None:
+        self._seen.append((time.monotonic() if now is None else now, latency_ms))
+
+    def reading(self, now: float | None = None) -> dict | None:
+        now = time.monotonic() if now is None else now
+        recent = [lat for t, lat in self._seen if now - t <= self.window_s]
+        if not recent:
+            return None
+        p50, p95 = np.percentile(recent, [50, 95])
+        return {"per_second": round(len(recent) / self.window_s, 1), "latency_ms": round(float(p50)),
+                "latency_p95_ms": round(float(p95))}
+
+
+def live_worker(inq, outq, t0_ms: float, model: str) -> None:
+    """The hub's live process: decode, run the pose model on the newest picture, hand its landmarks to the parent."""
     from ..pose import PoseExtractor
 
-    decoder, sink = FrameDecoder(), TrackSink(view, t0_ms, model)
+    decoder = FrameDecoder()
     try:
         extractor = PoseExtractor(model)
     except Exception as exc:  # the parent must hear why there is no live pose
@@ -182,16 +232,13 @@ def live_worker(inq, outq, view: str, t0_ms: float, track_path: str, model: str)
                 t = time.perf_counter()
                 lm = extractor.process((when - t0_ms) / 1000.0, image)
                 stats.model_ms.append((time.perf_counter() - t) * 1000.0)
-                sink.add(when, image.shape, lm)
                 stats.runs += 1
                 stats.detected += lm is not None
                 stats.height, stats.width = image.shape[:2]
                 stats.lag_ms.append(time.time() * 1000.0 - when)
-                outq.put(("pose", when, preview_pose(lm, image.shape)))
+                outq.put(("lm", when, image.shape[:2], lm))
             if stats.due() or stop:
                 outq.put(("stats", stats.report()))
-    wrote = sink.write(Path(track_path))
-    outq.put(("done", len(sink) if wrote else 0))
 
 
 class Recording:
@@ -205,19 +252,30 @@ class Recording:
         self.dropped = 0
         self.live_error: str | None = None
         self.live_stats: dict | None = None
-        self._need_key = False
+        self.meter = PoseMeter()
+        self._sources: set[str] = set()
+        self._sink = TrackSink(view, started_ms, model)
+        self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
+        self._proc = None
         self._spool = SpoolWriter(self.paths)
         write_meta(self.paths, view=view, started_ms=started_ms, state="recording", live_model=model)
+
+    def _start_live(self) -> None:
         ctx = mp.get_context("spawn")
         self._in, self._out = ctx.Queue(LIVE_QUEUE), ctx.Queue()
-        self._proc = ctx.Process(target=live_worker, daemon=True,
-                                 args=(self._in, self._out, view, started_ms, str(self.paths.track), model))
+        self._proc = ctx.Process(target=live_worker, daemon=True, args=(self._in, self._out, self.started_ms, self.model))
         self._proc.start()
 
-    def feed(self, frame: Frame) -> None:
-        """frame.capture_ms is hub time. The spool gets it whatever the live model can keep up with."""
+    def feed(self, frame: Frame, live: bool = True) -> None:
+        """frame.capture_ms is hub time. The spool gets every frame; the hub's own model reads it only when
+        `live` (the page is not reading the pose itself) and it can keep up."""
         self._spool.write(frame)
         self.frames += 1
+        if not live:
+            self._need_key = True  # whatever the hub's model reads next must start a new picture group
+            return
+        if self._proc is None:
+            self._start_live()
         if self._need_key and frame.kind == H264_DELTA:
             self.dropped += 1
             return
@@ -235,19 +293,30 @@ class Recording:
         """The page restarted its encoder: the next picture starts a new stream for the decoder."""
         self._need_key = True
 
+    def add_pose(self, capture_ms: float, shape: tuple, landmarks: np.ndarray | None, source: str = "browser",
+                 now_ms: float | None = None) -> None:
+        """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time."""
+        self._sink.add(capture_ms, shape, landmarks)
+        self._sources.add(source)
+        self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
+
     def drain(self, forward: bool = True) -> None:
-        """Reads what the live process has said; the hub calls it many times a second.
+        """Reads what the hub's live process has said; the hub calls it many times a second.
 
         Only the newest pose of what piled up goes on: an older one would be drawn and replaced at once.
         finish() runs on a worker thread and drains without forwarding: a preview
         pose has nobody left to see it, and the hub's callback belongs to its event loop."""
+        if self._proc is None:
+            return
         newest = None
         while True:
             try:
                 msg = self._out.get_nowait()
             except queue.Empty:
                 break
-            if msg[0] == "pose":
+            if msg[0] == "lm":
+                _, when, shape, lm = msg
+                self.add_pose(when, shape, lm, source="hub")
                 newest = msg
             elif msg[0] == "stats":
                 self.live_stats = msg[1]
@@ -255,21 +324,26 @@ class Recording:
                 self.live_error = msg[1]
                 log.error("%s live pose failed: %s", self.view, msg[1])
         if newest is not None and forward and self.on_pose:
-            _, when, pose = newest
-            self.on_pose(pose, when)
+            _, when, shape, lm = newest
+            self.on_pose(preview_pose(lm, shape), when)
 
     def finish(self, timeout: float = 120.0) -> bool:
-        """Stops the live process and writes the live track; the spool stays for the re-score."""
+        """Stops the hub's live process, if it ran, and writes the live track; the spool stays for the re-score."""
         self._spool.close()
-        try:
-            self._in.put(("stop",), timeout=5)
-        except queue.Full:
-            self._proc.terminate()
-        self._proc.join(timeout)
-        if self._proc.is_alive():
-            self._proc.terminate()
-        self.drain(forward=False)
-        ok = self.paths.track.exists()
+        if self._proc is not None:
+            try:
+                self._in.put(("stop",), timeout=5)
+            except queue.Full:
+                self._proc.terminate()
+            # Drain while waiting: a child cannot exit while its landmarks still fill the pipe to us.
+            deadline = time.monotonic() + timeout
+            while self._proc.is_alive() and time.monotonic() < deadline:
+                self.drain(forward=False)
+                self._proc.join(0.1)
+            if self._proc.is_alive():
+                self._proc.terminate()
+            self.drain(forward=False)
+        ok = self._sink.write(self.paths.track, pose_source="+".join(sorted(self._sources)))
         write_meta(self.paths, state="pending", ended_ms=time.time() * 1000, frames=self.frames,
                    dropped=self.dropped, live_track=ok)
         return ok

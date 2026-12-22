@@ -1,29 +1,37 @@
 """The pose pipeline on real encoded video: a live full-model track, a heavy re-score from the stream after
 the row, the hub's absolute time and the view in the track, and the video deleted after the re-score when
-retention is none. Live, the model runs on the newest picture, so the overlay a camera page draws never waits
-behind a backlog (a page's pose was 20 s to minutes old when the model fell behind).
+retention is none. Live, the hub's model runs on the newest picture, so the overlay a camera page draws never
+waits behind a backlog (a page's pose was 20 s to minutes old when the model fell behind). A view whose page's
+browser reads the pose keeps the page's landmarks as its live track.
 
 The pictures are rendered here (a moving figure on a plain wall, encoded by libx264 the way a browser
 encoder's Annex B output arrives): there is no camera in the tests."""
 
 import io
+import json
+import multiprocessing as mp
 import queue
 import socket
+import tarfile
 import time
+from pathlib import Path
 
 import av
 import numpy as np
 import pytest
 
-from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, rescore
+from rowform.hub import webpose
+from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from rowform.hub.spool import read_meta
 from rowform.hub.video import FrameDecoder
-from rowform.track import read_csv
+from rowform.track import JOINT_NAMES, read_csv
 
 T0_MS = 1_800_000_000_000.0
 FPS = 30
 W, H = 640, 360
+# Landmark messages a camera page sent while Chrome read the Navy rowing video (fixtures/README.md).
+KP = [json.loads(line) for line in (Path(__file__).parent / "fixtures" / "navy-browser-kp.jsonl").read_text().splitlines()]
 
 
 def picture(i: int) -> np.ndarray:
@@ -118,21 +126,19 @@ def test_a_reset_drops_what_came_before_it_and_a_stop_ends_the_backlog(stream):
     assert reset and stop
 
 
-def test_the_live_model_runs_on_the_newest_picture_of_a_backlog(tmp_path, stream):
+def test_the_live_model_runs_on_the_newest_picture_of_a_backlog(stream):
     """The overlay's lag: a page sees the pose of the newest picture, not one queued seconds earlier."""
     inq, outq = queue.Queue(), queue.Queue()
     for i, (kind, payload) in enumerate(stream):
         inq.put(("frame", kind, T0_MS + i * 1000 / FPS, time.time() * 1000.0, payload))
     inq.put(("stop",))
-    live_worker(inq, outq, "side", T0_MS, str(tmp_path / "side.pose.csv"), "full")
+    live_worker(inq, outq, T0_MS, "full")
     said = []
     while not outq.empty():
         said.append(outq.get())
-    assert [m[1] for m in said if m[0] == "pose"] == [T0_MS + 59 * 1000 / FPS]  # one model run, on the last picture
+    assert [m[1] for m in said if m[0] == "lm"] == [T0_MS + 59 * 1000 / FPS]  # one model run, on the last picture
     (stats,) = [m[1] for m in said if m[0] == "stats"]
     assert stats["received"] == 60 and stats["skipped"] == 59 and stats["model_fps"] > 0
-    track = read_csv(tmp_path / "side.pose.csv")
-    assert len(track) == 1 and track.t[0] == pytest.approx(59 / FPS, abs=0.001)
 
 
 def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
@@ -192,3 +198,64 @@ def test_a_track_names_the_computer_whose_clock_stamped_it(tmp_path, monkeypatch
     sink.add(T0_MS, (H, W, 3), None)
     assert sink.write(tmp_path / "side.pose.csv")
     assert read_csv(tmp_path / "side.pose.csv").meta["clock"] == "m1studio1"
+
+
+# -- the pose read in the page's own browser ------------------------------------
+def test_a_pages_landmarks_become_a_track_row_in_pixels():
+    first = KP[0]  # left shoulder (MediaPipe landmark 11): x 0.288, y 0.2793 of 1280x720, visibility 0.9995
+    row = page_landmarks(first["lm"], first["wl"], first["w"], first["h"])
+    assert row[JOINT_NAMES.index("left_shoulder")] == pytest.approx([368.64, 201.096, 0.9995, -0.0093, -0.4409, 0.1443])
+    assert row[JOINT_NAMES.index("right_heel")][:3] == pytest.approx([663.808, 523.152, 0.9632])  # landmark 30
+    assert page_landmarks([], [], first["w"], first["h"]) is None  # nobody in the picture
+
+
+def browser_landmarks(i):
+    return page_landmarks(KP[i]["lm"], KP[i]["wl"], KP[i]["w"], KP[i]["h"])
+
+
+def test_a_row_read_in_the_browser_is_the_live_track_and_the_hubs_model_never_starts(tmp_path, stream):
+    rec = Recording("side", T0_MS, tmp_path, model="full")
+    for i, (kind, payload) in enumerate(stream[:30]):
+        t = T0_MS + i * 1000 / FPS
+        rec.feed(Frame(kind, t, payload), live=False)
+        rec.add_pose(t, (720, 1280), browser_landmarks(i))
+    assert mp.active_children() == []  # no pose process of the hub's
+    assert rec.finish(timeout=60)
+    track = read_csv(rec.paths.track)
+    assert track.meta["pose_source"] == "browser" and len(track) == 30
+    assert track.joint("left_shoulder")[0] == pytest.approx([368.6, 201.1])  # KP[0]'s, in pixels
+    assert rec.paths.spool.exists()  # the film stays for the heavy re-score after the row
+
+
+def test_a_row_whose_page_takes_over_from_the_hub_keeps_one_track_in_time_order(tmp_path, stream):
+    """The page's model was still loading when filming began, so the hub's model read the first second; the
+    hub's landmarks for those frames reach the track after the page's for the frames that follow."""
+    rec = Recording("front45", T0_MS, tmp_path, model="full")
+    for i, (kind, payload) in enumerate(stream):
+        t = T0_MS + i * 1000 / FPS
+        if i < 30:
+            rec.feed(Frame(kind, t, payload), live=True)
+        else:
+            rec.feed(Frame(kind, t, payload), live=False)
+            rec.add_pose(t, (H, W), page_landmarks(KP[i - 30]["lm"], KP[i - 30]["wl"], W, H))
+    assert rec.finish(timeout=180)
+    track = read_csv(rec.paths.track)
+    assert track.meta["pose_source"] == "browser+hub"
+    # The hub's model skips to the newest picture of what piled up, so it read some of its 30 frames, the last always.
+    assert 30 < len(track) <= 60
+    assert track.t[-31] == pytest.approx(29 / FPS, abs=0.001) and track.t[-30] == pytest.approx(30 / FPS, abs=0.001)
+    assert (track.t[1:] > track.t[:-1]).all()
+
+
+def test_a_package_that_does_not_match_its_published_hash_is_refused(tmp_path):
+    """The hub serves this package's JavaScript to the camera pages, so an altered copy must never land."""
+    blob = io.BytesIO()
+    with tarfile.open(fileobj=blob, mode="w:gz") as tar:
+        for member, _ in webpose.FILES.values():
+            data = b"export const PoseLandmarker = null;"
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    with pytest.raises(ValueError, match="integrity"):
+        webpose.unpack(blob.getvalue(), tmp_path / "web")
+    assert not (tmp_path / "web").exists()

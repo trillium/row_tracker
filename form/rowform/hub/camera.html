@@ -46,6 +46,52 @@ function pack(kind, t, bytes) {
   return out;
 }
 
+// The pose model in this browser (the pose worker, over posePort) reads the newest frame whenever it is
+// free; its landmarks are drawn here and sent to the hub, which then runs no model of its own for this view.
+// Without it (?pose=hub, no model, or it failed) the hub reads the frames and sends back its pose.
+const POSE_STALL_MS = 5000;  // a frame unanswered this long means the model has stopped
+let posePort = null, poseState = 'off', poseReason = '', poseDelegate = null, poseBusy = false, poseSentAt = 0;
+let seen = [], inferMs = [];  // [when drawn, ms after capture, source] for the poses of the last 5 s
+const poseDeclared = () => (poseState === 'loading' || poseState === 'ready') ? 'browser' : 'hub';
+function declarePose() {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'pose_source', source: poseDeclared(), reason: poseReason }));
+  say({ type: 'posestate', state: poseState, delegate: poseDelegate, reason: poseReason });
+}
+function poseFailed(reason) {
+  if (poseState === 'failed') return;
+  poseState = 'failed'; poseReason = reason; poseBusy = false;
+  declarePose();
+}
+function noteDrawn(source, lateMs) { seen.push([epoch(), lateMs, source]); }
+function poseStats() {
+  const now = epoch();
+  while (seen.length && now - seen[0][0] > 5000) seen.shift();
+  if (!seen.length) return null;
+  const source = seen[seen.length - 1][2];
+  const late = seen.filter((s) => s[2] === source).map((s) => s[1]).sort((a, b) => a - b);
+  const at = (q) => Math.round(late[Math.min(late.length - 1, Math.floor(q * late.length))]);
+  const infer = source === 'browser' && inferMs.length ? Math.round(inferMs.reduce((a, b) => a + b, 0) / inferMs.length) : null;
+  return { type: 'posestats', source, delegate: source === 'browser' ? poseDelegate : null, per_second: +(late.length / 5).toFixed(1),
+           latency_ms: at(0.5), latency_p95_ms: at(0.95), infer_ms: infer, reason: source === 'hub' ? poseReason : '' };
+}
+function onPoseWorker(e) {
+  const m = e.data;
+  if (m.type === 'ready') { poseState = 'ready'; poseDelegate = m.delegate; declarePose(); }
+  else if (m.type === 'failed') poseFailed(m.reason);
+  else if (m.type === 'kp') {
+    poseBusy = false;
+    if (poseState !== 'ready') return;
+    noteDrawn('browser', epoch() - m.t);
+    inferMs.push(m.ms); if (inferMs.length > 150) inferMs.shift();
+    if (ws && ws.readyState === 1 && capturing) ws.send(JSON.stringify({ type: 'kp', t: m.t, w: m.w, h: m.h, lm: m.lm, wl: m.wl }));
+    say({ type: 'pose', lm: m.lm, local: true });
+  }
+}
+setInterval(() => {
+  if (poseState === 'ready' && poseBusy && epoch() - poseSentAt > POSE_STALL_MS) poseFailed('the pose model in this browser stopped answering');
+  say(poseStats() || { type: 'posestats' });
+}, 1000);
+
 function connect() {
   ws = new WebSocket(url);
   ws.binaryType = 'arraybuffer';
@@ -53,6 +99,7 @@ function connect() {
     say({ type: 'link', up: true });
     for (let i = 0; i < 6; i++) setTimeout(ping, i * 250);
     ws.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', width: 0, height: 0 }));
+    declarePose();
   };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
@@ -63,7 +110,10 @@ function connect() {
       capturing = m.on; needKey = true;
       if (!m.on) stopReader();
       say({ type: 'capture', on: m.on });
-    } else if (m.type === 'pose') say(m);
+    } else if (m.type === 'pose') {
+      if (typeof m.t === 'number') noteDrawn('hub', epoch() - m.t);
+      say(m);
+    } else if (m.type === 'page') say(m);
   };
   ws.onclose = (e) => {
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
@@ -129,10 +179,17 @@ setInterval(() => {
                              encode_ms: encodeN ? encodeSum / encodeN : null }));
   }
   delaySum = 0; delayN = 0; encodeSum = 0; encodeN = 0;
+  const stats = poseStats();
+  if (stats && ws && ws.readyState === 1) ws.send(JSON.stringify(stats));
 }, 5000);
 
 async function handle(frame) {
   const t = stampOf(frame);
+  if (capturing && poseState === 'ready' && !poseBusy) {
+    const copy = frame.clone();  // shares the picture; the pose worker closes its copy
+    poseBusy = true; poseSentAt = epoch();
+    posePort.postMessage({ frame: copy, t }, [copy]);
+  }
   try {
     if (!capturing || ws.readyState !== 1 || ws.bufferedAmount > 4_000_000) { needKey = true; return; }
     if (codec === null || (codec === 'h264' && !encoder)) {
@@ -166,10 +223,65 @@ async function pump(readable) {
 
 onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'init') { url = m.url; pageOrigin = m.origin; forceJpeg = m.jpeg; connect(); }
+  if (m.type === 'init') {
+    url = m.url; pageOrigin = m.origin; forceJpeg = m.jpeg;
+    if (m.posePort) { posePort = m.posePort; posePort.onmessage = onPoseWorker; poseState = 'loading'; }
+    else poseReason = m.noPose;
+    connect();
+  }
   else if (m.type === 'readable') { basis = null; pump(m.readable); }
+  else if (m.type === 'posefail') poseFailed(m.reason);
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
+</script>
+
+<script id="pose-worker-source" type="text/js-worker">
+// A module worker: loads MediaPipe Tasks for web from the hub and reads one frame at a time on the GPU
+// (the CPU when the browser has no WebGL2), answering each with MediaPipe's 33 landmarks.
+let landmarker = null, port = null, lastTs = 0;
+const r4 = (x) => Math.round(x * 1e4) / 1e4;
+
+async function load(base) {
+  const { FilesetResolver, PoseLandmarker } = await import(base + 'vision_bundle.mjs');
+  const fileset = await FilesetResolver.forVisionTasks(base.replace(/\/$/, ''), true);
+  let error = null;
+  for (const delegate of ['GPU', 'CPU']) {
+    try {
+      landmarker = await PoseLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: base + 'pose_landmarker_full.task', delegate }, runningMode: 'VIDEO', numPoses: 1 });
+      landmarker.detectForVideo(new ImageData(256, 256), ++lastTs);  // builds the graph now, not on the first real frame
+      return delegate;
+    } catch (e) { error = e; landmarker = null; }
+  }
+  throw error;
+}
+
+function read(e) {
+  const { frame, t } = e.data;
+  const started = performance.now();
+  try {
+    lastTs = Math.max(Math.round(t), lastTs + 1);  // VIDEO mode needs rising timestamps
+    const r = landmarker.detectForVideo(frame, lastTs);
+    const lm = r.landmarks[0], wl = r.worldLandmarks[0];
+    port.postMessage({ type: 'kp', t, w: frame.displayWidth, h: frame.displayHeight, ms: performance.now() - started,
+      lm: lm ? lm.flatMap((p) => [r4(p.x), r4(p.y), r4(p.z), r4(p.visibility ?? 1)]) : [],
+      wl: wl ? wl.flatMap((p) => [r4(p.x), r4(p.y), r4(p.z)]) : [] });
+  } catch (err) {
+    port.postMessage({ type: 'failed', reason: 'the pose model in this browser failed: ' + (err && err.message || err) });
+  } finally { frame.close(); }
+}
+
+onmessage = async (e) => {
+  if (e.data.type !== 'init') return;
+  port = e.data.port;
+  try {
+    const delegate = await load(e.data.base);
+    port.onmessage = read;
+    port.postMessage({ type: 'ready', delegate });
+  } catch (err) {
+    port.postMessage({ type: 'failed', reason: 'the pose model could not load in this browser: ' + (err && err.message || err) });
+  }
+};
 </script>
 
 <script>
@@ -178,14 +290,58 @@ const $ = (id) => document.getElementById(id);
 const state = (text, cls) => { $('state').textContent = text; $('state').className = cls; };
 $('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'side view (90° right)' : view === 'front45' ? 'front-left view (45°)' : view);
 
-const worker = new Worker(URL.createObjectURL(new Blob([$('worker-source').textContent], { type: 'text/javascript' })));
+const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served
+const POSE_BASE = new URL('__POSE_BASE__', location.href).href;
+const params = new URLSearchParams(location.search);
+const blobUrl = (id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
+const worker = new Worker(blobUrl('worker-source'));
 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 // ?codec=jpeg skips the H.264 encoder, to prove the JPEG path that a browser without WebCodecs H.264 would use.
-worker.postMessage({ type: 'init', origin: performance.timeOrigin, jpeg: new URLSearchParams(location.search).get('codec') === 'jpeg',
-  url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` });
+// ?pose=hub leaves the pose to the hub's model, as before this page could read it itself.
+const init = { type: 'init', origin: performance.timeOrigin, jpeg: params.get('codec') === 'jpeg', posePort: null,
+  noPose: 'this page was opened with ?pose=hub', url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` };
+if (params.get('pose') !== 'hub') {
+  const channel = new MessageChannel();
+  try {
+    const poseWorker = new Worker(blobUrl('pose-worker-source'), { type: 'module' });
+    poseWorker.onerror = (e) => worker.postMessage({ type: 'posefail', reason: 'the pose worker failed: ' + (e.message || 'unknown error') });
+    poseWorker.postMessage({ type: 'init', base: POSE_BASE, port: channel.port2 }, [channel.port2]);
+    init.posePort = channel.port1;
+  } catch (e) { init.noPose = 'this browser could not start the pose worker: ' + e.message; }  // the hub reads the pose
+}
+worker.postMessage(init, init.posePort ? [init.posePort] : []);
 
 let stream = null, sentNow = 0, sentAt = performance.now(), fps = 0, up = false, capturing = false, pose = null;
-let poses = [];  // [arrival, lag_ms] of the last second's poses
+let localAt = 0, poseState = null;
+// MediaPipe's landmark numbers for the joints drawn (the hub's preview pose uses the same names).
+const LANDMARK = { nose: 0, left_shoulder: 11, right_shoulder: 12, left_elbow: 13, right_elbow: 14, left_wrist: 15,
+  right_wrist: 16, left_hip: 23, right_hip: 24, left_knee: 25, right_knee: 26, left_ankle: 27, right_ankle: 28,
+  left_heel: 29, right_heel: 30, left_foot_index: 31, right_foot_index: 32 };
+function named(lm) {  // flat x, y, z, visibility per landmark -> { name: [x, y] } for the joints seen well enough
+  if (!lm || !lm.length) return null;
+  const out = {};
+  for (const [name, i] of Object.entries(LANDMARK)) if (lm[i * 4 + 3] > 0.3) out[name] = [lm[i * 4], lm[i * 4 + 1]];
+  return out;
+}
+function poseLine(m) {
+  if (m && m.source) {
+    const why = poseState && poseState.reason ? ` (${poseState.reason})` : '';
+    const who = m.source === 'browser' ? `this browser (${m.delegate || '?'})` : `the camera hub${why}`;
+    const infer = m.infer_ms != null ? `, ${m.infer_ms} ms to read a frame` : '';
+    return `drawn by ${who}: ${m.per_second} per second, ${m.latency_ms} ms after capture (95%: ${m.latency_p95_ms} ms)${infer}`;
+  }
+  if (poseState && poseState.state === 'loading') return 'loading the pose model in this browser…';
+  if (poseState && poseState.state === 'ready') return `ready in this browser (${poseState.delegate})`;
+  if (poseState && poseState.reason) return `read by the camera hub: ${poseState.reason}`;
+  return '-';
+}
+function reloadForNewPage() {
+  // At most once a minute, so a page that cannot get the new version never reloads in a loop.
+  const last = Number(sessionStorage.getItem('reloaded-for-page') || 0);
+  if (Date.now() - last < 60000) return;
+  sessionStorage.setItem('reloaded-for-page', String(Date.now()));
+  location.reload();
+}
 const BONES = [['left_shoulder','right_shoulder'],['left_hip','right_hip'],['left_shoulder','left_hip'],['right_shoulder','right_hip'],
   ['left_shoulder','left_elbow'],['left_elbow','left_wrist'],['right_shoulder','right_elbow'],['right_elbow','right_wrist'],
   ['left_hip','left_knee'],['left_knee','left_ankle'],['right_hip','right_knee'],['right_knee','right_ankle'],
@@ -236,19 +392,20 @@ function draw() {
   }
   for (const p of Object.values(pose)) { g.beginPath(); g.arc(...at(p), 4, 0, 7); g.fill(); }
 }
-function showPoseRate() {
-  const now = performance.now();
-  poses = poses.filter(([t]) => now - t <= 1000);
-  if (!poses.length) { $('pose').textContent = capturing ? 'none in the last second' : '-'; return; }
-  const lags = poses.map(([, l]) => l).filter((l) => l != null).sort((a, b) => a - b);
-  $('pose').textContent = `${poses.length} per second` + (lags.length ? `, ${Math.round(lags[lags.length >> 1])} ms behind the camera` : '');
-}
-setInterval(showPoseRate, 1000);
 worker.onmessage = (e) => {
   const m = e.data;
   if (m.type === 'link') { up = m.up; if (m.taken) state('Another page took this view; close this one.', 'bad'); else paint(); }
   else if (m.type === 'capture') { capturing = m.on; m.on ? cameraOn() : cameraOff(); paint(); }
-  else if (m.type === 'pose') { pose = m.pts; poses.push([performance.now(), m.lag_ms]); draw(); }
+  else if (m.type === 'pose') {
+    // This browser's own pose wins while it is fresh; the hub's comes only while the hub reads this view.
+    if (m.local) { pose = named(m.lm); localAt = performance.now(); }
+    else if (performance.now() - localAt > 1000) pose = m.pts;
+    else return;
+    if (stream) draw();
+  }
+  else if (m.type === 'posestate') { poseState = m; $('pose').textContent = poseLine(); }
+  else if (m.type === 'posestats') $('pose').textContent = poseLine(m);
+  else if (m.type === 'page') { if (m.version !== PAGE_VERSION) reloadForNewPage(); }
   else if (m.type === 'codec') $('codec').textContent = `${m.codec} ${m.width}x${m.height}`;
   else if (m.type === 'rtt') $('clock').textContent = `round trip ${m.rtt.toFixed(1)} ms`;
   else if (m.type === 'sent') {

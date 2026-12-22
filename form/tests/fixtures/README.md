@@ -21,3 +21,11 @@ Each was read with the checker's own pose reader (`rowform.pose`, heavy
 model) and written with `rowform.track.write_csv`, as `row form VIDEO --start S
 --end E --crop ...` saves it. Where a test expects a time or a verdict, it was
 read by eye from the video frames, not taken from the checker's output.
+
+`navy-browser-kp.jsonl` holds the first 30 landmark messages (`kp`) a camera
+page sent the hub while Chrome played seconds 98-110 of the same video,
+scaled to 1280x720, as its camera: one JSON message per line, as the page
+sends it, read in the browser by MediaPipe Tasks for web 1.5.0 (the `full`
+pose model, on the GPU). `t` is the page's own clock in milliseconds since the
+epoch; `lm` holds MediaPipe's 33 landmarks as x, y (fractions of the frame), z
+and visibility, `wl` their world x, y, z in metres.

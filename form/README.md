@@ -125,9 +125,9 @@ cell and HX711), or Open Rowing Monitor for the flywheel.
 
 ## Camera hub (`row form hub`)
 
-A service that takes the laptops' cameras as video, so the pose model runs on
-m1studio1, the computer that runs the PM5 bridge, and each laptop only keeps a
-web page open. It films only while the bridge's `/obs/ws` feed says the PM5 is
+A service that takes the laptops' cameras as video, on m1studio1, the computer
+that runs the PM5 bridge; each laptop keeps a web page open, which also reads
+the pose itself on the laptop's GPU and draws it over its own video. It films only while the bridge's `/obs/ws` feed says the PM5 is
 connected, and for 60 s after it drops. The hub and the bridge must run on the
 same computer: the bridge stamps each stroke on its own clock, and the hub stamps
 each frame on the same clock, so the two line up without an offset.
@@ -144,16 +144,17 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
   sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
-  drops and capture delay, and the load average, and where a pose's time goes:
-  `frame_size` and `frame_bytes` (median), `transit_ms` (the page's stamp to the
-  hub: on the arrival basis, the page's encoder plus the network),
-  `capture_delay.encode_ms` (the page's own encoder time), and under `live` the
-  pose process's last two seconds: `model_fps`, `model_ms` (median and p95),
-  `decode_ms`, `queue_ms` (waiting for the pose process), `pose_lag_ms` (the
-  page's stamp to a finished pose), `detected` (the share of model runs that
-  found a person), and `received` and `skipped` since the camera started.
-  The page itself shows how many poses arrive each second and how far behind
-  the camera they are.
+  drops and capture delay, who reads its pose and how fast, and the load
+  average, and where a pose's time goes: `frame_size` and `frame_bytes`
+  (median), `transit_ms` (the page's stamp to the hub: on the arrival basis,
+  the page's encoder plus the network), `capture_delay.encode_ms` (the page's
+  own encoder time), and, while the hub's own model reads the view, under
+  `live` that pose process's last two seconds: `model_fps`, `model_ms` (median
+  and p95), `decode_ms`, `queue_ms` (waiting for the pose process),
+  `pose_lag_ms` (the page's stamp to a finished pose), `detected` (the share of
+  model runs that found a person), and `received` and `skipped` since the
+  camera started. When the hub restarts onto a changed page, each open page
+  reloads itself (at most once a minute).
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the lowest round trip of the last 20 and puts every
   frame's stamp on its own clock, the hub computer's. Each time a camera starts,
@@ -162,23 +163,45 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   otherwise the time the page received the frame. `capture_delay` in
   `/api/status` gives that basis and the mean capture-to-stamp delay in ms (null
   on the arrival basis, where it is not measured).
-- **Pose.** One MediaPipe `full` process per camera live. It runs the model on
-  the newest picture it has: when the model is slower than the camera, it
-  decodes the pictures that piled up (from the last keyframe) and skips the
-  model on all but the last, so the overlay lags by one model run, not by a
-  queue. With a core to itself on m1studio1 (Apple M1 Max) the model takes
-  about 18 ms a picture, so two views at 30 fps fit; the live track has gaps
-  only when it cannot. A warning
-  in the log, `Using NORM_RECT without IMAGE_DIMENSIONS is only supported for
-  the square ROI`, is MediaPipe's own for any picture that is not square, and
-  harmless. The model loses a rower who leaves the picture or sits in the dark:
-  keep the whole body, from the catch to the layback at the finish, in frame,
-  and light it. Once the cameras go
-  off, a low-priority process re-scores the whole stream with `heavy`.
+- **Pose.** Live, each page runs the same MediaPipe `full` model in its own
+  browser (MediaPipe Tasks for web in a worker, on the GPU through WebGL, or the
+  CPU without it), draws the result over its video at once, and sends the hub
+  the 33 landmarks of each frame it read, stamped like the frame. The hub writes
+  them as that view's live track and runs no model of its own for it. The hub's
+  own `full` process is each view's fallback: it starts for a view whose page
+  sends no landmarks (an older page, `?pose=hub`, a browser whose model failed
+  to load or stopped answering for 5 s), whose first landmarks have not come
+  15 s after the cameras came on, or whose landmarks stop for 2 s while its
+  frames keep coming; it reads that view's frames from the next keyframe and
+  sends its pose back to the page; while the page's own model still runs, the
+  view goes back to it as soon as its landmarks come again. The hub's process
+  runs the model on the newest picture it has: when the model is slower than
+  the camera, it decodes the pictures that piled up (from the last keyframe)
+  and skips the model on all but the last, so the overlay lags by one model
+  run, not by a queue. With a core to itself on m1studio1 (Apple M1 Max) the
+  model takes about 18 ms a picture, so two views at 30 fps fit; the live track
+  has gaps only when it cannot. A warning in the log, `Using NORM_RECT without
+  IMAGE_DIMENSIONS is only supported for the square ROI`, is MediaPipe's own
+  for any picture that is not square, and harmless. Either model loses a rower
+  who leaves the picture or sits in the dark: keep the whole body, from the
+  catch to the layback at the finish, in frame, and light it. The video still
+  goes to the hub either way: once the cameras go off, a low-priority process
+  re-scores the whole stream with `heavy`. The hub serves the browser's files
+  itself under `/pose/<version>/`: MediaPipe Tasks for web, fetched once from
+  npm and checked against the integrity hash npm publishes, and the cached
+  `.task` model.
+- **Pose rate and delay.** `/api/status` gives each view's `pose_source`
+  (`browser` or `hub`), `pose` (landmark sets a second reaching the hub, and
+  their median and 95th-percentile delay after capture, from whichever source),
+  and `page_pose`, the page's own report of what it draws: the source, the
+  GPU or CPU, poses a second, how late each is drawn after capture, and how long
+  the browser's model takes per frame. The page shows the same on its `pose`
+  line.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
-  `m1studio1`) and `t0` (seconds since the epoch of `t = 0`), so a frame's
-  absolute time is `t0 + t`. The encoded stream is
+  `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
+  absolute time is `t0 + t`, and `pose_source` (`browser`, `hub` or
+  `browser+hub`) until the re-score replaces it. The encoded stream is
   spooled in `sessions/.spool/` and deleted once the re-score succeeds
   (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
   keeps it. A stream whose re-score failed, or that a restart interrupted, is
