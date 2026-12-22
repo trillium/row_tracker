@@ -445,6 +445,65 @@ async def test_the_served_page_names_the_version_the_socket_names(client):
     await ws.close()
 
 
+async def kinds_within(ws, seconds):
+    """The kinds of message the hub sends a page in the next few seconds."""
+    kinds = []
+    try:
+        while True:
+            kinds.append(json.loads((await ws.receive(timeout=seconds)).data)["type"])
+    except asyncio.TimeoutError:
+        return kinds
+
+
+@pytest.fixture
+async def page_on_disk(hub, tmp_path, monkeypatch):
+    """A hub serving its own copy of the camera page, read every 20 ms; yields the copy and a test client."""
+    page = tmp_path / "camera.html"
+    page.write_bytes(server.PAGE.read_bytes())
+    monkeypatch.setattr(server, "PAGE", page)
+    hub.page_watch_s = 0.02
+    c = TestClient(TestServer(hub.app()))
+    await c.start_server()
+    await hub.start()
+    yield page, c
+    await hub.stop()
+    await c.close()
+
+
+def edit(page):
+    page.write_bytes(page.read_bytes().replace(b"</body>", b"<!-- a newer page -->\n</body>"))
+
+
+async def test_an_edit_to_the_camera_page_tells_each_open_page_its_new_version(hub, page_on_disk):
+    """The captain's ask (Dec 22): when the page code changes, every open camera page reloads to it, without
+    waiting for the hub to restart."""
+    page, c = page_on_disk
+    hub.gate = CaptureGate()  # the PM5 is not connected: nobody is rowing
+    pages = [await c.ws_connect(f"/ws?view={view}") for view in ("side", "front45")]
+    old = [(await next_of(ws, "page"))["version"] for ws in pages]
+    old_html = await (await c.get("/camera?view=side")).text()
+    edit(page)
+    new = [(await next_of(ws, "page"))["version"] for ws in pages]
+    new_html = await (await c.get("/camera?view=side")).text()
+    assert old[0] == old[1] != new[0] == new[1]
+    assert f"const PAGE_VERSION = '{old[0]}';" in old_html
+    assert f"const PAGE_VERSION = '{new[0]}';" in new_html  # the reloaded page names the version it was told
+    for ws in pages:
+        await ws.close()
+
+
+async def test_a_changed_page_waits_for_the_cameras_to_stop(hub, page_on_disk):
+    """A page reloading mid-row would lose that stretch of its view, so the hub tells it once the PM5 is gone."""
+    page, c = page_on_disk
+    ws = await c.ws_connect("/ws?view=side")
+    old = (await next_of(ws, "page"))["version"]
+    edit(page)
+    assert "page" not in await kinds_within(ws, 0.4)  # twenty reads of the changed page while the cameras film
+    hub.gate.update(False)
+    assert (await next_of(ws, "page"))["version"] != old
+    await ws.close()
+
+
 async def test_the_pose_files_come_only_from_the_checked_copy(client, tmp_path, monkeypatch):
     monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path))
     folder = webpose.cache_dir()

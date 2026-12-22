@@ -153,8 +153,11 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   and p95), `decode_ms`, `queue_ms` (waiting for the pose process),
   `pose_lag_ms` (the page's stamp to a finished pose), `detected` (the share of
   model runs that found a person), and `received` and `skipped` since the
-  camera started. When the hub restarts onto a changed page, each open page
-  reloads itself (at most once a minute).
+  camera started. When the page changes, each open page reloads itself to it
+  (at most once a minute): the hub reads `camera.html` every second
+  (`PAGE_WATCH_S`) and tells the open pages its new version, holding it while
+  the cameras film, and a page that reconnects after a restart compares the
+  version the hub names.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the lowest round trip of the last 20 and puts every
   frame's stamp on its own clock, the hub computer's. Each time a camera starts,

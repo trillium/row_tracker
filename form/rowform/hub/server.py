@@ -42,6 +42,7 @@ PAGE_POSE_KEYS = ("source", "delegate", "per_second", "latency_ms", "latency_p95
 # How many poses a second each view sends up the bridge feed for its /strokes page: enough to follow a
 # stroke, a third of what the camera pages draw, so the bridge and the pages it feeds do a third the work.
 POSE_OUT_HZ = 10.0
+PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
 
 
 def page_version() -> str:
@@ -92,6 +93,7 @@ class Hub:
         self._pose_out_at: dict[str, float] = {}
         self._rescore_queue: asyncio.Queue[Path] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
+        self.page_watch_s = PAGE_WATCH_S
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -99,7 +101,8 @@ class Hub:
             write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
             self._rescore_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
-        self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop())]
+        self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
+                       asyncio.create_task(self._page_loop())]
 
     async def stop(self) -> None:
         await self.close_recordings()
@@ -137,6 +140,26 @@ class Hub:
             await asyncio.sleep(DRAIN_S)
             for rec in list(self.recordings.values()):
                 rec.drain()
+
+    async def _page_loop(self) -> None:
+        """Tells every open page when the camera page changes on disk, as a pull onto new code does, so each
+        reloads to it without waiting for the hub to restart. While the cameras film it waits for them to stop:
+        a page reloading mid-row would lose that stretch of its view."""
+        loop = asyncio.get_running_loop()
+        told = None
+        while True:
+            try:
+                version = await loop.run_in_executor(None, page_version)
+            except OSError:  # a checkout can remove the file for a moment before writing it again
+                version = None
+            if version is not None and version != told:
+                if told is None:
+                    told = version
+                elif not self.gate.on:
+                    log.info("the camera page changed to %s; telling the open pages to reload", version)
+                    await self._broadcast({"type": "page", "version": version})
+                    told = version
+            await asyncio.sleep(self.page_watch_s)
 
     async def _rescore_loop(self) -> None:
         loop = asyncio.get_running_loop()
