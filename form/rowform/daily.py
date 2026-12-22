@@ -44,7 +44,11 @@ def summary_line(sessions_dir: str | Path, day: str) -> str:
                 line += f" · weakest: {worst['title'].lower()} {worst['pass']}/{worst['pass'] + worst['fail']}"
     if latest["format"].startswith("rowform-session/2") and s["strokes"]:
         views = ["side"] + (["front-left"] if (latest["sync"] or {}).get("front45_offset") else [])
-        line += f" ({' + '.join(views)} view{'s' if len(views) > 1 else ''}; {s['matched_to_pm5']} matched to the PM5)"
+        line += f" ({' + '.join(views)} view{'s' if len(views) > 1 else ''}; {s['matched_to_pm5']} matched to the PM5"
+        if s.get("camera_only"):
+            n = s["camera_only"]
+            line += f", {n} camera stroke{'' if n == 1 else 's'} the PM5 did not count left out"
+        line += ")"
     if len(sessions) > 1:
         line += f" (latest of {len(sessions)} sessions)"
     return line

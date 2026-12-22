@@ -1,6 +1,8 @@
 """Intent (ROT-23 plan, ROT-26): map PM5 elapsed time to the hub computer's time (smallest arrival minus
 elapsed over the row), match each side-camera stroke to its PM5 stroke by time, and learn the lag as the
-median over the row, never assuming where in the stroke the PM5 marks it."""
+median over the row, never assuming where in the stroke the PM5 marks it. Intent (joined report counts only
+the strokes the PM5 counted): the PM5's clock stops in a rest, so the mapping restarts after each rest, or
+every stroke after the first rest finds no camera stroke to pair with."""
 
 import numpy as np
 import pytest
@@ -25,17 +27,32 @@ def strokes_from(messages):
 
 
 def test_pm5_time_on_the_hub_clock_is_elapsed_plus_the_smallest_arrival_minus_elapsed():
-    # Ten real stroke messages from one piece of a row (tests/fixtures/pm5-strokes.jsonl): the smallest
-    # arrival minus elapsed over them is 1797924065.956173, read from the file's lines.
+    # Ten real stroke messages from one piece of a row, with no rest (tests/fixtures/pm5-strokes.jsonl): the
+    # smallest arrival minus elapsed over them is 1797924065.956173, read from the file's lines.
     strokes = read_strokes(FIXTURES / "pm5-strokes.jsonl")
     assert len(strokes) == 10
-    assert arrival_offsets(strokes) == {38: pytest.approx(1797924065.956173)}
+    assert arrival_offsets(strokes) == pytest.approx([1797924065.956173] * 10, abs=1e-6)
     times = hub_times(strokes)
     # Stroke 231 (second line) arrived exactly at that minimum, so its mapped time is its arrival time;
     # the others arrived later than their elapsed time says, so they are mapped earlier than they arrived.
     assert times[1] == pytest.approx(1797924932.836173)
     assert all(t <= s.t + 1e-6 for t, s in zip(times, strokes))
     assert max(s.t - t for t, s in zip(times, strokes)) == pytest.approx(0.534, abs=0.001)
+
+
+def test_after_a_rest_the_pm5_time_is_lined_up_again_from_the_strokes_after_it():
+    # Ten real stroke messages around two rests (tests/fixtures/pm5-rest-strokes.jsonl): stroke 799 arrived
+    # 16.9 s after 798 and stroke 800 18.4 s after 799, while the PM5's elapsed time ran on 8.1 and 8.2 s.
+    # Each run's smallest arrival minus elapsed, read from the file's lines: 797's, 799's own, and 805's.
+    strokes = read_strokes(FIXTURES / "pm5-rest-strokes.jsonl")
+    assert [s.stroke for s in strokes] == list(range(796, 806))
+    assert arrival_offsets(strokes) == pytest.approx(
+        [1797926782.7447] * 3 + [1797926791.6968212] + [1797926801.768631] * 6, abs=1e-6)
+    # So no stroke is placed later than it arrived, nor earlier than its run's most delayed one allows
+    # (801: arrival minus elapsed 1797926802.0325289, 0.264 s above its run's smallest).
+    times = hub_times(strokes)
+    assert all(t <= s.t + 1e-6 for t, s in zip(times, strokes))
+    assert max(s.t - t for t, s in zip(times, strokes)) == pytest.approx(0.264, abs=0.001)
 
 
 def test_a_stroke_sent_twice_is_kept_once_and_other_messages_are_skipped(tmp_path):

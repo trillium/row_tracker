@@ -8,7 +8,11 @@ epoch second of the side track's first frame, on the hub computer's clock.
 
 The side view finds the strokes (its catch and finish are the reference
 moments); the other view is corrected by its learned offset and read inside
-each drive.
+each drive. Where the side view's strokes pair with the PM5's, only the paired
+ones are strokes: one the PM5 never counted was a seat rolled without a pull,
+a pause or the camera being set up, so it is kept apart in `camera_only`,
+unjudged, and the rules (rule 7's medians too) see the PM5's strokes alone.
+A row with no PM5 strokes, or none that pair, counts every camera stroke.
 """
 
 from __future__ import annotations
@@ -39,14 +43,18 @@ def _rule_dict(rule) -> dict:
     return asdict(rule)
 
 
+def _timing_dict(result: StrokeResult) -> dict:
+    return {"t_catch": result.t_catch, "t_finish": result.t_finish, "t_next_catch": result.t_next_catch,
+            "rate_spm": result.rate_spm, "drive_s": result.drive_s, "recovery_s": result.recovery_s,
+            "length_cm": result.length_cm}
+
+
 def _view_dict(result: StrokeResult | FrontStroke) -> dict:
     if isinstance(result, FrontStroke):
         return {"paired_frames": result.paired_frames, "passed": result.passed,
                 "rules": [_rule_dict(r) for r in result.rules]}
-    return {"t_catch": result.t_catch, "t_finish": result.t_finish, "t_next_catch": result.t_next_catch,
-            "rate_spm": result.rate_spm, "drive_s": result.drive_s, "recovery_s": result.recovery_s,
-            "length_cm": result.length_cm, "passed": result.passed,
-            "rules": [_rule_dict(r) for r in result.rules], "posture": result.posture}
+    return {**_timing_dict(result), "passed": result.passed, "rules": [_rule_dict(r) for r in result.rules],
+            "posture": result.posture}
 
 
 @dataclass
@@ -81,6 +89,8 @@ class JoinedSession:
     thresholds: dict = field(default_factory=lambda: asdict(Thresholds()))
     warnings: list[str] = field(default_factory=list)
     row: str | None = None
+    counted_by: str = "camera"  # "pm5" where only the camera strokes paired with a PM5 stroke count
+    camera_only: list[StrokeResult] = field(default_factory=list)  # their timing only: they are not judged
 
     def summary(self) -> dict:
         rules = {}
@@ -94,6 +104,8 @@ class JoinedSession:
             "strokes": len(self.strokes),
             "passed": sum(1 for s in self.strokes if s.passed),
             "matched_to_pm5": sum(1 for s in self.strokes if s.pm5 is not None),
+            "counted_by": self.counted_by,
+            "camera_only": len(self.camera_only),
             "rules": rules,
         }
 
@@ -112,6 +124,7 @@ class JoinedSession:
             "thresholds": self.thresholds,
             "summary": self.summary(),
             "strokes": [s.to_dict() for s in self.strokes],
+            "camera_only": [_timing_dict(r) for r in self.camera_only],
         }
 
 
@@ -150,20 +163,25 @@ def read_posture(track_path: str | Path) -> dict[float, dict]:
 def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], rows_file: str | Path | None = None,
              th: Thresholds | None = None, side_name: str = "", front_name: str = "",
              posture: dict[float, dict] | None = None) -> JoinedSession:
-    """Scores both views and pairs every side stroke with its PM5 stroke. `posture` (read_posture) replaces
-    the posture of each side stroke with that catch time: the hub's holds necks read again from the film
-    (rowform.head), which the track alone cannot give."""
+    """Pairs every side stroke with its PM5 stroke, then scores both views of the strokes that count.
+    `posture` (read_posture) replaces the posture of each side stroke with that catch time: the hub's holds
+    necks read again from the film (rowform.head), which the track alone cannot give."""
     th = th or Thresholds()
     t0 = float(side.meta.get("t0", 0.0))
     k = compute(side)
     if not np.isfinite(k.cm_per_px):
         raise ValueError("No body found in the side view: is the rower in frame?")
     segments = segment(k.handle_cm)
-    results = score(k, segments, th)
+    found = camera_strokes(k, segments, t0)
+    match = match_strokes(found, hub_times(pm5)) if pm5 else None
+    paired_pm5: dict[int, PM5Stroke] = {i: pm5[j] for i, j in match.pairs} if match is not None else {}
+    counted = sorted(paired_pm5) if match is not None else list(range(len(segments)))
+    results = score(k, [segments[i] for i in counted], th)
     for r in results:
         # Catch times are kept to the hundredth of a second (rowform.rules.score).
         r.posture = next((p for t, p in (posture or {}).items() if abs(t - r.t_catch) < 0.005), r.posture)
-    cam = camera_strokes(k, segments, t0)
+    camera_only = [] if match is None else score(k, [s for i, s in enumerate(segments) if i not in paired_pm5], th)
+    cam = [found[i] for i in counted]
     warnings = view_warnings(k, len(results))
 
     views = {"side": {"track": side_name, "model": side.meta.get("model"), "camera": camera_info(k)}, "front45": None}
@@ -191,13 +209,9 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
         warnings.append("No front-left view was filmed: its checks are not judged.")
         fronts = [skipped("front view: not filmed") for _ in results]
 
-    pm5_hub = hub_times(pm5)
-    match = match_strokes(cam, pm5_hub) if pm5 else None
     sync["pm5"] = {"strokes": len(pm5), "matched": 0 if match is None else len(match.pairs)}
-    paired_pm5: dict[int, PM5Stroke] = {}
     if match is not None:
         sync["pm5"].update(match.to_dict())
-        paired_pm5 = {i: pm5[j] for i, j in match.pairs}
     elif pm5:
         warnings.append("The PM5's strokes could not be matched to the camera's by time.")
     elif cam:
@@ -207,10 +221,12 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     bridge_session = sessions.pop() if len(sessions) == 1 else None
     if len(sessions) > 1:
         warnings.append("The strokes belong to more than one PM5 piece.")
-    joined = [JoinedStroke(i + 1, r, fronts[i], paired_pm5.get(i)) for i, r in enumerate(results)]
+    joined = [JoinedStroke(n + 1, r, fronts[n], paired_pm5.get(i))
+              for n, (i, r) in enumerate(zip(counted, results))]
     recorded = _local(t0)
     return JoinedSession(recorded, t0, str(side.meta.get("clock", "")), bridge_session, joined, views, sync,
-                         asdict(th), warnings, link_row(recorded, rows_file))
+                         asdict(th), warnings, link_row(recorded, rows_file),
+                         counted_by="pm5" if match is not None else "camera", camera_only=camera_only)
 
 
 def save(session: JoinedSession, sessions_dir: str | Path) -> Path:

@@ -52,6 +52,11 @@ during one real row (a piece, strokes 230-239): the PM5's own numbers, no body m
 tests read their arrival delay (arrival time minus PM5 elapsed time) and give it to the PM5 side
 of two-view rows made from the Navy tracks (`tests/rowfixtures.py`).
 
+`pm5-rest-strokes.jsonl` holds ten more stroke records of another real row (strokes 796-805 of one
+piece), read from the bridge's database in the same message shape, without force-curve flags. The rower
+rested twice: 16.9 s before stroke 799 and 18.4 s before stroke 800, while the PM5's elapsed time ran on
+only 8.1 and 8.2 s.
+
 The repositioning-hint tests (`test_framing.py`) use short clips read with
 the `full` model, the one the hub runs live, from the same Navy video and from
 **"Trunk Flexion and Extension"** (DVIDS video 551847, public domain), where a
