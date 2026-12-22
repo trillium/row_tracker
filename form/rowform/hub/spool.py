@@ -1,7 +1,7 @@
 """The recording of a row on disk: the encoded stream, and the pose track made from it.
 
 All of it lives under form/sessions/, which git ignores: it measures a person's
-body. `keep` is the captain's answer on video: none deletes the stream once the
+body. `keep` is the video retention setting: none deletes the stream once the
 heavy re-score has replaced the live track, week keeps it seven days, all keeps it.
 """
 

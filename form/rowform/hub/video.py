@@ -30,8 +30,6 @@ class FrameDecoder:
         import av
 
         if self._ctx is None:
-            if kind != H264_KEY:  # a delta picture means nothing before the first keyframe
-                return []
             self._ctx = av.CodecContext.create("h264", "r")
             self._ctx.thread_count = 1
         self._n += 1

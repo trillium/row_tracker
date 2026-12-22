@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
+from . import BRIDGE_FEED, LOCAL_PORT, TLS_PORT  # noqa: F401
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from .pipeline import Recording, pending, start_rescore
@@ -26,9 +27,7 @@ from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 log = logging.getLogger("rowform.hub")
 
 PAGE = Path(__file__).with_name("camera.html")
-LOCAL_PORT = 8767  # loopback only
-TLS_PORT = 8766  # the tailnet address only, with a `tailscale cert` certificate
-BRIDGE_FEED = "ws://127.0.0.1:8765/obs/ws"
+TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
 
@@ -41,6 +40,7 @@ class Client:
     hello: dict = field(default_factory=dict)
     arrivals: deque = field(default_factory=lambda: deque(maxlen=300))
     ignored: int = 0
+    delay: dict = field(default_factory=dict)  # the page's own report of camera-to-stamp delay
 
     def fps(self, now: float) -> float:
         recent = [t for t in self.arrivals if now - t <= 5.0]
@@ -83,9 +83,12 @@ class Hub:
     async def close_recordings(self) -> None:
         recs, self.recordings = list(self.recordings.values()), {}
         loop = asyncio.get_running_loop()
-        for rec in recs:
-            await loop.run_in_executor(None, rec.finish)
-            self._rescore_queue.put_nowait(rec.paths.meta)
+        for rec in recs:  # one view failing to finish must not strand the other
+            try:
+                await loop.run_in_executor(None, rec.finish)
+                self._rescore_queue.put_nowait(rec.paths.meta)
+            except Exception:
+                log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
 
     async def _broadcast(self, message: dict) -> None:
         for client in list(self.clients.values()):
@@ -116,10 +119,13 @@ class Hub:
     def _recording_for(self, client: Client, hub_ms: float) -> Recording:
         rec = self.recordings.get(client.view)
         if rec is None:
+            loop = asyncio.get_running_loop()
+
             def on_pose(pose, view=client.view):
                 target = self.clients.get(view)
-                if target is not None:
-                    asyncio.ensure_future(target.ws.send_json({"type": "pose", "pts": pose}))
+                if target is not None:  # safe from any thread
+                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(
+                        target.ws.send_json({"type": "pose", "pts": pose})))
 
             rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
             self.recordings[client.view] = rec
@@ -180,6 +186,8 @@ class Hub:
                 await client.ws.send_json({"type": "pong", "c0": float(data["c0"]), "s": time.time() * 1000.0})
             elif kind == "sample":
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
+            elif kind == "delay":
+                client.delay = {"ms": float(data["ms"]), "basis": str(data["basis"])}
             elif kind == "hello":
                 client.hello = {k: data.get(k) for k in ("codec", "width", "height")}
                 rec = self.recordings.get(client.view)
@@ -200,6 +208,8 @@ class Hub:
                 "clock_jitter_ms": round(c.clock.jitter_ms, 2) if c and c.clock.ready else None,
                 "clock_ok": bool(c and c.clock.ready and c.clock.jitter_ms < JITTER_LIMIT_MS),
                 "fps": round(c.fps(now), 1) if c else 0.0,
+                "ignored_frames": c.ignored if c else 0,
+                "capture_delay": c.delay if c else None,
                 "codec": c.hello.get("codec") if c else None,
                 "recording": rec is not None,
                 "frames": rec.frames if rec else 0,
@@ -249,27 +259,35 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", port).start()
     log.info("camera hub on http://127.0.0.1:%d", port)
-    ctx = crt = key = None
-    if not local_only:
+    tls = {"ctx": None, "crt": None, "key": None}
+
+    async def bind_tls() -> None:
+        """Tries the HTTPS port; called again every minute while it is unbound, because the
+        tailnet address or the certificate may not exist yet when the hub starts at login."""
         try:
             dns, ip = tailnet_name_and_ip()
             crt, key = cert_files(dns)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(crt, key)
             await web.TCPSite(runner, ip, tls_port, ssl_context=ctx).start()
+            tls.update(ctx=ctx, crt=crt, key=key)
             log.info("camera hub on https://%s:%d (tailnet only)", dns, tls_port)
-        except (OSError, ssl.SSLError, subprocess.CalledProcessError, SystemExit, StopIteration) as exc:
-            ctx = None
-            log.error("no HTTPS port: %s. Run `row form hub cert` once; a page cannot use a camera over plain http.", exc)
+        except (OSError, ssl.SSLError, subprocess.CalledProcessError, SystemExit, StopIteration, KeyError, ValueError) as exc:
+            log.error("no HTTPS port yet: %s. Run `row form hub cert` once; a page cannot use a camera over plain http.", exc)
+
     await hub.start()
     watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate)
     await watcher.start()
+    reloaded = time.monotonic()
     try:
         while True:
-            await asyncio.sleep(3600)
-            if ctx is not None:  # a renewed certificate is picked up without a restart
+            if not local_only and tls["ctx"] is None:
+                await bind_tls()
+            await asyncio.sleep(TLS_RETRY_S)
+            if tls["ctx"] is not None and time.monotonic() - reloaded > 3600:  # a renewed certificate, no restart
+                reloaded = time.monotonic()
                 try:
-                    ctx.load_cert_chain(crt, key)
+                    tls["ctx"].load_cert_chain(tls["crt"], tls["key"])
                 except (OSError, ssl.SSLError) as exc:
                     log.error("certificate reload failed: %s", exc)
     finally:

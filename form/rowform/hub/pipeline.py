@@ -108,7 +108,6 @@ class Recording:
         self.frames = 0
         self.dropped = 0
         self.live_error: str | None = None
-        self.live_frames = 0
         self._need_key = False
         self._spool = SpoolWriter(self.paths)
         write_meta(self.paths, view=view, started_ms=started_ms, state="recording", live_model=model)
@@ -139,16 +138,18 @@ class Recording:
         """The page restarted its encoder: the next picture starts a new stream for the decoder."""
         self._need_key = True
 
-    def drain(self) -> None:
-        """Reads what the live process has said; called by the hub a few times a second."""
+    def drain(self, forward: bool = True) -> None:
+        """Reads what the live process has said; the hub calls it a few times a second.
+
+        finish() runs on a worker thread and drains without forwarding: a preview
+        pose has nobody left to see it, and the hub's callback belongs to its event loop."""
         while True:
             try:
                 msg = self._out.get_nowait()
             except queue.Empty:
                 return
             if msg[0] == "pose":
-                self.live_frames += POSE_EVERY
-                if self.on_pose:
+                if forward and self.on_pose:
                     self.on_pose(msg[2])
             elif msg[0] == "error":
                 self.live_error = msg[1]
@@ -164,7 +165,7 @@ class Recording:
         self._proc.join(timeout)
         if self._proc.is_alive():
             self._proc.terminate()
-        self.drain()
+        self.drain(forward=False)
         ok = self.paths.track.exists()
         write_meta(self.paths, state="pending", ended_ms=time.time() * 1000, frames=self.frames,
                    dropped=self.dropped, live_track=ok)
@@ -192,9 +193,10 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str = "heavy", keep: str
 
 def start_rescore(meta_path: Path, sessions_dir: Path, keep: str) -> subprocess.Popen:
     """The re-score in its own low-priority process, so a long one never slows the live cameras."""
-    cmd = [sys.executable, "-m", "rowform", "--sessions-dir", str(sessions_dir), "hub", "rescore",
-           str(meta_path), "--keep", keep]
-    return subprocess.Popen(cmd, preexec_fn=lambda: os.nice(10), stdout=subprocess.DEVNULL)
+    # `nice` rather than preexec_fn: running Python code between fork and exec can deadlock in a threaded process.
+    cmd = ["nice", "-n", "10", sys.executable, "-m", "rowform", "--sessions-dir", str(sessions_dir), "hub",
+           "rescore", str(meta_path), "--keep", keep]
+    return subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
 
 
 def pending(sessions_dir: Path) -> list[Path]:

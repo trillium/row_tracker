@@ -1,5 +1,5 @@
-"""The hub over real WebSockets. Intent: the wiring brief (ROT-23): two pages on one hub, each frame
-placed on mini1's clock to under 5 ms, cameras on only while the PM5 is connected."""
+"""The hub over real WebSockets: two pages on one hub, each frame placed on the hub's clock to under
+5 ms, cameras on only while the PM5 is connected."""
 
 import asyncio
 import json
@@ -27,6 +27,7 @@ class FakeRecording:
         self.finished = False
         self.dropped = 0
         self.live_error = None
+        self.fail_finish = False
         FakeRecording.made.append(self)
 
     def feed(self, frame):
@@ -39,6 +40,10 @@ class FakeRecording:
         pass
 
     def finish(self):
+        if self.fail_finish:
+            raise RuntimeError("the pose process would not stop")
+        if self.on_pose:  # the real one drains the live process, which can hand over a preview pose
+            self.on_pose({"nose": [0.5, 0.5]})
         self.finished = True
         return True
 
@@ -135,7 +140,6 @@ async def test_gate_off_tells_pages_and_closes_the_recording(client, hub):
     assert FakeRecording.made[0].finished
     assert hub.recordings == {}
     hub.gate.update(False)
-    hub.gate.forced = False
     await asyncio.sleep(0.4)
     await ws.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))  # a late frame after "off"
     await asyncio.sleep(0.1)
@@ -154,7 +158,14 @@ async def test_a_second_page_for_a_view_replaces_the_first(client, hub):
     second = await client.ws_connect("/ws?view=side")
     msg = await first.receive()
     assert msg.type.name == "CLOSE"
-    assert hub.clients["side"].ws is not None
+    await second.receive()
+    await asyncio.sleep(0.1)  # the first page's handler has ended
+    status = await (await client.get("/api/status")).json()
+    assert status["views"]["side"]["connected"]  # the view belongs to the second page now
+    await sync_clock(second)
+    await second.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
+    await asyncio.sleep(0.1)
+    assert len(FakeRecording.made[0].frames) == 1  # the new page's frame is the one that was filmed
     await second.close()
 
 
@@ -211,3 +222,30 @@ async def test_a_bridge_that_is_down_leaves_the_cameras_off_and_the_hub_up():
     await asyncio.sleep(0.3)
     assert not gate.on and changes == []
     await watcher.stop()
+
+
+async def test_a_view_that_cannot_finish_does_not_strand_the_other(client, hub):
+    a, b = await client.ws_connect("/ws?view=side"), await client.ws_connect("/ws?view=front45")
+    for ws in (a, b):
+        await ws.receive()
+        await sync_clock(ws)
+        await ws.send_bytes(pack(H264_KEY, page_now(), b"\x00\x00\x00\x01x"))
+    await asyncio.sleep(0.1)
+    first, second = FakeRecording.made
+    first.fail_finish = True
+    await hub.on_gate(False)
+    assert second.finished  # finished although the first one raised
+    assert hub.recordings == {}
+    assert hub._rescore_queue.qsize() == 1  # the one that finished is queued for its re-score
+    await a.close()
+    await b.close()
+
+
+async def test_the_page_reports_its_capture_delay_and_status_shows_it(client, hub):
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await ws.send_str(json.dumps({"type": "delay", "ms": 41.5, "basis": "frame"}))
+    await asyncio.sleep(0.05)
+    status = await (await client.get("/api/status")).json()
+    assert status["views"]["side"]["capture_delay"] == {"ms": 41.5, "basis": "frame"}
+    await ws.close()

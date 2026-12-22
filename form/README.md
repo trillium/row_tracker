@@ -17,7 +17,7 @@ row form --help               # every option
 ## Setup
 
 It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
-creates `form/.venv` with MediaPipe, OpenCV and numpy, and downloads the pose
+creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp and PyAV, and downloads the pose
 model (about 30 MB for the heavy model used on videos, 9 MB for the full model
 used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
 
@@ -157,7 +157,8 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   camera on HTTPS or localhost, so the hub also serves HTTPS on port 8766 on
   mini1's tailnet address only, with a certificate from `tailscale cert`
   (`row form hub cert`, then renewed weekly). It never touches Tailscale Serve
-  or Funnel. Without a certificate the hub runs on loopback only and logs why.
+  or Funnel. Without a certificate (or before the tailnet address is up after a login) the hub
+  runs on loopback only, logs why, and tries the HTTPS port again every minute.
 - **launchd.** `launchd/com.mini1.rowformhub.plist` (the hub, KeepAlive) and
   `launchd/com.mini1.rowformhub-cert.plist` (weekly renewal): copy them to
   `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$UID` each.

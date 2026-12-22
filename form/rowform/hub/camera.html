@@ -60,23 +60,28 @@ function connect() {
       say({ type: 'rtt', rtt: epoch() - m.c0 });
     } else if (m.type === 'capture') {
       capturing = m.on; needKey = true;
-      if (!m.on) stopEncoder();
+      if (!m.on) stopReader();
       say({ type: 'capture', on: m.on });
     } else if (m.type === 'pose') say(m);
   };
   ws.onclose = (e) => {
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
-    stopEncoder();
+    // Only the encoder goes: the camera reader keeps running (frames are dropped while the socket is
+    // down), so filming resumes by itself after the reconnect.
+    closeEncoder();
     if (!stopped && !/another page/.test(e.reason || '')) setTimeout(connect, 2000);
   };
 }
 function ping() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', c0: epoch() })); }
 setInterval(ping, 5000);
 
-function stopEncoder() {
-  if (reader) { reader.cancel().catch(() => {}); reader = null; }
+function closeEncoder() {
   if (encoder && encoder.state !== 'closed') encoder.close();
   encoder = null; captured.clear();
+}
+function stopReader() {
+  if (reader) { reader.cancel().catch(() => {}); reader = null; }
+  closeEncoder();
 }
 
 async function makeEncoder(w, h) {
@@ -103,8 +108,25 @@ async function makeEncoder(w, h) {
   return 'jpeg';
 }
 
+// The camera's own capture time when the frame's timestamp is on this thread's clock (it reads a small
+// positive age), otherwise the time the worker received it. The page reports which, and the age.
+let delayBasis = 'arrival', delaySum = 0, delayN = 0;
+function stampOf(frame) {
+  const arrival = epoch();
+  const age = performance.now() - frame.timestamp / 1000;
+  const onClock = age >= 0 && age < 500;
+  delayBasis = onClock ? 'frame' : 'arrival';
+  if (onClock) { delaySum += age; delayN++; }
+  return onClock ? arrival - age : arrival;
+}
+setInterval(() => {
+  if (ws && ws.readyState === 1 && delayN) ws.send(JSON.stringify({ type: 'delay', ms: delaySum / delayN, basis: 'frame' }));
+  else if (ws && ws.readyState === 1 && capturing) ws.send(JSON.stringify({ type: 'delay', ms: 0, basis: 'arrival' }));
+  delaySum = 0; delayN = 0;
+}, 5000);
+
 async function handle(frame) {
-  const t = epoch();
+  const t = stampOf(frame);
   try {
     if (!capturing || ws.readyState !== 1 || ws.bufferedAmount > 4_000_000) { needKey = true; return; }
     if (codec === null || (codec === 'h264' && !encoder)) {
@@ -138,7 +160,6 @@ onmessage = (e) => {
   const m = e.data;
   if (m.type === 'init') { url = m.url; connect(); }
   else if (m.type === 'readable') pump(m.readable);
-  else if (m.type === 'bitmap') handle(new VideoFrame(m.bitmap, { timestamp: Math.round(m.t * 1000) }));
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
 </script>
@@ -170,15 +191,10 @@ async function cameraOn() {
   if (typeof MediaStreamTrackProcessor !== 'undefined') {
     const readable = new MediaStreamTrackProcessor({ track }).readable;
     worker.postMessage({ type: 'readable', readable }, [readable]);
-  } else {  // no processor: frames come from the video element, which a background tab may slow
-    const v = $('preview');
-    const next = async (now, meta) => {
-      if (!stream) return;
-      const bitmap = await createImageBitmap(v);
-      worker.postMessage({ type: 'bitmap', bitmap, t: now }, [bitmap]);
-      v.requestVideoFrameCallback(next);
-    };
-    v.requestVideoFrameCallback(next);
+  } else {
+    cameraOff();
+    state('This browser cannot read camera frames off the page (no MediaStreamTrackProcessor). Use Chrome or Chromium.', 'bad');
+    return;
   }
   paint();
 }

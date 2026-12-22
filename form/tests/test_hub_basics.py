@@ -1,6 +1,6 @@
-"""Camera hub building blocks. Intent: the captain's wiring brief (ROT-23): frames stamped in
-mini1 time from the lowest round trip of the last 20 pings, cameras on only while the PM5 is
-connected and 60 s after, video kept per the captain's answer (none: delete after the re-score)."""
+"""Camera hub building blocks: frames placed on the hub's clock from the lowest round trip of the
+last 20 pings, cameras on only while the PM5 is connected and for 60 s after, and the video retention
+setting (none deletes a stream once it is re-scored)."""
 
 import json
 import os
@@ -18,7 +18,7 @@ from rowform.hub.protocol import Frame
 PAGE_BEHIND_HUB_MS = 1234.5  # the page's clock reads this much less than mini1's
 
 
-def ping(clock: ClockSync, rng: random.Random, t: float, out_ms: float, back_ms: float) -> None:
+def ping(clock: ClockSync, t: float, out_ms: float, back_ms: float) -> None:
     """One ping as a page sees it: the hub's clock is read when the ping arrives."""
     c0 = t
     s = c0 + out_ms + PAGE_BEHIND_HUB_MS
@@ -31,7 +31,7 @@ def test_offset_error_is_within_half_the_best_round_trip():
     clock = ClockSync()
     for i in range(20):
         # Wi-Fi: 3-40 ms each way, a different delay each way
-        ping(clock, rng, 1_800_000_000_000 + i * 5000, rng.uniform(3, 40), rng.uniform(3, 40))
+        ping(clock, 1_800_000_000_000 + i * 5000, rng.uniform(3, 40), rng.uniform(3, 40))
     best_rtt = clock.rtt_ms
     assert abs(clock.offset_ms - PAGE_BEHIND_HUB_MS) <= best_rtt / 2 + 1e-6
     assert best_rtt < 25  # twenty random pings reach a quiet one
@@ -40,9 +40,9 @@ def test_offset_error_is_within_half_the_best_round_trip():
 def test_one_slow_ping_does_not_move_the_estimate():
     clock = ClockSync()
     for i in range(10):
-        ping(clock, random.Random(i), 1_800_000_000_000 + i * 5000, 4.0, 4.0)
+        ping(clock, 1_800_000_000_000 + i * 5000, 4.0, 4.0)
     steady = clock.offset_ms
-    ping(clock, random.Random(0), 1_800_000_060_000, 5.0, 300.0)  # the answer came back late
+    ping(clock, 1_800_000_060_000, 5.0, 300.0)  # the answer came back late
     assert clock.offset_ms == steady
     assert steady == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
 
@@ -51,7 +51,7 @@ def test_only_the_last_twenty_pings_count():
     clock = ClockSync()
     clock.add(1_800_000_000_000.0, 1_800_000_000_000.5 + 5000.0, 1_800_000_000_001.0)  # best ping, an old clock relation
     for i in range(20):
-        ping(clock, random.Random(i), 1_800_000_010_000 + i * 5000, 6.0, 6.0)
+        ping(clock, 1_800_000_010_000 + i * 5000, 6.0, 6.0)
     assert clock.offset_ms == pytest.approx(PAGE_BEHIND_HUB_MS, abs=0.001)
 
 
@@ -63,8 +63,8 @@ def test_a_backwards_page_clock_is_not_a_sample():
 
 def test_jitter_is_the_wander_of_the_estimate():
     clock = ClockSync()
-    ping(clock, random.Random(0), 1_800_000_000_000, 10.0, 10.0)
-    ping(clock, random.Random(0), 1_800_000_005_000, 2.0, 4.0)  # a quieter ping, 1 ms of asymmetry
+    ping(clock, 1_800_000_000_000, 10.0, 10.0)
+    ping(clock, 1_800_000_005_000, 2.0, 4.0)  # a quieter ping, 1 ms of asymmetry
     assert clock.jitter_ms == pytest.approx(1.0, abs=0.001)
 
 

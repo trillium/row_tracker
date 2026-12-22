@@ -25,7 +25,6 @@ class CaptureGate:
         self._clock = clock
         self._last_connected: float | None = None
         self._connected = False
-        self.forced = False
 
     def update(self, connected: bool) -> None:
         # The grace runs from the last moment the PM5 was known connected,
@@ -40,7 +39,7 @@ class CaptureGate:
 
     @property
     def on(self) -> bool:
-        if self.forced or self._connected:
+        if self._connected:
             return True
         return self._last_connected is not None and self._clock() - self._last_connected < self.grace_s
 

@@ -1,8 +1,11 @@
 """The binary frame message a camera page sends over its WebSocket.
 
-Layout (little endian): kind u8, reserved u8, capture time f64 in the page's
-own clock (milliseconds since the epoch), then the encoded picture. The hub
-turns the capture time into hub time with that page's ClockSync.
+Layout (little endian): kind u8, reserved u8, the page's stamp for the frame
+f64 in the page's own clock (milliseconds since the epoch), then the encoded
+picture. The stamp is the camera's own capture time when the page can read it
+and the time the page received the frame otherwise (the page reports which, and
+how late, as a "delay" message). The hub turns the stamp into hub time with
+that page's ClockSync.
 """
 
 from __future__ import annotations

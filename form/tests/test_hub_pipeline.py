@@ -1,6 +1,6 @@
-"""The pose pipeline on real encoded video. Intent: the wiring brief (ROT-23): live full-model track and a
-heavy re-score from the stream after the row, absolute mini1 time and the view in the track, and the
-video deleted after the re-score when the captain's answer is none.
+"""The pose pipeline on real encoded video: a live full-model track, a heavy re-score from the stream after
+the row, the hub's absolute time and the view in the track, and the video deleted after the re-score when
+retention is none.
 
 The pictures are rendered here (a moving figure on a plain wall, encoded by libx264 the way a browser
 encoder's Annex B output arrives): there is no camera in the tests."""

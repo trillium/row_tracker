@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import daily
+from .hub import BRIDGE_FEED, LOCAL_PORT, TLS_PORT
 from .kinematics import compute
 from .report import render, stroke_line, stroke_panel, use_color
 from .rules import score
@@ -299,9 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
     hb.add_argument("target", nargs="?", help="rescore: the stream's .json file in sessions/.spool")
     hb.add_argument("--keep", default="none", choices=["none", "week", "all"],
                     help="video after the re-score: none deletes it (default), week keeps 7 days, all keeps it")
-    hb.add_argument("--port", type=int, default=8767, help="loopback port (default 8767)")
-    hb.add_argument("--tls-port", type=int, default=8766, help="HTTPS port on the tailnet address (default 8766)")
-    hb.add_argument("--bridge", default="ws://127.0.0.1:8765/obs/ws", help="the bridge feed that says the PM5 is connected")
+    hb.add_argument("--port", type=int, default=LOCAL_PORT, help="loopback port (default 8767)")
+    hb.add_argument("--tls-port", type=int, default=TLS_PORT, help="HTTPS port on the tailnet address (default 8766)")
+    hb.add_argument("--bridge", default=BRIDGE_FEED, help="the bridge feed that says the PM5 is connected")
     hb.add_argument("--local-only", action="store_true", help="no HTTPS port")
     hb.set_defaults(func=cmd_hub)
     return p
