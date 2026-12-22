@@ -106,8 +106,8 @@ def test_a_reconnect_inside_the_grace_keeps_the_cameras_on():
     gate.update(False)
     clock.now += 40
     gate.update(True)
-    clock.now += 40
-    assert gate.on  # 80 s after the drop but only 40 s after it came back, and it is connected
+    clock.now += 100
+    assert gate.on  # 140 s after the drop, but it came back and is connected
 
 
 def test_an_unreachable_bridge_never_turns_the_cameras_on():

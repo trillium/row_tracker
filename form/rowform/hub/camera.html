@@ -32,7 +32,7 @@
 // Runs off the page's main thread, so a background tab keeps reading, encoding and sending.
 const epoch = () => performance.timeOrigin + performance.now();
 const KEY = 0, DELTA = 1, JPEG = 2;
-let ws, url, capturing = false, stopped = false;
+let ws, url, capturing = false, stopped = false, forceJpeg = false;
 let encoder = null, codec = null, reader = null, n = 0, sent = 0, lastSentAt = 0, needKey = true;
 const captured = new Map();
 
@@ -87,7 +87,7 @@ function stopReader() {
 async function makeEncoder(w, h) {
   const config = { codec: 'avc1.42001f', width: w, height: h, bitrate: 2_500_000, framerate: 30,
                    latencyMode: 'realtime', avc: { format: 'annexb' } };
-  if (typeof VideoEncoder !== 'undefined') {
+  if (!forceJpeg && typeof VideoEncoder !== 'undefined') {
     try {
       const support = await VideoEncoder.isConfigSupported(config);
       if (support.supported) {
@@ -108,20 +108,22 @@ async function makeEncoder(w, h) {
   return 'jpeg';
 }
 
-// The camera's own capture time when the frame's timestamp is on this thread's clock (it reads a small
-// positive age), otherwise the time the worker received it. The page reports which, and the age.
-let delayBasis = 'arrival', delaySum = 0, delayN = 0;
+// Which stamp a frame carries is decided once per camera start, on its first frame. If the frame's
+// timestamp reads as a small positive age on the page's clock (ms since the page loaded), every frame is
+// stamped with its own capture time (now minus that age); otherwise every frame is stamped on arrival.
+let pageOrigin = 0, basis = null, delaySum = 0, delayN = 0;
 function stampOf(frame) {
   const arrival = epoch();
-  const age = performance.now() - frame.timestamp / 1000;
-  const onClock = age >= 0 && age < 500;
-  delayBasis = onClock ? 'frame' : 'arrival';
-  if (onClock) { delaySum += age; delayN++; }
-  return onClock ? arrival - age : arrival;
+  const age = (arrival - pageOrigin) - frame.timestamp / 1000;
+  if (basis === null) basis = (age >= 0 && age < 500) ? 'frame' : 'arrival';
+  if (basis === 'arrival') return arrival;
+  delaySum += age; delayN++;
+  return arrival - age;
 }
 setInterval(() => {
-  if (ws && ws.readyState === 1 && delayN) ws.send(JSON.stringify({ type: 'delay', ms: delaySum / delayN, basis: 'frame' }));
-  else if (ws && ws.readyState === 1 && capturing) ws.send(JSON.stringify({ type: 'delay', ms: 0, basis: 'arrival' }));
+  if (ws && ws.readyState === 1 && capturing && basis !== null) {
+    ws.send(JSON.stringify({ type: 'delay', basis, ms: basis === 'frame' && delayN ? delaySum / delayN : null }));
+  }
   delaySum = 0; delayN = 0;
 }, 5000);
 
@@ -158,8 +160,8 @@ async function pump(readable) {
 
 onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'init') { url = m.url; connect(); }
-  else if (m.type === 'readable') pump(m.readable);
+  if (m.type === 'init') { url = m.url; pageOrigin = m.origin; forceJpeg = m.jpeg; connect(); }
+  else if (m.type === 'readable') { basis = null; pump(m.readable); }
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
 </script>
@@ -172,7 +174,9 @@ $('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'side view (90°
 
 const worker = new Worker(URL.createObjectURL(new Blob([$('worker-source').textContent], { type: 'text/javascript' })));
 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-worker.postMessage({ type: 'init', url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` });
+// ?codec=jpeg skips the H.264 encoder, to prove the JPEG path that a browser without WebCodecs H.264 would use.
+worker.postMessage({ type: 'init', origin: performance.timeOrigin, jpeg: new URLSearchParams(location.search).get('codec') === 'jpeg',
+  url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` });
 
 let stream = null, sentNow = 0, sentAt = performance.now(), fps = 0, up = false, capturing = false, pose = null;
 const BONES = [['left_shoulder','right_shoulder'],['left_hip','right_hip'],['left_shoulder','left_hip'],['right_shoulder','right_hip'],

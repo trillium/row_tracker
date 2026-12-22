@@ -139,11 +139,17 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   `/camera?view=front45` (about 45° front-left). Each page asks for 1280x720 at
   30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
-  sends the frames, so a background tab keeps capturing. `GET /api/status`
-  shows each view's clock, frame rate and drops, and the load average.
+  sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
+  forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
+  drops and capture delay, and the load average.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the lowest round trip of the last 20 and puts every
-  frame's capture time on its own (mini1's) clock.
+  frame's stamp on its own (mini1's) clock. Each time a camera starts, the page
+  decides once which stamp its frames carry: if the browser's frame timestamp
+  reads as a small positive age on the page's clock, the camera's capture time;
+  otherwise the time the page received the frame. `capture_delay` in
+  `/api/status` gives that basis and the mean capture-to-stamp delay in ms (null
+  on the arrival basis, where it is not measured).
 - **Pose.** One MediaPipe `full` process per camera live; once the cameras go
   off, a low-priority process re-scores the whole stream with `heavy`.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with

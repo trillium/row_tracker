@@ -248,4 +248,8 @@ async def test_the_page_reports_its_capture_delay_and_status_shows_it(client, hu
     await asyncio.sleep(0.05)
     status = await (await client.get("/api/status")).json()
     assert status["views"]["side"]["capture_delay"] == {"ms": 41.5, "basis": "frame"}
+    await ws.send_str(json.dumps({"type": "delay", "ms": None, "basis": "arrival"}))
+    await asyncio.sleep(0.05)
+    status = await (await client.get("/api/status")).json()
+    assert status["views"]["side"]["capture_delay"] == {"ms": None, "basis": "arrival"}  # not measured, not zero
     await ws.close()

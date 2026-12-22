@@ -17,7 +17,6 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
-from . import BRIDGE_FEED, LOCAL_PORT, TLS_PORT  # noqa: F401
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from .pipeline import Recording, pending, start_rescore
@@ -187,7 +186,7 @@ class Hub:
             elif kind == "sample":
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
             elif kind == "delay":
-                client.delay = {"ms": float(data["ms"]), "basis": str(data["basis"])}
+                client.delay = {"ms": None if data["ms"] is None else float(data["ms"]), "basis": str(data["basis"])}
             elif kind == "hello":
                 client.hello = {k: data.get(k) for k in ("codec", "width", "height")}
                 rec = self.recordings.get(client.view)
