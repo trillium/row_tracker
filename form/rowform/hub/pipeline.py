@@ -1,10 +1,12 @@
-"""One camera's pose pipeline: live with the full model, then re-scored with the heavy one.
+"""One camera's pose pipeline: live while the rower rows, then re-scored from the whole film.
 
-Live, a view's landmarks come from one of two places. Normally the camera page
-runs the pose model in its own browser and sends the landmarks with each
-frame's stamp (`Recording.add_pose`). Otherwise the hub runs it: each camera has
-its own process (MediaPipe holds a core while it works, and a crash there must
-not stop the other camera or the clock), started on the first frame it is given.
+Live, a view's landmarks come from one of two places. The 45-degree view's camera
+page runs the pose model in its own browser and sends the landmarks with each
+frame's stamp (`Recording.add_pose`). The side view's are read by the hub, with a
+model that keeps the rower there (`HUB_MODELS`), and so are those of any page
+whose browser cannot read them. The hub gives each camera it reads its own
+process (MediaPipe holds a core while it works, and a crash there must not stop
+the other camera or the clock), started on the first frame it is given.
 Either way the parent keeps the one live track of the view, and spools every
 frame it receives, even those no live model read, so the re-score after the row
 sees the whole film.
@@ -32,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
@@ -41,6 +44,23 @@ log = logging.getLogger("rowform.hub.pipeline")
 
 LIVE_QUEUE = 150  # five seconds of 30 fps; past that even the decoder is behind and frames drop
 STATS_EVERY_S = 2.0
+
+LIVE_MODEL, RESCORE_MODEL = "full", "heavy"
+# The views the hub always reads itself, with this one model both live and after the row. From the side
+# MediaPipe's full model finds the rower in under half the pictures while they row, and its heavy model
+# puts the body in the wrong place at the finish (rowform.rtmpose).
+HUB_MODELS = {"side": RTMPOSE}
+
+
+def open_reader(model: str):
+    """The pose reader for a model name, as a context manager whose `process` reads one picture."""
+    if model == RTMPOSE:
+        from ..rtmpose import RTMPoseExtractor
+
+        return RTMPoseExtractor()
+    from ..pose import PoseExtractor
+
+    return PoseExtractor(model)
 
 
 def hub_clock() -> str:
@@ -192,11 +212,9 @@ class PoseMeter:
 
 def live_worker(inq, outq, t0_ms: float, model: str) -> None:
     """The hub's live process: decode, run the pose model on the newest picture, hand its landmarks to the parent."""
-    from ..pose import PoseExtractor
-
     decoder = FrameDecoder()
     try:
-        extractor = PoseExtractor(model)
+        extractor = open_reader(model)
     except Exception as exc:  # the parent must hear why there is no live pose
         outq.put(("error", repr(exc)))
         return
@@ -244,8 +262,9 @@ def live_worker(inq, outq, t0_ms: float, model: str) -> None:
 class Recording:
     """One camera view, from its first frame in a PM5-connected stretch until the cameras go off."""
 
-    def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str = "full",
+    def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str | None = None,
                  on_pose: Callable[[dict | None, float], object] | None = None):
+        model = model or HUB_MODELS.get(view, LIVE_MODEL)
         self.view, self.started_ms, self.model, self.on_pose = view, started_ms, model, on_pose
         self.paths = Paths.for_recording(sessions_dir, view, started_ms)
         self.frames = 0
@@ -349,15 +368,14 @@ class Recording:
         return ok
 
 
-def rescore(meta_path: Path, sessions_dir: Path, model: str = "heavy", keep: str = "none") -> Path | None:
+def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep: str = "none") -> Path | None:
     """Re-runs the pose model over the whole spooled stream and replaces the live track with it."""
-    from ..pose import PoseExtractor
-
     paths = Paths.from_meta(sessions_dir, meta_path)
     meta = read_meta(meta_path)
+    model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
     sink = TrackSink(meta["view"], meta["started_ms"], model, {"rescored": "1"})
     decoder = FrameDecoder()
-    with PoseExtractor(model) as extractor:
+    with open_reader(model) as extractor:
         for frame in read_spool(paths.spool):
             for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
                 sink.add(when, image.shape, extractor.process((when - meta["started_ms"]) / 1000.0, image))

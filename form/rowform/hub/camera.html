@@ -48,7 +48,8 @@ function pack(kind, t, bytes) {
 
 // The pose model in this browser (the pose worker, over posePort) reads the newest frame whenever it is
 // free; its landmarks are drawn here and sent to the hub, which then runs no model of its own for this view.
-// Without it (?pose=hub, no model, or it failed) the hub reads the frames and sends back its pose.
+// Without it (a view the hub reads itself, ?pose=hub, no model, or it failed) the hub reads the frames and
+// sends back its pose.
 const POSE_STALL_MS = 5000;  // a frame unanswered this long means the model has stopped
 let posePort = null, poseState = 'off', poseReason = '', poseDelegate = null, poseBusy = false, poseSentAt = 0;
 let seen = [], inferMs = [];  // [when drawn, ms after capture, source] for the poses of the last 5 s
@@ -292,6 +293,7 @@ $('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'side view (90°
 
 const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served
 const POSE_BASE = new URL('__POSE_BASE__', location.href).href;
+const HUB_MODEL = '__HUB_MODEL__';  // the model the hub reads this view with, when it always does
 const params = new URLSearchParams(location.search);
 const blobUrl = (id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
 const worker = new Worker(blobUrl('worker-source'));
@@ -299,8 +301,9 @@ const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 // ?codec=jpeg skips the H.264 encoder, to prove the JPEG path that a browser without WebCodecs H.264 would use.
 // ?pose=hub leaves the pose to the hub's model, as before this page could read it itself.
 const init = { type: 'init', origin: performance.timeOrigin, jpeg: params.get('codec') === 'jpeg', posePort: null,
-  noPose: 'this page was opened with ?pose=hub', url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` };
-if (params.get('pose') !== 'hub') {
+  noPose: HUB_MODEL ? `it reads this view with ${HUB_MODEL}` : 'this page was opened with ?pose=hub',
+  url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` };
+if (!HUB_MODEL && params.get('pose') !== 'hub') {
   const channel = new MessageChannel();
   try {
     const poseWorker = new Worker(blobUrl('pose-worker-source'), { type: 'module' });

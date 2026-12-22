@@ -1,11 +1,12 @@
-"""The pose pipeline on real encoded video: a live full-model track, a heavy re-score from the stream after
-the row, the hub's absolute time and the view in the track, and the video deleted after the re-score when
-retention is none. Live, the hub's model runs on the newest picture, so the overlay a camera page draws never
-waits behind a backlog (a page's pose was 20 s to minutes old when the model fell behind). A view whose page's
-browser reads the pose keeps the page's landmarks as its live track.
+"""The pose pipeline on real encoded video: a live track, a re-score from the stream after the row (the
+side view read by RTMPose both times, the other by MediaPipe's full and heavy models), the hub's absolute time
+and the view in the track, and the video deleted after the re-score when retention is none. Live, the hub's
+model runs on the newest picture, so the overlay a camera page draws never waits behind a backlog (a page's
+pose was 20 s to minutes old when the model fell behind). A view whose page's browser reads the pose keeps the
+page's landmarks as its live track.
 
 The pictures are rendered here (a moving figure on a plain wall, encoded by libx264 the way a browser
-encoder's Annex B output arrives): there is no camera in the tests."""
+encoder's Annex B output arrives), one test's from a still of a rower: there is no camera in the tests."""
 
 import io
 import json
@@ -41,11 +42,11 @@ def picture(i: int) -> np.ndarray:
     return img
 
 
-def encode(n: int) -> list[tuple[int, bytes]]:
+def encode(n: int, picture=picture) -> list[tuple[int, bytes]]:
     """H.264 Annex B access units from n pictures, a keyframe every second, as WebCodecs delivers them."""
     out = av.open(io.BytesIO(), "w", format="h264")
     stream = out.add_stream("libx264", rate=FPS)
-    stream.width, stream.height, stream.pix_fmt = W, H, "yuv420p"
+    (stream.height, stream.width), stream.pix_fmt = picture(0).shape[:2], "yuv420p"
     stream.options = {"preset": "ultrafast", "tune": "zerolatency", "g": str(FPS), "bf": "0"}
     units = []
     for i in range(n):
@@ -139,6 +140,31 @@ def test_the_live_model_runs_on_the_newest_picture_of_a_backlog(stream):
     assert [m[1] for m in said if m[0] == "lm"] == [T0_MS + 59 * 1000 / FPS]  # one model run, on the last picture
     (stats,) = [m[1] for m in said if m[0] == "stats"]
     assert stats["received"] == 60 and stats["skipped"] == 59 and stats["model_fps"] > 0
+
+
+def test_the_side_view_is_read_by_rtmpose_live_and_after_the_row(tmp_path):
+    """From the side MediaPipe loses the rower, so the hub reads that view with RTMPose throughout, and the
+    track says so. The film is the Navy video's finish, held still for a second."""
+    import cv2
+
+    image = cv2.imread(str(Path(__file__).parent / "fixtures" / "navy-finish.jpg"))[:, 150:]  # the back off the edge
+    film = encode(15, lambda i: image[:, : image.shape[1] // 2 * 2])
+    rec = Recording("side", T0_MS, tmp_path)
+    for i, (kind, payload) in enumerate(film):
+        rec.feed(Frame(kind, T0_MS + i * 1000 / FPS, payload))
+    assert rec.finish(timeout=180)
+    live = read_csv(rec.paths.track)
+    assert live.meta["model"] == "rtmpose-m" and live.meta["pose_source"] == "hub"
+    rescore(rec.paths.meta, tmp_path, keep="none")
+    track = read_csv(rec.paths.track)
+    assert track.meta["model"] == "rtmpose-m" and track.meta["rescored"] == "1" and len(track) == 15
+    for got in (live, track):
+        assert np.isfinite(got.joint("right_hip")).all()  # MediaPipe's full model finds nobody in this picture
+        assert got.joint("right_hip")[-1] == pytest.approx([235 - 150, 299], abs=30)  # the heavy track's hip; the thigh is 130 long
+
+
+def test_the_45_degree_view_keeps_mediapipe(tmp_path):
+    assert Recording("front45", T0_MS, tmp_path).model == "full"
 
 
 def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):

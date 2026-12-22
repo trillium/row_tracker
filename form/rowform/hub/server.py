@@ -22,7 +22,8 @@ from aiohttp import WSMsgType, web
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
-from .pipeline import Recording, page_landmarks, pending, preview_pose, start_rescore
+from .. import rtmpose
+from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import VIEWS, ProtocolError, unpack
 from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 
@@ -176,9 +177,9 @@ class Hub:
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:
         """Who reads this view's pose now: the page's own browser while it says so and its landmarks keep
-        coming, otherwise the hub's model."""
+        coming, otherwise the hub's model. A view in HUB_MODELS is the hub's whatever its page says."""
         now = time.monotonic() if now is None else now
-        if client.pose != "browser":
+        if client.pose != "browser" or client.view in HUB_MODELS:
             return "hub"
         if client.last_kp is not None and client.last_kp >= client.pose_since:
             return "browser" if now - client.last_kp < POSE_STALL_S else "hub"
@@ -241,8 +242,9 @@ class Hub:
         self._recording_for(client, frame.capture_ms).feed(frame, live=source == "hub")
 
     def accept_landmarks(self, client: Client, data: dict) -> None:
-        """One frame's landmarks from the page's own pose model, stamped like its frame."""
-        if not self.gate.on or not client.clock.ready:
+        """One frame's landmarks from the page's own pose model, stamped like its frame. Not taken for a
+        view the hub reads itself: a page opened before that was so may still send them."""
+        if not self.gate.on or not client.clock.ready or client.view in HUB_MODELS:
             return
         width, height = int(data["w"]), int(data["h"])
         landmarks = page_landmarks(data["lm"], data.get("wl"), width, height)
@@ -253,11 +255,13 @@ class Hub:
 
     # -- http --------------------------------------------------------------
     async def camera_page(self, request: web.Request) -> web.Response:
-        if request.query.get("view") not in VIEWS:
+        view = request.query.get("view")
+        if view not in VIEWS:
             raise web.HTTPBadRequest(text=f"view must be one of: {', '.join(VIEWS)}")
         body = PAGE.read_bytes()
         body = body.replace(b"__PAGE_VERSION__", page_version().encode())
         body = body.replace(b"__POSE_BASE__", f"/pose/{webpose.VERSION}/".encode())
+        body = body.replace(b"__HUB_MODEL__", HUB_MODELS.get(view, "").encode())
         return web.Response(body=body, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def pose_asset(self, request: web.Request) -> web.StreamResponse:
@@ -417,13 +421,18 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
 
     await hub.start()
 
-    def fetch_web_pose() -> None:
+    def fetch_models() -> None:
+        """Before the first row, so its first minute does not go to a download."""
         try:
             webpose.ensure()
         except Exception as exc:  # the pages then read no pose themselves, and the hub's model reads it
             log.error("cannot serve the pose model to the camera pages: %s", exc)
+        try:
+            rtmpose.model_file()
+        except Exception as exc:  # the side view's live process tries again when the cameras come on
+            log.error("cannot fetch the side view's pose model: %s", exc)
 
-    asyncio.get_running_loop().run_in_executor(None, fetch_web_pose)
+    asyncio.get_running_loop().run_in_executor(None, fetch_models)
     watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate)
     hub.pose_out = watcher.send_latest
     await watcher.start()
