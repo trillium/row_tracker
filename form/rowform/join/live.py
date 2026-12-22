@@ -2,9 +2,10 @@
 
 The hub calls `poll` about once a second with the last seconds of each view's
 track and `add_stroke` with each stroke message the bridge sends. A camera
-stroke is sent once, when it can be paired with a PM5 stroke by the lag learned
-so far (not before MIN_PAIRS strokes have paired, since the lag is the median
-of them). The body of each PUT is what the bridge's `pm5_camera.parse` accepts:
+stroke's side body is sent once, when it can be paired with a PM5 stroke by the
+lag learned so far (not before MIN_PAIRS strokes have paired, since the lag is
+the median of them); its front-left body is sent once, when that view's frames
+have reached the stroke's finish. The body of each PUT is what the bridge's `pm5_camera.parse` accepts:
 one per view, so a view that is missing sends nothing and the bridge's page
 shows no flag for it.
 """
@@ -121,7 +122,7 @@ class LiveJoin:
         self._cams.sort(key=lambda c: c.stroke.catch)
 
     def poll(self, side: PoseTrack | None, front: PoseTrack | None) -> list[dict]:
-        """The PUT bodies for strokes that have just become pairable; each stroke is returned once."""
+        """The PUT bodies for strokes that have just become pairable (the side body) or whose front-left frames have just reached the finish (the front body); each view's body is returned once per stroke."""
         if side is None or len(side) < 30:
             return []
         with self._lock:

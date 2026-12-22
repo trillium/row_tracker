@@ -300,7 +300,8 @@ from saved tracks.
   height difference moves no more than 0.12 torso lengths in the drive.
 - **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
   each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
-  bridge, one body per view (`--camera-url`, default the bridge's tailnet name; never
+  bridge, one body per view: the side body when the stroke pairs, the front-left body once that
+  view's frames reach the stroke's finish (`--camera-url`, default the bridge's tailnet name; never
   `127.0.0.1:8765`, which is the voice server on m1studio1). A refused or failed PUT is logged and
   the hub carries on. `--no-verdicts` turns it off. The bridge keeps them in memory only.
 - **Limits.** The strokes come from the side view; a row with no side track is not joined. A hub
