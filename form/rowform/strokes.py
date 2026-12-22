@@ -15,6 +15,9 @@ import numpy as np
 
 # A real stroke moves the handle 100-160 cm; the wobbles to ignore are under 15 cm.
 REVERSAL_CM = 30.0
+# A drive shorter than this is no stroke: between pieces the hands also move
+# when the rower drinks, wipes their face or puts the handle down.
+MIN_DRIVE_CM = 65.0
 
 
 @dataclass(frozen=True)
@@ -66,11 +69,11 @@ def turning_points(x: np.ndarray, threshold: float) -> list[tuple[int, str]]:
 
 
 def segment(handle_cm: np.ndarray, threshold: float = REVERSAL_CM) -> list[Stroke]:
-    """Complete strokes: catch -> finish -> next catch."""
+    """Complete strokes: catch -> finish -> next catch, with a drive of at least MIN_DRIVE_CM."""
     pts = turning_points(handle_cm, threshold)
     strokes = []
     for k in range(len(pts) - 2):
         (c, kc), (f, kf), (n, kn) = pts[k], pts[k + 1], pts[k + 2]
-        if (kc, kf, kn) == ("min", "max", "min"):
+        if (kc, kf, kn) == ("min", "max", "min") and handle_cm[f] - handle_cm[c] >= MIN_DRIVE_CM:
             strokes.append(Stroke(c, f, n))
     return strokes

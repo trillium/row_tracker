@@ -108,9 +108,12 @@ than failed.
    landmarks (`rowform.track`, saved as `.pose.csv`).
 2. `rowform.kinematics` picks the side facing the camera and computes knee and
    elbow angles, torso and shin angles from vertical, and the handle (wrist)
-   position, in centimetres from MediaPipe's own estimate of leg length.
+   position: its distance from the feet, which stay in one place, in centimetres.
+   The rower's own torso is the ruler, taken as 48 cm from shoulder to hip and
+   measured in pixels over the minute around each frame.
 3. `rowform.strokes` splits the session into strokes at the handle's turning
-   points (a turn counts once the handle has come back 30 cm).
+   points (a turn counts once the handle has come back 30 cm). A drive shorter
+   than 65 cm is not a stroke, so a drink between pieces is not counted.
 4. `rowform.rules` scores each stroke; `rowform.report` prints it;
    `rowform.session` saves it and links the logged row; `rowform.daily` makes
    the `row` report line.
@@ -118,7 +121,11 @@ than failed.
 ## Limits
 
 One camera sees the body flat: angles are best when the camera is square to
-the rower's side, and the hand on the far side is a guess. The thresholds are
+the rower's side, and the hand on the far side is a guess. Strokes and
+centimetres need the hands, shoulders and hips in the picture, not the feet; the
+knee and shin angles do need the feet, and are guesses without them. Centimetres
+assume a rower about 168 cm tall: one 10 cm taller reads about 6% short. The
+stroke during which the camera is moved is lost. The thresholds are
 common coaching targets, not lab standards. Later options: multi-camera 3D
 (OpenCap or Pose2Sim), foot force plates, a load cell on the handle (S-type
 cell and HX711), or Open Rowing Monitor for the flywheel.

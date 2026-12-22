@@ -5,9 +5,9 @@ Conventions (image coordinates, y grows downward):
   lean          torso (hip to shoulder) angle from vertical in degrees;
                 positive leans toward the feet (forward), negative leans back.
   shin          shin (ankle to knee) angle from vertical in degrees, unsigned.
-  handle_cm     horizontal wrist distance from the ankle: smallest at the
+  handle_cm     horizontal wrist distance from the feet: smallest at the
                 catch, largest at the finish.
-  wrist_cm      wrist height above the ankle.
+  wrist_cm      wrist height above the feet.
   wrist_frac    wrist position along the torso: 0 at the hip, 1 at the shoulder.
 """
 
@@ -26,13 +26,23 @@ _SIDE_JOINTS = ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")
 # pixels frame to frame; 0.1 s keeps a 0.5 s drive's shape intact.
 SMOOTH_SECONDS = 0.1
 
+# The ruler for centimetres: an adult's shoulder joint to hip joint, 0.288 of
+# the height (Drillis and Contini), at 1.68 m. One camera cannot tell a small
+# rower nearby from a tall one farther off, so a rower 10 cm taller reads 6%
+# short. The torso stays in the picture when the feet do not.
+TORSO_CM = 48.0
+# The torso's pixels are the median over this long, about ten strokes or more:
+# leaning and rounding average out, and a camera moved mid-row is followed.
+SCALE_SECONDS = 60.0
+_SCALE_STEP_S = 5.0
+
 
 @dataclass
 class Kinematics:
     t: np.ndarray
     side: str  # "left" or "right": the body side facing the camera
     forward: int  # +1 when the feet are to the right of the hips in the image
-    cm_per_px: float
+    cm_per_px: float  # the track's median; each frame is scaled by its own
     fps: float
     knee: np.ndarray
     elbow: np.ndarray
@@ -104,6 +114,20 @@ def smooth(x: np.ndarray, window: int) -> np.ndarray:
     return out
 
 
+def _torso_px(sh: np.ndarray, hip: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """The torso's steady length in pixels around each frame, NaN where no torso is seen at all."""
+    px = np.linalg.norm(sh - hip, axis=1)
+    seen = np.isfinite(px)
+    t_seen, px = t[seen], px[seen]
+    at, lengths = [], []
+    for mid in np.arange(t[0], t[-1] + _SCALE_STEP_S, _SCALE_STEP_S):
+        lo, hi = np.searchsorted(t_seen, (mid - SCALE_SECONDS / 2, mid + SCALE_SECONDS / 2))
+        if hi > lo:
+            at.append(mid)
+            lengths.append(np.median(px[lo:hi]))
+    return np.interp(t, at, lengths) if at else np.full(len(t), np.nan)
+
+
 def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
     if len(track) < 2:
         raise ValueError("need at least two frames of pose data")
@@ -121,22 +145,18 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     forward = 1 if np.nanmedian(an[:, 0] - hip[:, 0]) >= 0 else -1
 
-    # Pixel scale from MediaPipe's metric world landmarks: the leg (hip-knee-
-    # ankle) lies in the image plane in a side view, so its world length over
-    # its pixel length converts pixels to centimetres.
-    wh, wk, wa = (track.joint_world(f"{side}_{j}") for j in ("hip", "knee", "ankle"))
-    world_leg = np.linalg.norm(wh - wk, axis=1) + np.linalg.norm(wk - wa, axis=1)
-    px_leg = np.linalg.norm(hip - kn, axis=1) + np.linalg.norm(kn - an, axis=1)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ratio = 100.0 * world_leg / px_leg
-    cm_per_px = float(np.nanmedian(ratio)) if np.any(np.isfinite(ratio)) else float("nan")
+    scale = TORSO_CM / _torso_px(sh, hip, t)
+    # The feet stay on the footplate, so one place stands for them all along.
+    # Below the picture's edge the ankle is a guess that wanders by half a body
+    # length, which reads as strokes when the handle is measured from it.
+    foot = np.nanmedian(an, axis=0) if np.isfinite(an).any() else np.full(2, np.nan)
 
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)
     lean = np.degrees(np.arctan2(forward * (sh[:, 0] - hip[:, 0]), hip[:, 1] - sh[:, 1]))
     shin = np.degrees(np.arctan2(np.abs(kn[:, 0] - an[:, 0]), an[:, 1] - kn[:, 1]))
-    handle_cm = forward * (an[:, 0] - wr[:, 0]) * cm_per_px
-    wrist_cm = (an[:, 1] - wr[:, 1]) * cm_per_px
+    handle_cm = forward * (foot[0] - wr[:, 0]) * scale
+    wrist_cm = (foot[1] - wr[:, 1]) * scale
     axis = sh - hip
     with np.errstate(invalid="ignore", divide="ignore"):
         wrist_frac = np.sum((wr - hip) * axis, axis=1) / np.sum(axis * axis, axis=1)
@@ -161,7 +181,7 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
         t=t,
         side=side,
         forward=forward,
-        cm_per_px=cm_per_px,
+        cm_per_px=float(np.median(scale)),
         fps=fps,
         knee=smooth(knee, window),
         elbow=smooth(elbow, window),
