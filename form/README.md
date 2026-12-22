@@ -231,7 +231,7 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   address goes out through tailscaled and back in) and Caddy's copy of the
   feed. Its installer, `tailscaled install-system-daemon`, writes a launch
   daemon with no `ProcessType`, which launchd throttles to priority 20; with
-  crew builds, simulators and VMs pushing the load past 500, frames then
+  builds, simulators and VMs pushing the load past 500, frames then
   reached the hub seconds late, once up to 100 s. `sudo
   health/tailscaled-interactive.sh` sets `ProcessType` Interactive and reloads
   tailscaled (the tailnet drops for a few seconds, so run it between rows;

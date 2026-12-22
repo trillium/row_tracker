@@ -8,7 +8,7 @@
 # tailscaled as a standard daemon, throttled to priority 20. Every link of the rowing chain
 # on the bridge's computer crosses tailscaled: the camera pages' frames, the camera hub's
 # bridge feed (even on the same computer: traffic to its own tailnet address goes through
-# tailscaled) and Caddy's copy of the feed. With crew builds, simulators and VMs pushing the
+# tailscaled) and Caddy's copy of the feed. With builds, simulators and VMs pushing the
 # load past 500, tailscaled waited behind them for a core and frames reached the hub 14 to
 # 100 s late. Interactive runs it at the normal priority, 31.
 #

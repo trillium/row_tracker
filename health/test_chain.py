@@ -138,7 +138,7 @@ class BrokenLinks(unittest.TestCase):
 
 class Tailnet(unittest.TestCase):
     """Camera frames reached the hub 14 to 100 s late while tailscaled ran as a throttled
-    launchd daemon and crew work pushed the load past 500; the ask was to keep them within a
+    launchd daemon and other work pushed the load past 500; the ask was to keep them within a
     few hundred milliseconds, so row health names tailscaled when it is the slow link and
     when its plist has lost ProcessType Interactive. Readings recorded on the bridge's
     computer at load 700 to 1,000 (fixtures/tailnet-*.json, launchctl-*.txt): throttled-*
