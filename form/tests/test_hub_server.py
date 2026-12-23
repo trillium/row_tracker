@@ -499,6 +499,7 @@ async def test_the_side_poses_posture_carries_the_live_back_reading_up_the_bridg
     await send_frame(ws, page_now())
     await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
     now = time.time()
+    hub.back.clock = lambda: now
     clip = navy_in_3d("navy-demo-stroke")
     for t, pts in clip:  # a stroke's readings, the last of them just now
         hub.back.add(now - clip[-1][0] + t, pts)

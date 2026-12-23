@@ -18,8 +18,13 @@ from rowform.hub.backlive import FRESH_S, PAIR_MS, BackLive, CatchFinder, newest
 from rowform.hub.protocol import H264_DELTA, H264_KEY, Frame
 from rowform.kinematics import compute
 from rowform.strokes import segment
-from rowform.track import read_csv
+from rowform.hub.body3d import live_body
+from rowform.track import JOINT_NAMES, read_csv
+from rowfixtures import T0 as T0_NAVY, navy_row
 from spinefixtures import navy_in_3d
+from test_hub_body3d import filming_hub, last_seconds, stop
+from test_hub_server import until
+from tririg import body_tracks, make_rig
 
 T0 = 1_766_000_000.0  # the hub's clock, epoch seconds, where the clip starts
 
@@ -36,7 +41,7 @@ def test_the_newest_side_picture_is_read_with_the_45_degree_picture_of_the_same_
 
 
 def test_the_catches_are_where_the_strokes_are_from_readings_ten_times_a_second():
-    # The Navy instructor's two lunging strokes as points in space at the live reader's pace; where her strokes
+    # The Navy instructor's two lunging strokes as points in space at the live reader's pace; where the strokes
     # are is rowform.strokes' reading of the side track's own handle.
     k = compute(read_csv(FIXTURES / "navy-lunge.pose.csv"))
     strokes = segment(k.handle_cm)
@@ -57,9 +62,11 @@ def test_an_instants_points_in_space_give_the_back_now_the_spine_and_the_rows_re
     for t, pts in clip:
         back.add(T0 + t, pts)
     last_t = T0 + clip[-1][0]
-    now = back.now(last_t)
+    back.clock = lambda: last_t
+    now = back.now()
     assert isinstance(now["deg"], float) and now["trusted"] is False and now["warn"] is False
-    assert back.now(last_t + 2 * FRESH_S) is None  # no fresh reading is no reading
+    back.clock = lambda: last_t + 2 * FRESH_S
+    assert back.now() is None  # no fresh reading is no reading
     drawn = back.spine_at(last_t)
     assert drawn.shape == (9, 3)
     assert np.allclose(drawn, [clip[-1][1][n] for n in spine.SPINE_NAMES])
@@ -90,3 +97,32 @@ def test_no_reading_process_starts_without_a_rig_or_before_a_keyframe(tmp_path, 
         back.feed("side", frame(H264_KEY))
         assert not back.running and back.status()["rig"] is False
     back.finish()
+
+
+async def test_the_3d_body_carries_the_spine_of_its_own_moment_and_the_back_now(tmp_path):
+    # The captain: "I want that monitoring to render in the 3D render thing". The body the hub sends up its bridge
+    # feed (rowform.hub.body3d) carries the back reading of the same moment as nine points in the body's own axes,
+    # so the page draws the back's line over the body, and the back's bend now beside it.
+    navy = navy_row()
+    side, front, truth = body_tracks(navy, 135.0, noise_px=1.0)
+    rig = make_rig(135.0)
+    body = live_body(rig, last_seconds(side), last_seconds(front), 0.0)
+    moment = truth[np.searchsorted(side.t, body.t - T0_NAVY)]
+    joint = {n: moment[JOINT_NAMES.index(n)] for n in spine.POINT_NAMES if n in JOINT_NAMES}
+    pelvis = (joint["left_hip"] + joint["right_hip"]) / 2
+    neck = (joint["left_shoulder"] + joint["right_shoulder"]) / 2
+    # The spine as a straight line from the body's own pelvis to its neck, and on toward the nose.
+    chain = [pelvis + (neck - pelvis) * k / 6 for k in range(7)] + [neck + (joint["nose"] - neck) * k / 3 for k in (1, 2)]
+    hub, bridge, watcher, got, _ = await filming_hub(tmp_path, navy, rig)
+    hub.back = BackLive(tmp_path, body.t * 1000.0, worker=None, clock=lambda: body.t)
+    hub.back.add(body.t, {**joint, **dict(zip(spine.SPINE_NAMES, chain))})
+    await until(lambda: any("spine" in m for m in got if m["type"] == "body3d"))
+    msg = next(m for m in got if m["type"] == "body3d" and "spine" in m)
+    pts = msg["pts"]
+    assert len(msg["spine"]) == len(spine.SPINE_NAMES)
+    hips = (np.asarray(pts["left_hip"]) + np.asarray(pts["right_hip"])) / 2
+    shoulders = (np.asarray(pts["left_shoulder"]) + np.asarray(pts["right_shoulder"])) / 2
+    assert np.linalg.norm(np.asarray(msg["spine"][0]) - hips) < 0.03  # metres: on the drawn body, not beside it
+    assert np.linalg.norm(np.asarray(msg["spine"][6]) - shoulders) < 0.03
+    assert msg["back"] == hub.back.now() and set(msg["back"]) == {"deg", "trusted", "warn"}
+    await stop(hub, bridge, watcher)

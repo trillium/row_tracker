@@ -188,7 +188,7 @@ class CatchFinder:
 class BackLive:
     """One row's live back curve: the reading process, and what the hub makes of what it reads."""
 
-    def __init__(self, sessions_dir: Path, started_ms: float, worker=back_worker):
+    def __init__(self, sessions_dir: Path, started_ms: float, worker=back_worker, clock=time.time):
         stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime(started_ms / 1000.0))
         self.path = Path(sessions_dir) / f"{stamp}-hub-back.jsonl"
         self.rig = None
@@ -203,6 +203,7 @@ class BackLive:
         self._times: deque[tuple[float, float, bool]] = deque()  # (monotonic, model ms, read)
         self._log = None
         self._worker, self._proc, self._sent_offset = worker, None, None
+        self.clock = clock  # the hub's clock, which stamps every picture
 
     @property
     def running(self) -> bool:
@@ -277,10 +278,10 @@ class BackLive:
             self.check = self.watch.add(tc, catch_deg)
             self._write({"type": "catch", **self.check.to_dict()})
 
-    def now(self, now_s: float | None = None) -> dict | None:
+    def now(self) -> dict | None:
         """The back as the bridge's pages draw it, {"deg", "trusted", "warn"}, or None with no fresh reading:
         deg the bend now, trusted and warn from the last catch (rowform.backwatch)."""
-        now_s = time.time() if now_s is None else now_s
+        now_s = self.clock()
         fresh = [deg for t, deg, _ in self._recent if now_s - t <= FRESH_S and deg is not None]
         if not fresh:
             return None

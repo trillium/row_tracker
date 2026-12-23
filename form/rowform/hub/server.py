@@ -677,7 +677,9 @@ class Hub:
                 continue
             failed = None
             if body is not None:
-                self.pose_out("body3d", body.message())
+                back = self.back
+                curve = back.spine_at(body.t) if back is not None and body.t is not None else None
+                self.pose_out("body3d", body.message(curve, back.now() if back is not None else None))
 
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:
