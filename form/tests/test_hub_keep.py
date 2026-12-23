@@ -295,6 +295,15 @@ def test_a_stamps_file_that_does_not_match_its_video_is_refused(tmp_path, units)
         list(pictures(done.video))
 
 
+def test_a_stamps_file_with_a_line_too_many_is_refused_too(tmp_path, units):
+    paths = spool_of(tmp_path, frames_of(units, STAMPS["side-clock-moving"]))
+    done = keep.compress_spool(paths.spool, tmp_path / "video")
+    done.timestamps.write_text(done.timestamps.read_text() + "1800000000000.000\n")
+
+    with pytest.raises(ValueError, match="holds 60 pictures, its stamps file 61"):
+        list(pictures(done.video))
+
+
 def test_a_kept_row_can_be_rescored_again_by_row_form_hub_rescore(tmp_path):
     """The Navy video's finish, held still for a second: the track from the kept copy lands where the spool's does."""
     image = cv2.imread(str(FIXTURES / "navy-finish.jpg"))[:, 150:]
