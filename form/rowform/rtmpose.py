@@ -49,31 +49,39 @@ KEEP_BOX_S = 1.0  # a lost body is looked for where it last was for this long, t
 
 def model_file(url: str = MODEL_URL, sha256: str = MODEL_SHA256,
                fetch: Callable[[str, Path], object] = urllib.request.urlretrieve) -> Path:
-    """An OpenMMLab model in the model cache (ROWFORM_MODEL_DIR), downloaded and checked the first time."""
+    """A published model in the model cache (ROWFORM_MODEL_DIR), downloaded and checked the first time: an
+    OpenMMLab zip, whose model is taken out of it, or a bare .onnx file (rowform.spine)."""
     cache = Path(os.environ.get("ROWFORM_MODEL_DIR", Path.home() / ".cache" / "rowform"))
     path = cache / (Path(url).stem + ".onnx")
     if path.exists():
         return path
     cache.mkdir(parents=True, exist_ok=True)
     # Two processes may both be first (the live view and a re-score): each writes its own part files.
-    download = path.with_suffix(f".{os.getpid()}.zip.part")
+    download = path.with_suffix(f".{os.getpid()}{Path(url).suffix}.part")
     print(f"Downloading {Path(url).stem} to {path} ...", flush=True)
     try:
         fetch(url, download)
-        _unpack(download, path, sha256)
+        _check(download, path, sha256)
+        if Path(url).suffix == ".zip":
+            _unpack(download, path)
+        else:
+            os.replace(download, path)
     finally:
         download.unlink(missing_ok=True)
     return path
 
 
-def _unpack(zip_path: Path, path: Path, sha256: str) -> None:
-    """Writes the model out of its published zip, whole or not at all, once the zip matches its hash."""
+def _check(download: Path, path: Path, sha256: str) -> None:
     digest = hashlib.sha256()
-    with open(zip_path, "rb") as f:
+    with open(download, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)
     if digest.hexdigest() != sha256:
         raise ValueError(f"{path.stem} does not match its published sha256")
+
+
+def _unpack(zip_path: Path, path: Path) -> None:
+    """Writes the model out of its published zip, whole or not at all."""
     tmp = path.with_suffix(f".{os.getpid()}.part")
     with zipfile.ZipFile(zip_path) as z:
         member = next(n for n in z.namelist() if Path(n).name == MODEL_MEMBER)
