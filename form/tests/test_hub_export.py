@@ -97,6 +97,35 @@ def test_a_stamp_that_steps_back_keeps_its_time_in_the_file_and_its_place_in_the
     assert gaps_ms([t for t, _ in pictures]) == pytest.approx([s if s > 0 else 1.0 for s in steps], abs=0.02)
 
 
+def test_pictures_whose_keyframe_never_reached_the_spool_are_left_out_so_the_mp4_decodes_to_every_picture_it_holds(
+        tmp_path, units):
+    # kept-row-20261222's front45 stream lost two keyframes: ffprobe decoded 64,466 of the 64,522 pictures it
+    # held, the 28 pictures after each lost keyframe referring to a picture nobody had. Here the keyframe
+    # that opens the second second goes missing with the pictures just after it, with real hub stamps.
+    stamps = STAMPS["side-clock-moving"]
+    kept = [u for i, u in enumerate(units) if not 30 <= i < 36]  # the keyframe and the five pictures after it
+    frames = [Frame(kind, t, payload) for (kind, payload), t in zip(kept, stamps)]
+
+    done = export(spool_of(tmp_path, frames).spool, tmp_path)
+
+    assert (done.frames, done.left_out) == (30, 24)  # the first second only; the next keyframe is past the end
+    assert done.timestamps.read_text().splitlines() == [f"{t:.3f}" for t in stamps[:30]]
+    assert len(mp4_pictures(done.video)) == done.frames == 30
+
+
+def test_a_picture_lost_mid_second_leaves_the_pictures_after_it_in_the_mp4(tmp_path, units):
+    # The real stream also lost single pictures (frame_num stepped by two): a decoder conceals the gap and
+    # shows every picture after it, so none of them is left out.
+    stamps = STAMPS["side-clock-moving"]
+    kept = [u for i, u in enumerate(units) if i != 10]
+    frames = [Frame(kind, t, payload) for (kind, payload), t in zip(kept, stamps)]
+
+    done = export(spool_of(tmp_path, frames).spool, tmp_path)
+
+    assert (done.frames, done.left_out) == (59, 0)
+    assert len(mp4_pictures(done.video)) == 59
+
+
 def test_a_jpeg_spool_becomes_a_motion_jpeg_mp4_of_the_same_files(tmp_path):
     """The page sends JPEG where the browser has no H.264 encoder (/camera?codec=jpeg forces it)."""
     stamps = STAMPS["front45-steady"]
