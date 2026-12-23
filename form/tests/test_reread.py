@@ -27,7 +27,6 @@ from rowform.reread.checks import check_row, stroke_check
 from rowform.reread.job import Busy, Quiet, one_job
 from rowform.reread.readers import ViTPoseRead, crop_for
 from rowform.rtmpose import RTMPoseExtractor
-from rowform.rules import score
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, PoseTrack, read_csv
 from tririg import FRONT_LEFT, SQUARE, film, rower
@@ -77,25 +76,27 @@ def test_only_the_pictures_every_model_read_are_in_the_median():
 
 
 # -- the checks against the PM5 -----------------------------------------------------------------------
-def pm5_for(track: PoseTrack, extra_length_m: float, wobble_s: float) -> list[PM5Stroke]:
-    """PM5 strokes whose length is the track's own plus `extra_length_m` and whose drive time is the track's own
-    plus an alternating +-`wobble_s`, so the expected gap and spread are the typed numbers."""
+def pm5_for(track: PoseTrack, ratio: float, drive_shift_s: float, gap_m: float, spread_s: float) -> list[PM5Stroke]:
+    """PM5 strokes the camera reads `ratio` times as long and `drive_shift_s` slower, and which besides wander from
+    the camera's by 0, +, - `gap_m` and `spread_s` in turn: two strokes in three are off by exactly the typed number."""
     k = compute(track)
-    strokes = segment(k.handle_cm)
-    res = score(k, strokes)
     msgs = pm5_messages(catches_of(track), 0.0)
-    for i, (m, r) in enumerate(zip(msgs, res)):
-        m["drive_length_m"] = r.length_cm / 100.0 + extra_length_m
-        m["drive_time_s"] = r.drive_s + (wobble_s if i % 2 else -wobble_s)
+    for i, (m, s) in enumerate(zip(msgs, segment(k.handle_cm))):
+        turn = (0, 1, -1)[i % 3]
+        m["drive_length_m"] = (k.handle_cm[s.finish] - k.handle_cm[s.catch]) / 100.0 / ratio + turn * gap_m
+        m["drive_time_s"] = k.t[s.finish] - k.t[s.catch] - drive_shift_s + turn * spread_s
     return [PM5Stroke.from_message(m) for m in msgs]
 
 
-def test_the_stroke_check_reads_the_gap_to_the_pm5s_length_and_the_wander_of_its_drive_time(body):
+def test_the_stroke_check_reads_how_far_the_strokes_wander_from_the_pm5s_and_not_a_constant_bias(body):
+    """The measure the pose models were ranked by on the row of Dec 22, 2026, which the re-read is to reproduce: there
+    every model read the strokes about a tenth short and the drive about 0.24 s long."""
     side = film(body, SQUARE, "side", 1.0)
-    result = stroke_check(side, pm5_for(side, extra_length_m=0.05, wobble_s=0.02))
+    result = stroke_check(side, pm5_for(side, ratio=0.9, drive_shift_s=0.24, gap_m=0.02, spread_s=0.05))
     assert result["matched"] >= 6
-    assert result["length_gap_cm"] == pytest.approx(5.0, abs=0.1)
-    assert result["drive_spread_s"] == pytest.approx(0.02, abs=0.005)
+    assert result["length_ratio"] == pytest.approx(0.9, abs=0.001)
+    assert result["length_gap_cm"] == pytest.approx(2.0, abs=0.05)
+    assert result["drive_spread_s"] == pytest.approx(0.05, abs=0.002)
 
 
 def test_a_row_with_no_pm5_strokes_has_strokes_but_no_gaps(body):
