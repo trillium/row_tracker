@@ -3,15 +3,17 @@ read from both views together; and "keep the current 90-degree side view working
 against it". The body and the cameras are tririg's."""
 
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
+from rowfixtures import navy_row
 from rowform.join.session import join_row
 from rowform.rules import RULES
-from rowform.tri import judge
-from tririg import FRONT_LEFT, FRONT_RIGHT, H, SQUARE, W, film, rower
 from rowform.track import JOINT_NAMES, PoseTrack
+from rowform.tri import judge
+from tririg import FRONT_LEFT, FRONT_RIGHT, H, SQUARE, W, Laptop, film, rower
 
 
 @pytest.fixture(scope="module")
@@ -90,13 +92,18 @@ def test_a_turned_side_camera_with_no_second_view_is_not_judged_rather_than_judg
     assert any("stands at an angle" in w for w in data["warnings"])
 
 
-def test_a_laptop_moved_in_the_middle_of_a_row_is_read_from_where_it_stood_before_and_after(body, monkeypatch):
+def filmed_from_two_places(body, before, after, view):
+    """The eight strokes twice over, the laptop moved between the two times."""
+    first, then = film(body, before, view, 2.5, seed=len(view)), film(body, after, view, 2.5, seed=len(view))
+    half = int(np.searchsorted(first.t, navy_row().t[-1]))
+    return replace(first, xy=np.concatenate([first.xy[:half], then.xy[half:]]))
+
+
+def test_laptops_moved_in_the_middle_of_a_row_are_read_from_where_they_stood_before_and_after(body, monkeypatch):
     monkeypatch.setattr(judge, "BLOCK_S", 26.5)  # the eight strokes' length; a real row's stretches are minutes
-    twice = np.concatenate([body, body])
-    first, then = film(twice, SQUARE, "side", 2.5), film(twice, FRONT_RIGHT, "side", 2.5)
-    half = len(body)
-    side = PoseTrack(first.t, np.concatenate([first.xy[:half], then.xy[half:]]), first.vis, first.world, W, H, first.meta)
-    reading = judge.read_row(side, film(twice, FRONT_LEFT, "front45", 2.5, seed=2))
+    twice, half = np.concatenate([body, body]), len(body)
+    side = filmed_from_two_places(twice, SQUARE, FRONT_RIGHT, "side")
+    reading = judge.read_row(side, filmed_from_two_places(twice, FRONT_LEFT, Laptop(-115.0), "front45"))
     assert reading.source == "both cameras"
     k, back = reading.kinematics, body[:, JOINT_NAMES.index("right_shoulder")] - body[:, JOINT_NAMES.index("right_hip")]
     lean = np.degrees(np.arctan2(back[:, 0], back[:, 1]))

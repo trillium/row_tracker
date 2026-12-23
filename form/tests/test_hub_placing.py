@@ -138,12 +138,15 @@ async def test_pictures_that_cannot_tell_whether_a_laptop_moved_do_not_bring_bac
     viewcheck.save_references(tmp_path / viewcheck.REFERENCE_FILE,
                               {v: viewcheck.reference_from(room) for v in ("side", "front45")})
     dark = np.full_like(room, 20)
-    pages = await begin(client, hub, {"side": room, "front45": dark})
+    pages = await begin(client, hub, {"side": dark, "front45": dark})
     for _ in range(5):
         await asyncio.sleep(0.1)
         await show(pages, {"front45": dark})
-    await until(lambda: len(hub.view_checks) == 2, 10.0)
-    assert hub.view_checks["front45"]["shift_px"] is None and hub.live.rig is None
+    await until(lambda: "front45" in hub.view_checks, 10.0)
+    await show(pages, {"side": room})  # the other laptop is seen not to have moved
+    await until(lambda: "side" in hub.view_checks, 10.0)
+    assert hub.view_checks["front45"]["shift_px"] is None and hub.view_checks["side"]["moved"] is False
+    assert hub.live.rig is None
 
 
 async def test_the_row_is_joined_starting_from_where_its_live_verdicts_had_the_laptops(rowing, body, room, monkeypatch):
