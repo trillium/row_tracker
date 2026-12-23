@@ -83,12 +83,12 @@ def _unpack(zip_path: Path, path: Path, sha256: str) -> None:
     os.replace(tmp, path)
 
 
-def _load(path: Path):
-    """rtmlib's RTMPose, on the Mac's GPU when there is one."""
+def _load(path: Path, input_size: tuple[int, int] = MODEL_INPUT, units: str = "CPUAndGPU"):
+    """rtmlib's RTMPose, on the Mac's GPU (or `units`' other Core ML units) when there is one."""
     import onnxruntime as ort
     from rtmlib import RTMPose
 
-    pose = RTMPose(str(path), model_input_size=MODEL_INPUT, backend="onnxruntime", device="cpu")
+    pose = RTMPose(str(path), model_input_size=input_size, backend="onnxruntime", device="cpu")
     if "CoreMLExecutionProvider" in ort.get_available_providers():
         options = ort.SessionOptions()
         # Core ML takes the whole model only when its shape is fixed; the file leaves the batch open.
@@ -96,7 +96,7 @@ def _load(path: Path):
         # rtmlib's own Core ML setting uses the older NeuralNetwork format, which moved about a third of the
         # points on the side camera's pictures; MLProgram gives the CPU's own.
         pose.session = ort.InferenceSession(str(path), options, providers=[
-            ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}),
+            ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": units}),
             "CPUExecutionProvider"])
     return pose
 
@@ -134,9 +134,11 @@ class RTMPoseExtractor:
     no outline; where it puts the body elsewhere, its mask misses RTMPose's hip-to-shoulder line and
     back_outline reads nothing."""
 
-    def __init__(self, read: Callable | None = None, outline: bool = False):
-        """`read(image, bboxes)` gives points (1, K, 2) and scores (1, K); without it the model is loaded."""
+    def __init__(self, read: Callable | None = None, outline: bool = False, index: dict[str, int] = HALPE26):
+        """`read(image, bboxes)` gives points (1, K, 2) and scores (1, K); without it the model is loaded.
+        `index` says where the model keeps each joint of ours; a joint it has no point for stays unread."""
         self._read = read or _load(model_file())
+        self._index = index
         self._box: list[float] | None = None
         self._seen_at = -np.inf
         self.back: np.ndarray | None = None
@@ -167,9 +169,12 @@ class RTMPoseExtractor:
             return None
         self._box, self._seen_at = box, t
         out = np.full((len(JOINT_NAMES), 6), np.nan)
-        idx = [HALPE26[name] for name in JOINT_NAMES]
-        out[:, 0:2] = points[idx]
-        out[:, 2] = np.clip(scores[idx], 0.0, 1.0)
+        for j, name in enumerate(JOINT_NAMES):
+            if name in self._index:
+                out[j, 0:2] = points[self._index[name]]
+                out[j, 2] = np.clip(scores[self._index[name]], 0.0, 1.0)
+            else:
+                out[j, 2] = 0.0
         if self._masker is not None:
             self._masker.process(t, frame_bgr)
             if self._masker.mask is not None:

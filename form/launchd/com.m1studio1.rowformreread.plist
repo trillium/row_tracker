@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.m1studio1.rowformreread</string>
+    <!-- Looks for a kept row not yet re-read every half hour and exits at once when there is none or another
+         re-read is running; a row being filmed makes it wait, so it can run all day. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/sbin/taskpolicy</string>
+        <string>-b</string>
+        <string>/usr/bin/nice</string>
+        <string>-n</string>
+        <string>20</string>
+        <string>/run/current-system/sw/bin/uv</string>
+        <string>run</string>
+        <string>--quiet</string>
+        <string>--python</string>
+        <string>/Users/m1studio1/.local/share/uv/python/cpython-3.14-macos-aarch64-none/bin/python3.14</string>
+        <string>--project</string>
+        <string>/Users/m1studio1/code/row_tracker/form</string>
+        <string>python</string>
+        <string>-m</string>
+        <string>rowform</string>
+        <string>reread</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/m1studio1/code/row_tracker/form</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>UV_PROJECT_ENVIRONMENT</key>
+        <string>/Users/m1studio1/.local/share/rowformhub/venv</string>
+        <key>PATH</key>
+        <string>/Users/m1studio1/.local/bin:/run/current-system/sw/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/m1studio1/Library/Logs/rowformreread.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/m1studio1/Library/Logs/rowformreread.err.log</string>
+</dict>
+</plist>

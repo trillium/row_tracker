@@ -279,6 +279,26 @@ def cmd_keep(args: argparse.Namespace) -> None:
         raise SystemExit(f"{failed} of {len(spools)} not kept")
 
 
+def cmd_reread(args: argparse.Namespace) -> None:
+    import logging
+
+    from .reread import job
+    from .reread.readers import TEACHERS, open_teacher
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    models = tuple(args.models.split(",")) if args.models else job.MODELS
+    unknown = [m for m in models if m not in TEACHERS]
+    if unknown:
+        raise SystemExit(f"unknown model {', '.join(unknown)}; the teachers are {', '.join(TEACHERS)}")
+    try:
+        done = job.run(Path(args.sessions_dir), open_teacher, models, args.stride, args.row)
+    except job.Busy as exc:
+        print(f"{exc}: nothing started", flush=True)
+        return
+    for record in done:
+        print(record, flush=True)
+
+
 def annotate(video: str, track: PoseTrack, session: Session, out: str, start: float,
              end: float | None, crop) -> None:
     """Writes the video again with the tracked side drawn and each stroke's verdict."""
@@ -378,6 +398,13 @@ def build_parser() -> argparse.ArgumentParser:
     kp.add_argument("--out", help="folder for <name>.mp4, .timestamps.txt and .json (default: sessions/video)")
     kp.set_defaults(func=cmd_keep)
 
+    rr = sub.add_parser("reread", help="read each kept row's videos again with the slow pose models (overnight) "
+                                       "and write their median as a teacher track")
+    rr.add_argument("--models", help="comma-separated, default rtmpose-x,rtmw-x,vitpose-l")
+    rr.add_argument("--stride", type=int, default=2, help="read every Nth picture (default 2)")
+    rr.add_argument("--row", help="only the row whose side stream's name starts with this stamp, e.g. 20261222T201936")
+    rr.set_defaults(func=cmd_reread)
+
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
     td.set_defaults(func=cmd_today)
@@ -401,7 +428,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)
