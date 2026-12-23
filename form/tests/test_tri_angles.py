@@ -165,3 +165,27 @@ def test_a_front_view_that_loses_the_rower_is_judged_flat_not_failed(navy):
     front.vis[:] = 0.0
     three = judge_3d(rig, compute(side), side, front, 0.0, Thresholds())
     assert three.kinematics is None and three.info["reason"] == "too few frames seen by both views"
+
+
+def test_front_frames_stamped_like_a_camera_pages_with_a_dropped_frame_still_give_3d_for_nine_in_ten_frames(navy):
+    """The stamps follow tests/fixtures/navy-browser-kp.jsonl's own intervals (25 to 43 ms), repeated, with every
+    thirtieth frame missing, as a page whose model skips a frame while busy."""
+    import json
+
+    from conftest import FIXTURES
+
+    stamps = [json.loads(line)["t"] for line in (FIXTURES / "navy-browser-kp.jsonl").read_text().splitlines()]
+    gaps = np.diff(stamps)[1:] / 1000.0
+    ft, t = [], float(navy.t[0])
+    for i in range(10000):
+        t += gaps[i % len(gaps)] * (2 if i % 30 == 29 else 1)
+        if t > navy.t[-1]:
+            break
+        ft.append(t)
+    rig = make_rig(135.0)
+    side, front, truth = body_tracks(navy, 135.0, noise_px=1.0, front_t=np.array(ft))
+    j = triangulate(rig, side, front, 0.0)
+    got, want = body_angles(j, "right"), true_angles(truth, "right")
+    ok = np.isfinite(got["knee"])
+    assert ok.mean() > 0.9
+    assert np.median(np.abs(got["knee"][ok] - want["knee"][ok])) < 2.0

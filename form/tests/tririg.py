@@ -93,7 +93,7 @@ def board_views(around_deg: float, n: int = 30, seed: int = 3):
 
 def body_tracks(real: PoseTrack, around_deg: float, noise_px: float = 0.0, seed: int = 1,
                 shift_deg: float = 0.0, tilt_deg: float = 0.0, centre: np.ndarray = CENTRE,
-                front_delay_s: float = 0.0) -> tuple[PoseTrack, PoseTrack, np.ndarray]:
+                front_delay_s: float = 0.0, front_t: np.ndarray | None = None) -> tuple[PoseTrack, PoseTrack, np.ndarray]:
     """Side and front tracks of the real Navy body, as the rig's cameras would see it, and its 3D truth
     (N, J, 3). `shift_deg` takes the second camera round the rower and `tilt_deg` pitches it, after the rig was made,
     as a bumped laptop would. `front_delay_s` makes the second camera free-running: each of its frames is taken that
@@ -108,17 +108,19 @@ def body_tracks(real: PoseTrack, around_deg: float, noise_px: float = 0.0, seed:
     T2s = rot_x(tilt_deg) @ T2s
     flat = truth.reshape(-1, 3)
     side_xy = project(flat, np.eye(3), np.zeros(3)).reshape(n, nj, 2)
-    if front_delay_s:
-        later = np.stack([np.stack([np.interp(real.t + front_delay_s, real.t, truth[:, j, c]) for c in range(3)], -1)
+    ft = real.t + front_delay_s if front_t is None else np.asarray(front_t, dtype=float)
+    if front_delay_s or front_t is not None:
+        later = np.stack([np.stack([np.interp(ft, real.t, truth[:, j, c]) for c in range(3)], -1)
                           for j in range(nj)], 1)
     else:
         later = truth
-    front_xy = project(later.reshape(-1, 3), R2s, T2s).reshape(n, nj, 2)
-    vis = np.full((n, nj), 0.9)
+    nf = len(ft)
+    front_xy = project(later.reshape(-1, 3), R2s, T2s).reshape(nf, nj, 2)
 
     def track(xy: np.ndarray, view: str) -> PoseTrack:
-        t = real.t + (front_delay_s if view == "front45" else 0.0)
-        return PoseTrack(t, xy + rng.normal(0, noise_px, xy.shape) if noise_px else xy.copy(), vis.copy(),
-                         np.full_like(real.world, np.nan), W, H, {**real.meta, "view": view})
+        t = ft if view == "front45" else real.t
+        m = len(t)
+        return PoseTrack(t.copy(), xy + rng.normal(0, noise_px, xy.shape) if noise_px else xy.copy(),
+                         np.full((m, nj), 0.9), np.full((m, nj, 3), np.nan), W, H, {**real.meta, "view": view})
 
     return track(side_xy, "side"), track(front_xy, "front45"), truth

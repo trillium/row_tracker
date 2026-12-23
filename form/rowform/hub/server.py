@@ -172,7 +172,7 @@ class Hub:
         stroke_log, self._stroke_log = self._stroke_log, None
         loop = asyncio.get_running_loop()
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
-                      view_checks=dict(self.view_checks), rig=self._row_rig, rig_given=True)
+                      view_checks=dict(self.view_checks), rig=self._row_rig)
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)

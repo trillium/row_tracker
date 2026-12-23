@@ -453,8 +453,9 @@ and a centred optical centre assumed, since half a minute of board tilts cannot 
 camera's pose from the moments both saw the board held still (`cv2.stereoCalibrate`, intrinsics fixed). A joint
 both views see (confidence 0.3 or more) is triangulated into the side camera's frame; one whose two rays
 miss by over 12 px is dropped. The facing side's knee (hip-knee-ankle), hip (shoulder-hip-knee) and elbow
-(shoulder-elbow-wrist) are angles between 3D segments, so no floor or up direction is needed. 3D is used only
-when at least half the frames have a 3D knee; otherwise the row is judged flat and says why. Rule 11 (hip angle
+(shoulder-elbow-wrist) are angles between 3D segments, so no floor or up direction is needed. Each of the three
+is taken in 3D only when at least half the frames have it, and the others stay flat with a note; with none the row
+is judged flat and says why. Rule 11 (hip angle
 at most 70 degrees at the catch and at least 100 at the finish) is a starting point, like rules 8-10.
 `views.side.angles` in the joined session says `3d` or `flat` and why.
 

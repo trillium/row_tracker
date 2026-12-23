@@ -46,7 +46,9 @@ async def open_page(client, view):
     return ws
 
 
-async def test_a_page_can_start_a_calibration_and_the_hub_saves_the_rig_both_cameras_saw_the_board_for(idle, idle_hub, tmp_path):
+async def test_a_page_can_start_a_calibration_and_the_hub_saves_the_rig_both_cameras_saw_the_board_for(idle, idle_hub, tmp_path, monkeypatch):
+    monkeypatch.setattr("rowform.hub.server.CALIBRATION_TICK_S", 0.05)
+    idle_hub.calibration_s = 600.0  # the test ends the run itself, once both workers hold every picture
     side, front = await open_page(idle, "side"), await open_page(idle, "front45")
     await side.send_str(json.dumps({"type": "calibrate"}))
     for ws in (side, front):
@@ -57,6 +59,12 @@ async def test_a_page_can_start_a_calibration_and_the_hub_saves_the_rig_both_cam
         for repeat in (0, 1):  # a board held still for a moment: the same picture twice, 120 ms apart
             for ws, img in ((side, a), (front, b)):
                 await ws.send_bytes(pack(JPEG, stamp + 240.0 * i + 120.0 * repeat, jpeg(img)))
+    for _ in range(600):
+        if all(w.frames == 32 for w in idle_hub.calibration.workers.values()):
+            break
+        await asyncio.sleep(0.05)
+    assert all(w.frames == 32 for w in idle_hub.calibration.workers.values())
+    idle_hub.calibration.duration_s = 0.0
     done = None
     while done is None:
         msg = await next_of(side, "calibration")
@@ -170,8 +178,12 @@ def test_stopping_a_run_whose_queues_are_full_does_not_block(tmp_path):
     for w in run.workers.values():
         for _ in range(QUEUE + 5):
             w.feed(Frame(JPEG, 1.0, b"x"))
-    run.abort()  # returns at once; a blocking put would hang here
-    assert run.state == "failed"
+    import threading
+
+    stopper = threading.Thread(target=run.abort, daemon=True)
+    stopper.start()
+    stopper.join(1.0)  # a blocking put on a full queue would never return
+    assert not stopper.is_alive() and run.state == "failed"
 
 
 async def test_a_page_from_another_site_cannot_start_a_calibration(idle, idle_hub):
@@ -182,8 +194,11 @@ async def test_a_page_from_another_site_cannot_start_a_calibration(idle, idle_hu
     assert allowed.status == 200 and idle_hub._calibrating()
 
 
-async def test_a_row_started_while_a_calibration_solves_keeps_its_own_room_checks(idle, idle_hub):
-    import time
+async def test_a_row_started_while_a_calibration_solves_keeps_its_own_room_checks(idle, idle_hub, monkeypatch):
+    import threading
+
+    monkeypatch.setattr("rowform.hub.server.CALIBRATION_TICK_S", 0.05)
+    release, solving = threading.Event(), threading.Event()
 
     class Solving:
         state, due, message = "running", True, ""
@@ -193,20 +208,64 @@ async def test_a_row_started_while_a_calibration_solves_keeps_its_own_room_check
 
         def finish(self):
             self.state = "solving"
-            time.sleep(1.0)
+            solving.set()
+            release.wait(10)
             self.state = "done"
             return self.status()
 
     await open_page(idle, "side"), await open_page(idle, "front45")
     idle_hub.calibration = Solving()
-    await asyncio.sleep(1.3)  # the loop's tick has taken the run and is solving
+    for _ in range(200):
+        if solving.is_set():
+            break
+        await asyncio.sleep(0.05)
     assert idle_hub.calibration.state == "solving"
     idle_hub.gate.update(True)
     await idle_hub.on_gate(True)  # a PM5 connects mid-solve: the run is not aborted
     assert idle_hub.calibration.state == "solving"
     row_checks = idle_hub.view_checks
     row_checks["side"] = {"shift_px": 1.0, "inliers": 100, "moved": False}
-    while idle_hub.calibration.state != "done":
-        await asyncio.sleep(0.1)
-    await asyncio.sleep(0.2)
+    release.set()
+    for _ in range(200):
+        if idle_hub.calibration.state == "done":
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.2)  # the loop's tick that follows the solve
     assert idle_hub.view_checks is row_checks and "side" in row_checks
+
+
+async def test_a_row_is_joined_with_the_rig_it_started_with_not_one_calibrated_after_it(idle_hub, tmp_path):
+    from rowform.hub.rowjoin import JoinJob
+
+    make_rig(135.0).save(tmp_path / RIG_FILE)
+    idle_hub.gate.update(True)
+    await idle_hub.on_gate(True)
+    started_with = idle_hub._row_rig
+    make_rig(70.0).save(tmp_path / RIG_FILE)  # recalibrated between the row and its join
+    idle_hub.recordings = {"side": FakeRecording("side", 0.0, tmp_path)}
+    await idle_hub.close_recordings()
+    jobs = []
+    while not idle_hub._rescore_queue.empty():
+        jobs.append(idle_hub._rescore_queue.get_nowait())
+    job = next(j for j in jobs if isinstance(j, JoinJob))
+    assert job.rig is started_with and job.rig.created == make_rig(135.0).created
+    assert np.allclose(job.rig.R, make_rig(135.0).R) and not np.allclose(job.rig.R, make_rig(70.0).R)
+
+
+async def test_five_room_checks_that_cannot_tell_are_recorded_as_a_check_that_did_not_run(idle, idle_hub, tmp_path):
+    room = cv2.imread(str(FIXTURES / "navy-finish.jpg"))
+    make_rig(135.0).save(tmp_path / RIG_FILE)
+    viewcheck.save_references(tmp_path / viewcheck.REFERENCE_FILE,
+                              {v: viewcheck.reference_from(room) for v in ("side", "front45")})
+    blank = np.full((720, 1280, 3), 128, np.uint8)  # no features to match: the check cannot tell
+    side, _front = await open_page(idle, "side"), await open_page(idle, "front45")
+    idle_hub.gate.update(True)
+    await idle_hub.on_gate(True)
+    for i in range(6):
+        await side.send_bytes(pack(JPEG, page_now() + 100.0 * i, jpeg(blank)))
+        await asyncio.sleep(0.15)
+    for _ in range(50):
+        if "side" in idle_hub.view_checks:
+            break
+        await asyncio.sleep(0.1)
+    assert idle_hub.view_checks["side"] == {"shift_px": None, "inliers": 0, "moved": False}

@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from ..join.offsets import PAIR_TOLERANCE_S, absolute_times
+from ..join.offsets import absolute_times
 from ..kinematics import SMOOTH_SECONDS, Kinematics, _fill_gaps, smooth
 from ..rules import Check, RuleResult, Thresholds
 from ..strokes import Stroke
@@ -27,6 +27,7 @@ from .calibrate import Rig
 
 MIN_VISIBILITY = 0.3  # both views' own confidence in the joint
 MAX_EPI_PX = 12.0  # a pair whose rays pass this far apart (as image distance) is two different guesses
+MAX_BRACKET_S = 0.1  # the page's model skips frames while busy: a joint is read between front frames this far apart
 THREE_D_RULES = [(11, "hip_hinge", "Hip hinge (3D)")]
 
 
@@ -58,7 +59,7 @@ def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) ->
     right = np.searchsorted(t_front, t_side).clip(1, max(len(t_front) - 1, 1))
     left = right - 1
     span = t_front[right] - t_front[left]
-    si = np.nonzero((t_side >= t_front[left]) & (t_side <= t_front[right]) & (span <= 2 * PAIR_TOLERANCE_S + 1e-9))[0]
+    si = np.nonzero((t_side >= t_front[left]) & (t_side <= t_front[right]) & (span <= MAX_BRACKET_S))[0]
     pairs = si
     if not len(si):
         return Joints3D(xyz, epi, 0)

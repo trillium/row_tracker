@@ -13,7 +13,7 @@ from ..track import PoseTrack
 from .angles import RigMismatch, body_angles, drift_px, drift_warning, triangulate, with_3d
 from .calibrate import Rig
 
-MIN_COVERAGE = 0.5  # share of side frames that need a 3D knee, or the flat angles stay: 3D from a few frames judges nothing
+MIN_COVERAGE = 0.5  # share of side frames an angle needs in 3D, each of knee, hip and elbow on its own, or its flat angle stays
 
 
 @dataclass

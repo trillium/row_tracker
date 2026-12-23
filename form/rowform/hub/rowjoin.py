@@ -11,7 +11,7 @@ from pathlib import Path
 from ..join.pm5 import read_strokes
 from ..join.session import join_row, read_posture, save
 from ..track import read_csv
-from ..tri.calibrate import RIG_FILE, Rig
+from ..tri.calibrate import Rig
 from .spool import Paths, stamp
 
 log = logging.getLogger("rowform.hub.rowjoin")
@@ -44,8 +44,7 @@ class JoinJob:
     metas: dict[str, Path] = field(default_factory=dict)  # view -> the stream's meta file
     strokes: Path | None = None
     view_checks: dict[str, dict] = field(default_factory=dict)  # the row's room check per view
-    rig: Rig | None = None  # the rig the row's live verdicts used; read from disk instead unless `rig_given`
-    rig_given: bool = False
+    rig: Rig | None = None  # the rig the row's live verdicts used, kept so a recalibration after the row cannot change it
 
 
 def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
@@ -60,17 +59,9 @@ def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
         return None
     pm5 = read_strokes(job.strokes) if job.strokes is not None and job.strokes.exists() else []
     front = tracks.get("front45")
-    if job.rig_given:
-        rig = job.rig
-    else:
-        try:
-            rig = Rig.load(job.sessions_dir / RIG_FILE)
-        except (ValueError, KeyError, OSError):  # a damaged rig file must not lose the row: it is joined flat
-            log.exception("could not read the rig calibration; joining flat")
-            rig = None
     session = join_row(tracks["side"][1], front[1] if front else None, pm5, rows_file,
                        side_name=tracks["side"][0].name, front_name=front[0].name if front else "",
-                       posture=read_posture(tracks["side"][0]), rig=rig, view_shift=job.view_checks or None)
+                       posture=read_posture(tracks["side"][0]), rig=job.rig, view_shift=job.view_checks or None)
     path = save(session, job.sessions_dir)
     summary = session.summary()
     log.info("joined row saved: %s (%d strokes, %d matched to the PM5, %d camera strokes the PM5 did not count "
