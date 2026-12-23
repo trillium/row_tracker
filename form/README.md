@@ -221,8 +221,8 @@ row form reread              # read kept rows again with the slow models (overni
   (at most once a minute), mid-row too: the hub reads `camera.html` every second
   (`PAGE_WATCH_S`) and tells the open pages its new version, and a page that
   reconnects after a restart compares the version the hub names. A page sends
-  what it holds before it reloads; the reload itself loses about 1-2 s of that
-  view, in the same spool.
+  what it holds before it reloads; the reload itself leaves a short gap in that
+  view (the camera starting again), in the same spool.
 - **Restarting mid-row.** A new version can go live while someone rows
   (`launchctl kickstart -k`): the row is not split. On SIGTERM the hub ends each
   spool on a whole frame, notes its stream `interrupted` and closes the pages'
