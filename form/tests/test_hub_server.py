@@ -22,6 +22,7 @@ from rowform.hub.server import Hub
 from rowform.track import JOINTS, read_csv
 
 from conftest import FIXTURES
+from spinefixtures import navy_in_3d
 
 PAGE_AHEAD_MS = 500.0  # this page's clock runs half a second ahead of the hub's
 # Landmark messages a camera page sent while Chrome read the Navy rowing video (fixtures/README.md).
@@ -479,7 +480,36 @@ async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub
     rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, look)
     assert await next_of(ws, "look") == {"type": "look", **look}
     await until(lambda: got)
-    assert got[0]["posture"] == look["posture"]
+    assert got[0]["posture"] == {"hinge": 31.0, "back": None}  # no row, so no back reading
+    await ws.close()
+    await watcher.stop()
+    await bridge.close()
+
+
+async def test_the_side_poses_posture_carries_the_live_back_reading_up_the_bridge_feed(client, hub):
+    """The captain: "I want that reading and I want that monitoring to render". While a row is filmed the side
+    view's posture on the bridge feed carries the back's curve now, and whether it is trusted and warning
+    (rowform.hub.backlive), beside the hinge; /api/status shows how the back is read."""
+    await hub.on_gate(True)
+    bridge, watcher, got = await watched_bridge(hub)
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    await ws.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1920, "height": 1080}))
+    await sync_clock(ws)
+    await send_frame(ws, page_now())
+    await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
+    now = time.time()
+    clip = navy_in_3d("navy-demo-stroke")
+    for t, pts in clip:  # a stroke's readings, the last of them just now
+        hub.back.add(now - clip[-1][0] + t, pts)
+    (rec,) = FakeRecording.made
+    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, {"hint": None, "posture": {"hinge": 31.0}})
+    await until(lambda: got)
+    back = got[0]["posture"]["back"]
+    assert got[0]["posture"]["hinge"] == 31.0 and set(back) == {"deg", "trusted", "warn"}
+    assert isinstance(back["deg"], float) and back["trusted"] is False and back["warn"] is False
+    status = (await (await client.get("/api/status")).json())["back"]
+    assert status["rig"] is False and status["running"] is False and status["now"] == back
     await ws.close()
     await watcher.stop()
     await bridge.close()

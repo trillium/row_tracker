@@ -140,8 +140,10 @@ point is left out where the edge runs off the picture or lies next to an arm
 often hidden there and the finish's back curve reads `-`; the catch and the
 recovery show the whole back). Each body has its own resting curve, so the change between strokes, or from the finish to the catch, says
 more than the number itself. `row form video` and the side view's re-score read the
-mask; the live views leave it off to keep the model fast, so live sessions have
-no back curve. The report prints the session's medians; `--detail` adds each
+mask; the live views leave it off to keep the model fast, so a stroke's back curve
+comes only from the re-score. The camera hub reads the back's curve live another
+way, from both cameras in 3D, to warn of a rounded catch (Live back curve under
+Camera hub below). The report prints the session's medians; `--detail` adds each
 stroke's.
 
 The camera hub reads the neck again after the row with RTMPose whole-body
@@ -428,7 +430,58 @@ row form reread              # read kept rows again with the slow models (overni
   torso's hinge of the newest picture (as in Posture above). It prints no neck: each stroke's
   neck is read after the row by RTMPose whole-body (Posture above), and the
   live model's head points can put it up to 12° elsewhere at a catch; and no
-  back curve, which needs MediaPipe's body mask, read only in the re-score.
+  flat back curve, which needs MediaPipe's body mask, read only in the re-score
+  (the live back curve below is read in 3D instead).
+- **Live back curve.** While a rig fits the two cameras, the hub reads the
+  back's curve from both views in 3D and warns when the back rounds at the catch
+  (`rowform.hub.backlive`, `rowform.spine`, `rowform.backwatch`). Neither live
+  pose model gives the spine, so a process of its own decodes both views' frames
+  again and, at most 10 times a second (`BACK_HZ`), reads
+  [SpinePose](https://github.com/dfki-av/spinepose) (`spinepose-m`, through
+  rtmlib) on the newest side picture and the 45-degree picture within 17 ms of
+  it, after the capture offset. SpinePose's 37 points are Halpe26's body points
+  and nine along the spine and neck. Its weights are published under CC BY-NC
+  4.0 (non-commercial use only), fetched once into the model cache and checked
+  against a pinned SHA-256.
+  - *Measure.* The hub lays both pictures' points into 3D through the rig,
+    leaving out a point either view scores under 0.3 or whose two rays miss by
+    over 12 px. The bend is the angle between straight lines through the lower
+    four and the upper four of the back's seven points (pelvis to the base of
+    the neck), seen along the line between the hips and shoulders: + rounded,
+    - arched, 0 flat. An angle needs no scale, so a rig learned from the
+    rower's joints serves as well as a measured one. Without a rig there is no
+    reading and no process: one camera 45 degrees off the rower's side
+    foreshortens the back and reads a bend that is not there.
+  - *Catches.* The hands' distance from the feet along the line the pelvis
+    slides on, with the strokes' own 30 cm turn and 65 cm drive (How it works
+    below). A catch's reading is the median within 0.15 s of it.
+  - *Trust.* A reading is trusted once six catches in a row have one, the
+    median change from one catch to the next over them is 3 degrees or less,
+    and the first such run's catches spread (median absolute deviation) 2
+    degrees or less; that run's median becomes this rower's own flat. A catch
+    is rounded at 8 degrees or three standard deviations over it, whichever is
+    more, and the warning shows from the second rounded catch in a row, only
+    while trusted. A catch with no reading starts the count again, and so does
+    a new row. These are starting values that no recording of a rounded catch
+    on an erg has tuned. On public videos: a person bending to lift reads -5
+    degrees with the back held flat and +17 rounded, and its flat stretch never
+    reads steady enough to trust; the Navy instructor's catches read 7-16
+    degrees and are trusted at the sixth with no warning, then not steady
+    again as the video's demonstrated mistakes move the catch 3-4 degrees a
+    stroke. A catch that never reads steady never warns; the record below
+    holds what a real row reads, for setting these.
+  - *Pose rate.* The process runs at a lower priority (nice 10) on the GPU
+    through Core ML, about 20 ms a pair. On an 8-core Apple M2 fed the Navy video
+    at 1280x720 and 30 fps, the side view's RTMPose read 30.0 pictures a second
+    in about 10 ms with it and without it, and 29.5-30.0 with it beside eight
+    busy processes (29.9 without); the back read 8-8.5 pairs a second.
+  - *Status and record.* `/api/status` has `back`: whether there is a rig and a
+    process, pairs read a second, `unseen` (pairs where a view found nobody),
+    `model_ms`, `dropped` frames, any `error`, the reading `now` and the last
+    `catch`'s judgement. Every reading (its points, in the rig's units) and
+    every catch's judgement go to `sessions/<time>-hub-back.jsonl`, for tuning
+    the trust rule on real rows; like the rest of `sessions/` it measures the
+    rower's body and stays on the hub's computer.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
@@ -472,8 +525,10 @@ row form reread              # read kept rows again with the slow models (overni
   at most 10 a second (`POSE_OUT_HZ`), never a picture. The bridge passes it only
   to the `/strokes` pages on the tailnet, which draw it as a stick figure per
   view, and keeps none of it. A slow link drops older poses instead of falling behind.
-  The side view's pose also carries its `posture` (`{"hinge": -37.6}`, as the
-  camera page prints it), which the rowing page prints under the side figure.
+  The side view's pose also carries its `posture` (`{"hinge": -37.6, "back":
+  {"deg": 9.4, "trusted": true, "warn": false}}`, the hinge as the camera page
+  prints it, the back as Live back curve below reads it, or null), which the
+  rowing page prints under the side figure.
 - **Live 3D body on `/strokes`.** At the same rate, while the cameras film, the hub
   pairs both views' last 3 s through the rig (`rowform.tri.angles.triangulate`) and
   sends the newest moment both saw as one body (`rowform.hub.body3d`):
@@ -486,6 +541,10 @@ row form reread              # read kept rows again with the slow models (overni
   the old rig until the next placing, within a minute. A later reading of the same
   moment joins the message as a field of its own, its points put in the same axes by
   `body3d.to_rower`.
+  With a live back reading (Live back curve below), an `ok` body also carries `back`,
+  as in the side view's posture, and `spine`: the back reading's nine points within
+  0.1 s of the body's moment, from the pelvis to the top of the neck, in the same
+  axes (`body3d.to_rower`), which the page draws as the back's line.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
