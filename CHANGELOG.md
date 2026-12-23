@@ -1,5 +1,20 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — a room-removed clip of any kept row (`row form clip`)
+
+Files: form/, row.sh, AGENTS.md, CHANGELOG.md
+
+- `row form clip ROW START END` writes a silent video of the front-left camera
+  with the room removed and the rower, handle, chain and machine kept, filled
+  with black, a chosen picture or the blurred room; `--room-too` also writes
+  the removed room alone. It goes to `sessions/clips/` and is never posted.
+- The room average comes from the row itself, and matting that matches it is
+  dropped, sparing the thighs and shins.
+- `row form clip-outline` keeps a machine outline traced once per camera
+  placement; a nudged camera is followed.
+- The matting model (Robust Video Matting, GPL-3.0) is downloaded at the first
+  run and checked against a pinned SHA-256.
+
 ## 2026-12-23 — every PM5 stroke in the hub's stroke log
 
 Files: form/, CHANGELOG.md

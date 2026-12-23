@@ -54,6 +54,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   Tests: `tests/test_labels.py`, `tests/test_reread.py` (fake models on the tririg rower; the real models are downloaded,
   1.2 GB for ViTPose-L, only on the computer that runs them).
 
+- `row form clip` (`form/rowform/clip/`) makes a room-removed video of a kept row, on m1studio1 only (README's
+  Clips section). The matting weights are GPL-3.0: downloaded and hash-checked at first run, never committed.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.
