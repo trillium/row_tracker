@@ -222,7 +222,12 @@ row form reread              # read kept rows again with the slow models (overni
   (`PAGE_WATCH_S`) and tells the open pages its new version, and a page that
   reconnects after a restart compares the version the hub names. A page sends
   what it holds before it reloads; the reload itself leaves a short gap in that
-  view (the camera starting again), in the same spool.
+  view (the camera starting again), in the same spool. It reloads only once the hub
+  has stayed up 10 s since naming the version (`SETTLED_MS`): a reload caught by the
+  restart that follows a pull would leave the tab on Chrome's error page, which a
+  background tab never leaves. Each page also holds a browser lock, because Chrome
+  freezes a background tab that is not filming, and a frozen page misses the row's
+  start and a restarted hub for minutes.
 - **Restarting mid-row.** A new version can go live while someone rows
   (`launchctl kickstart -k`): the row is not split. On SIGTERM the hub ends each
   spool on a whole frame, notes its stream `interrupted` and closes the pages'
