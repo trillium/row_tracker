@@ -87,6 +87,8 @@ def page_version() -> str:
 class Client:
     view: str
     ws: web.WebSocketResponse | PostLink
+    page: str = ""  # the page's own id, and the number of this attempt of its to reach the hub
+    attempt: int = 0
     clock: ClockSync = field(default_factory=ClockSync)
     hello: dict = field(default_factory=dict)
     arrivals: deque = field(default_factory=lambda: deque(maxlen=300))
@@ -122,7 +124,7 @@ class Hub:
         self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
         self._keeper, self.floor_bytes = keeper, floor_bytes
         self.clients: dict[str, Client] = {}
-        self._links: dict[str, PostLink] = {}  # by the id each page gave its own
+        self._links: dict[tuple[str, int], PostLink] = {}  # by page id and attempt
         self.recordings: dict[str, Recording] = {}
         # Where each live pose also goes, beside its own camera page: serve() points it at the
         # bridge feed, whose /strokes page draws the poses as stick figures.
@@ -709,22 +711,29 @@ class Hub:
         return web.FileResponse(path, headers={"Content-Type": content_type, "Cache-Control": "max-age=604800"})
 
     @staticmethod
-    def _view_of_own_page(request: web.Request) -> str:
+    def _caller(request: web.Request) -> tuple[str, str, int]:
+        """The view a page asks for, the page's id and the number of its attempt; refuses another site's page."""
         view = request.query.get("view")
         if view not in VIEWS:
             raise web.HTTPBadRequest(text="unknown view")
         origin = request.headers.get("Origin")
         if origin and urlsplit(origin).netloc != request.headers.get("Host"):
             raise web.HTTPForbidden(text="cross-site connection refused")
-        return view
+        attempt = request.query.get("attempt", "0")
+        return view, request.query.get("page", ""), int(attempt) if attempt.isdecimal() else 0
 
-    async def _join(self, view: str, ws: web.WebSocketResponse | PostLink) -> Client:
-        """A page is here: it takes its view from any page before it, and hears where things stand."""
-        client = Client(view, ws)
+    async def _join(self, view: str, ws: web.WebSocketResponse | PostLink, page: str, attempt: int) -> Client | None:
+        """A page is here: it takes its view from any page before it, and hears where things stand. None for an
+        attempt the page gave up on, which can reach a busy hub after the one that took its place."""
+        client = Client(view, ws, page, attempt)
         previous = self.clients.get(view)
+        same_page = previous is not None and page != "" and previous.page == page
+        if same_page and previous.attempt > attempt:
+            await ws.close()
+            return None
         self.clients[view] = client
         if previous is not None:
-            await previous.ws.close(message=b"another page took this view")
+            await previous.ws.close(message=b"" if same_page else b"another page took this view")
         await ws.send_json({"type": "capture", "on": self.gate.on})
         await ws.send_json({"type": "page", "version": page_version()})
         waiting = self.moments_message()
@@ -738,10 +747,12 @@ class Hub:
             del self.clients[client.view]
 
     async def socket(self, request: web.Request) -> web.StreamResponse:
-        view = self._view_of_own_page(request)
+        view, page, attempt = self._caller(request)
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 * 1024 * 1024)
         await ws.prepare(request)
-        client = await self._join(view, ws)
+        client = await self._join(view, ws, page, attempt)
+        if client is None:
+            return ws
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -754,14 +765,18 @@ class Hub:
 
     async def link(self, request: web.Request) -> web.Response:
         """One post of a page that talks over plain requests (rowform.hub.link)."""
-        view, key = self._view_of_own_page(request), request.query.get("id", "")
+        view, page, attempt = self._caller(request)
+        key = (page, attempt)
         body = await request.read()
         link = self._links.get(key)
         if link is None:
-            if self.stopping or not key or "open" not in request.query:
+            if self.stopping or not page or "open" not in request.query:
                 raise web.HTTPGone(text="no such link; open a new one")  # this hub started after the page's last post
             link = self._links[key] = PostLink()
-            link.client = await self._join(view, link)
+            link.client = await self._join(view, link, page, attempt)
+            if link.client is None:
+                del self._links[key]
+                return web.json_response(link.answer())
         link.heard = time.monotonic()
         try:
             for binary, data in messages(body):
@@ -775,7 +790,7 @@ class Hub:
             self._drop_link(key)
         return web.json_response(link.answer())
 
-    def _drop_link(self, key: str) -> None:
+    def _drop_link(self, key: tuple[str, int]) -> None:
         self._leave(self._links.pop(key).client)
 
     async def _link_loop(self) -> None:

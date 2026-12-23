@@ -28,7 +28,7 @@ class WebSocket {
   drop() { if (this.readyState < 3) { this.readyState = 3; this.onclose({}); } }
 }
 const worker = vm.createContext({
-  WebSocket, TextEncoder, performance: { timeOrigin: 0, now: () => now }, setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+  WebSocket, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
   postMessage: (m) => { if (m.type === 'reload') reloads.push(now / 1000); },
 });
 vm.runInContext(script, worker);

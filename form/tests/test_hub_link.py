@@ -37,8 +37,9 @@ def body(*messages):
     return b"".join(struct.pack("<BI", isinstance(m, bytes), len(d)) + d for m, d in zip(messages, data))
 
 
-async def post(client, key, *messages, view="side", opening=False, **kwargs):
-    r = await client.post(f"/link?view={view}&id={key}{'&open=1' if opening else ''}", data=body(*messages), **kwargs)
+async def post(client, page, *messages, view="side", attempt=1, opening=False, **kwargs):
+    where = f"/link?view={view}&page={page}&attempt={attempt}{'&open=1' if opening else ''}"
+    r = await client.post(where, data=body(*messages), **kwargs)
     if r.status != 200:
         return r.status
     answer = await r.json()
@@ -112,6 +113,27 @@ async def test_a_page_from_another_site_cannot_post(rowing):
 async def test_a_post_cut_short_keeps_the_link(rowing, cut):
     hub, client = rowing
     await opened(client, "a")
-    r = await client.post("/link?view=side&id=a", data=body({"type": "ping", "c0": page_now()})[:cut])
+    r = await client.post("/link?view=side&page=a&attempt=1", data=body({"type": "ping", "c0": page_now()})[:cut])
     assert r.status == 200
     assert (await post(client, "a", {"type": "ping", "c0": page_now()}))[0][0]["type"] == "pong"
+
+
+async def test_an_attempt_the_page_gave_up_on_cannot_take_the_view_back(rowing):
+    """A busy hub can handle a page's abandoned WebSocket after the link that took its place. Told that another page
+    took its view, the page would stop for good."""
+    hub, client = rowing
+    await post(client, "a", attempt=2, opening=True)
+    late = await client.ws_connect("/ws?view=side&page=a&attempt=1")
+    assert (await late.receive()).type.name in ("CLOSE", "CLOSING", "CLOSED")
+    assert (await post(client, "a", {"type": "ping", "c0": page_now()}, attempt=2))[1] is None
+    assert (await (await client.get("/api/status")).json())["views"]["side"]["link"] == "requests"
+
+
+async def test_a_pages_newer_attempt_replaces_its_older_one_without_calling_it_another_page(rowing):
+    hub, client = rowing
+    old = await client.ws_connect("/ws?view=side&page=a&attempt=1")
+    await post(client, "a", attempt=2, opening=True)
+    while (msg := await old.receive()).type.name == "TEXT":
+        pass
+    assert msg.type.name == "CLOSE" and "another page" not in (msg.extra or "")
+    assert (await post(client, "a", attempt=2))[1] is None

@@ -141,8 +141,8 @@ const OPEN_MS = 3000, POST_FILMING_MS = 100, POST_IDLE_MS = 500, POST_TIMEOUT_MS
 const utf8 = new TextEncoder();
 // A WebSocket's face on plain requests, one at a time; the format is in rowform/hub/link.py.
 class PostLink {
-  constructor() {
-    this.url = url.replace(/^ws(s?:.*)\/ws\?/, 'http$1/link?') + '&id=' + crypto.randomUUID();
+  constructor(address) {
+    this.url = address.replace(/^ws(s?:.*)\/ws\?/, 'http$1/link?');
     this.readyState = 0; this.bufferedAmount = 0; this.out = []; this.posting = false; this.hurry = false;
     this.timer = setTimeout(() => this.post('&open=1'), 0);
   }
@@ -172,9 +172,13 @@ class PostLink {
   end(reason) { this.readyState = 3; clearTimeout(this.timer); this.onclose({ reason }); }
 }
 
+// Every attempt names this page and its number, so the hub can tell a late one this page gave up on from another page.
+const PAGE_ID = crypto.randomUUID();
+let attempt = 0;
 function connect(overRequests = false) {
   clockReady = false;
-  const link = ws = overRequests ? new PostLink() : new WebSocket(url);
+  const address = `${url}&page=${PAGE_ID}&attempt=${++attempt}`;
+  const link = ws = overRequests ? new PostLink(address) : new WebSocket(address);
   if (!overRequests) setTimeout(() => {
     if (link.readyState !== 0) return;
     link.onclose = null; link.close();
