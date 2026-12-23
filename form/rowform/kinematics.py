@@ -11,6 +11,11 @@ Conventions (image coordinates, y grows downward):
   wrist_frac    wrist position along the torso: 0 at the hip, 1 at the shoulder.
   neck, back    posture measures in degrees (rowform.posture); NaN where the
                 ears or the back's outline were not read.
+
+A pose model puts every joint somewhere, also one the picture does not show:
+feet below its edge land beside the hips, and a hand past it stays at the edge.
+The knee, elbow, shin and wrist heights are NaN there. handle_cm is not, for a
+hand held at the picture's edge still turns there, which is all `strokes` asks.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .posture import back_bend, hinge_angle, neck_angle
-from .track import PoseTrack
+from .track import PoseTrack, in_sight
 
 _SIDE_JOINTS = ("shoulder", "elbow", "wrist", "hip", "knee", "ankle")
 
@@ -46,6 +51,11 @@ _SCALE_STEP_S = 5.0
 HANDS_SCORE = 0.45
 HANDS_SECONDS = 5.0
 _HANDS_STEP_S = 0.5
+
+
+# A limb is seen at a moment when the picture shows all of it in at least half of
+# this long around: a guessed joint's score passes for a sighting now and then.
+SEEN_SECONDS = 0.5
 
 
 @dataclass
@@ -141,6 +151,14 @@ def _rolling_median(x: np.ndarray, t: np.ndarray, seconds: float, step: float) -
     return np.interp(t, at, medians) if at else np.full(len(t), np.nan)
 
 
+def _seen(track: PoseTrack, names: list[str], fps: float) -> np.ndarray:
+    """Per frame, whether the picture shows all of these joints at about that moment."""
+    if "built_from" in track.meta:  # no picture: rowform.tri.sideview has left out what its cameras did not see
+        return np.ones(len(track), dtype=bool)
+    shown = np.all([in_sight(track.joint(n), track.joint_vis(n), (track.width, track.height)) for n in names], axis=0)
+    return smooth(shown.astype(float), max(1, int(round(SEEN_SECONDS * fps)) | 1)) >= 0.5
+
+
 def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
     if len(track) < 2:
         raise ValueError("need at least two frames of pose data")
@@ -174,6 +192,8 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
         reach = np.percentile(forward * wr[np.isfinite(wr[:, 0]), 0], 98) if np.isfinite(wr).any() else np.nan
         foot = np.array([forward * reach, np.nanmedian(wr[:, 1]) if np.isfinite(wr).any() else np.nan])
 
+    leg, arm, wrist, wrist_and_torso = (_seen(track, [f"{side}_{j}" for j in joints], fps) for joints in (
+        ("hip", "knee", "ankle"), ("shoulder", "elbow", "wrist"), ("wrist",), ("shoulder", "hip", "wrist")))
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)
     lean = hinge_angle(sh, hip, forward)
@@ -208,13 +228,13 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
         forward=forward,
         cm_per_px=float(np.nanmedian(scale)) if np.isfinite(scale).any() else float("nan"),
         fps=fps,
-        knee=smooth(knee, window),
-        elbow=smooth(elbow, window),
+        knee=np.where(leg, smooth(knee, window), np.nan),
+        elbow=np.where(arm, smooth(elbow, window), np.nan),
         lean=smooth(lean, window),
-        shin=smooth(shin, window),
+        shin=np.where(leg, smooth(shin, window), np.nan),
         handle_cm=smooth(handle_cm, window),
-        wrist_cm=smooth(wrist_cm, window),
-        wrist_frac=smooth(wrist_frac, window),
+        wrist_cm=np.where(wrist, smooth(wrist_cm, window), np.nan),
+        wrist_frac=np.where(wrist_and_torso, smooth(wrist_frac, window), np.nan),
         neck=smooth(neck, window),
         back=smooth(back, window),
         visibility=vis,

@@ -204,7 +204,7 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
             for i, _ in pairs:
                 paired[i] = True
             sync["paired_frames"] = len(pairs)
-            sig = signals(front, offset.offset_s, paired)
+            sig = signals(front, offset.offset_s, paired, reading.rigs)
             fronts = [score_stroke(sig, c.catch, c.finish, th) for c in cam]
     else:
         warnings.append("No front-left view was filmed: its checks are not judged.")

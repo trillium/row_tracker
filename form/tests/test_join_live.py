@@ -17,7 +17,7 @@ from rowform.hub.gate import BridgeWatcher, CaptureGate
 from rowform.hub.server import Hub
 from rowform.join.live import LiveJoin, flags_for
 from rowform.rules import Check, RuleResult
-from rowform.track import PoseTrack
+from rowform.track import JOINT_NAMES, PoseTrack
 
 # The bridge's own limits (pm5_camera.py in pm5-ha-bridge: VIEWS, MAX_FLAGS, MAX_TITLE, MAX_NOTE, FLAG_ID);
 # a verdict outside them is refused with 400, so a stand-in for the bridge applies the same ones.
@@ -300,3 +300,26 @@ def test_a_square_side_cameras_live_verdicts_are_the_same_with_and_without_a_rig
     assert len(sent["rig"]) == 8 and {f["id"] for b in sent["rig"] for f in b["flags"]} > {"catch"}
     for ours, theirs in zip(sent["rig"], sent["none"]):
         assert [f for f in ours["flags"] if f["id"] != "hip-hinge"] == theirs["flags"]  # the one rule only a rig can judge
+
+
+def test_a_left_arm_that_lags_is_flagged_live_once_the_cameras_are_placed():
+    """Intent: the front-left checks judge the rower and not the angle they are filmed from (the first two-camera
+    row, 2026-12-22), so left and right are compared only once it is known where the cameras stand."""
+    from tririg import FRONT_LEFT, SQUARE, film, rower, true_rig
+
+    body = rower()
+    late = body.copy()
+    for joint in ("left_elbow", "left_wrist"):
+        j = JOINT_NAMES.index(joint)
+        late[6:, j] = body[:-6, j]  # six pictures, a fifth of a second
+    side, front = film(late, SQUARE, "side"), film(late, FRONT_LEFT, "front45", delay_s=0.12)
+    flagged = {}
+    for name in ("placed", "not placed"):
+        live = LiveJoin()
+        if name == "placed":
+            live.use(true_rig(body, SQUARE, FRONT_LEFT, 0.12), placed=True)
+        flagged[name] = ["lr-timing" in {f["id"] for f in b["flags"]}
+                         for b in run_live(live, side, front, pm5_messages(catches_of(navy_row()), 0.45))
+                         if b["view"] == "front45"]
+    assert min(len(sent) for sent in flagged.values()) >= 7  # the first one may come before the views are lined up
+    assert all(flagged["placed"]) and not any(flagged["not placed"])

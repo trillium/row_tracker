@@ -14,9 +14,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..join.offsets import absolute_times
-from ..track import JOINT_NAMES, PoseTrack
+from ..track import JOINT_NAMES, MIN_VISIBILITY, PoseTrack
 from ..tri.angles import triangulate_points
-from ..tri.body import MIN_VISIBILITY, at_times, trust
+from ..tri.body import at_times, trust
 from ..tri.calibrate import VIEWS, Rig
 
 MEET_PX = 5.0  # in a 1280x720 picture: how far the met point may fall from either camera's own reading

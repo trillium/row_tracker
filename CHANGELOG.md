@@ -1,5 +1,27 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — form rules judge only what the cameras show
+
+Files: form/, CHANGELOG.md
+
+No stroke of the first real two-camera row passed: eight rules failed most of
+its 440 strokes. Checked against the row's video, five of them had judged
+guesses at joints out of the picture, one the camera's angle, and two were right.
+
+- The side picture ended above the feet and the hands left it at each catch.
+  Knee, shin and elbow angles and wrist heights are now read only where the
+  picture shows the whole limb, so rules 1-4 and 7 show `-` on such a row
+  instead of failing, and the report says the legs were out of the picture.
+- Left-right timing and level hands were measured in the front-left picture,
+  where a rower who moves evenly looks uneven. The hands are now placed in
+  metres from where the cameras stand, the arms are timed by the hands instead
+  of the elbows, and the timing limit is 8% of the drive instead of 0.08 s.
+- Handle path and rhythm are unchanged: the front-left camera and three larger
+  pose models agree with what the side camera reads.
+
+Verified: `npm run test:form`, and the row judged again from its saved tracks:
+left-right timing fails 5 strokes (was 420) and level hands 5 (was 171).
+
 ## 2026-12-23 — each row's video as an MP4 (`row form export`)
 
 Files: form/, CHANGELOG.md

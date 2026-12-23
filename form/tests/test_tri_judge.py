@@ -84,6 +84,13 @@ def test_the_hip_angle_is_judged_wherever_both_cameras_were_placed(turned, squar
         assert len(hips) == 8 and "skip" not in {r["status"] for r in hips}
 
 
+def test_a_joined_row_compares_left_and_right_from_where_it_found_the_cameras(turned, square):
+    # The body's halves move as one; the first real two-camera row (2026-12-22) failed 420 of 440 strokes on timing.
+    for data in (turned, square):
+        by_key = [{r["key"]: r["status"] for r in s["views"]["front45"]["rules"]} for s in data["strokes"]]
+        assert [(s["lr_timing"], s["hands_level"]) for s in by_key] == [("pass", "pass")] * 8
+
+
 def test_a_turned_side_camera_with_no_second_view_is_not_judged_rather_than_judged_wrong(body):
     data = join_row(film(body, FRONT_RIGHT, "side", 2.5), None, []).to_dict()
     assert data["views"]["side"]["angles"]["angles"] == "not judged"

@@ -41,6 +41,10 @@ JOINTS: dict[str, int] = {
 }
 JOINT_NAMES = list(JOINTS)
 
+# What makes a joint a sighting rather than the model's guess at one it cannot see (`in_sight`).
+MIN_VISIBILITY = 0.3  # under this score RTMPose is guessing
+EDGE_SHARE = 0.02  # a joint past the picture's edge is put just inside it: this near, as a share of the picture's size
+
 # Per joint: image x, y in pixels (y grows downward), the model's own confidence
 # 0-1 (MediaPipe's visibility), and world x, y, z in metres (MediaPipe's
 # hip-centred estimate; blank where RTMPose read, rowform.rtmpose).
@@ -52,6 +56,15 @@ _FIELDS = ("x", "y", "v", "wx", "wy", "wz")
 # line's length. NaN where the edge was not read (no mask, or an arm in the way).
 BACK_STATIONS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 BACK_COLUMNS = [f"back_{round(s * 100)}" for s in BACK_STATIONS]
+
+
+def in_sight(xy: np.ndarray, vis: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Which of the (..., 2) pixels are joints the picture of this (width, height) shows."""
+    w, h = size
+    x, y = xy[..., 0], xy[..., 1]
+    with np.errstate(invalid="ignore"):
+        return (vis >= MIN_VISIBILITY) & (x > EDGE_SHARE * w) & (x < (1 - EDGE_SHARE) * w) \
+            & (y > EDGE_SHARE * h) & (y < (1 - EDGE_SHARE) * h)
 
 
 @dataclass

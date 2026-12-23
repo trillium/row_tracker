@@ -2,10 +2,14 @@
 names or that can be seen in its frames (fixtures/README.md). Thresholds are the
 rule set's own numbers, from rowform.rules.Thresholds."""
 
+from dataclasses import replace
+
 import numpy as np
+import pytest
 
 from rowform.kinematics import compute
 from rowform.rules import Thresholds, _consistency_metrics, rule_consistency, score
+from rowform.session import view_warnings
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, read_csv
 
@@ -145,3 +149,33 @@ def test_a_drive_out_of_sight_is_not_judged_rather_than_failed():
     assert drive.note.startswith("not visible")
     # The stroke the passer-by did not hide is judged as before.
     assert results[1].rule("drive_order").status == "fail"
+
+
+def test_rules_that_read_the_legs_are_not_judged_with_the_feet_below_the_picture(scored):
+    # On the first two-camera row (2026-12-22) the side picture ended above the feet, and the model's guesses at
+    # them failed nearly all of 440 strokes on rules 1 to 4 and 7. This is the demonstration cut the same way.
+    k, _, strokes = scored("navy-feet-cut")
+    assert len(strokes) == 1
+    for key, unseen in (("catch", "shin"), ("drive_order", "knee"), ("finish", "knee"), ("recovery_order", "knee")):
+        rule = strokes[0].rule(key)
+        assert rule.status == "skip"
+        assert rule.note.startswith("not visible: ") and unseen in rule.note
+    assert check(strokes[0].rule("catch"), "torso forward").value is not None  # what was seen is still measured
+    assert strokes[0].rule("handle_path").status != "skip"  # the hands stayed in the picture
+    assert any("feet" in w for w in view_warnings(k, 1))
+
+
+def test_an_arm_that_reaches_out_of_the_picture_at_the_catch_is_not_judged_there():
+    # The demonstration in a picture that ends just short of the catch, where the wrist is at x = 1306 by eye. The
+    # model holds a hand past the edge at the edge, as it did on that row.
+    whole = read_csv(FIXTURES / "navy-demo-stroke.pose.csv")
+    cut = replace(whole, width=1290, xy=np.minimum(whole.xy, [1290, np.inf]))
+    k = compute(cut)
+    strokes = segment(k.handle_cm)
+    rule = score(k, strokes)[0].rule("catch")
+    assert (rule.status, rule.note) == ("skip", "not visible: elbow")
+    assert check(rule, "shin from vertical").value is not None
+    seen = compute(whole)
+    s, = segment(seen.handle_cm)
+    assert k.t[strokes[0].finish] == seen.t[s.finish]
+    assert k.t[strokes[0].catch] == pytest.approx(seen.t[s.catch], abs=0.5)  # the hand still turns, at the edge

@@ -126,7 +126,7 @@ class LiveJoin:
             pairs = pair_frames(absolute_times(front) - offset, absolute_times(side))
             paired = np.zeros(len(front), dtype=bool)
             paired[[i for i, _ in pairs]] = True
-            sig = signals(front, offset, paired)
+            sig = signals(front, offset, paired, [(-np.inf, self.rig)] if self.rig is not None else [])
             self._front_until = float(sig.t[-1])
         for seg, res in zip(segments, results):
             stroke = CameraStroke(t0 + float(k.t[seg.catch]), t0 + float(k.t[seg.finish]),
