@@ -706,7 +706,7 @@ def _video_problem(video, now=None):
     at = video.get("removed_for_disk_at")
     if at and now - at < 7 * 86400:
         n = video.get("removed_for_disk", 0)
-        parts.append(f"{n} row{'s' if n != 1 else ''}' video deleted for space, the latest "
+        parts.append(f"{n} kept video{'s' if n != 1 else ''} deleted for space, the latest "
                      f"{datetime.datetime.fromtimestamp(at).strftime('%b %-d, %-I:%M %p')}; the oldest kept is "
                      f"{video.get('oldest')}")
     return (status, "up, but " + "; ".join(parts)) if parts else None

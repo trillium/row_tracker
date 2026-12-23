@@ -181,7 +181,7 @@ class KeptVideo(unittest.TestCase):
         got, _, _ = verdicts(self.hub_with(removed_for_disk=3, removed_for_disk_at=deleted_at))
         status, text = got["camera hub"]
         self.assertEqual(status, chain.WARN)
-        self.assertIn("3 rows' video deleted for space", text)
+        self.assertIn("3 kept videos deleted for space", text)
         self.assertIn("the oldest kept is 20261201T060000-hub-side", text)
 
     def test_videos_deleted_for_space_weeks_ago_are_not(self):

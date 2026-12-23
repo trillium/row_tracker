@@ -155,9 +155,22 @@ def test_a_copy_looks_whether_a_row_started_before_its_passes_and_while_it_decod
 
     keep.compress_spool(paths.spool, tmp_path / "video", pause=look)
 
-    assert phase.count("before") >= 3  # the spool's three reads, a look per hundred pictures each
-    assert phase.count("encode") == 2
-    assert phase.count("check") == 3  # a look per hundred pictures of the copy
+    # One look at the start, then three (pictures 0, 100, 200) in each of the frame_num pass and the stamp pass.
+    assert phase.count("before") == 7
+    assert phase.count("encode") == 2  # pictures 100 and 200 of the encode
+    assert phase.count("check") == 3  # pictures 0, 100 and 200 of the copy
+
+
+def test_a_jpeg_spool_is_looked_at_as_often_before_the_encode(tmp_path):
+    n = 150
+    jpegs = [cv2.imencode(".jpg", picture(i % 30))[1].tobytes() for i in range(n)]
+    paths = spool_of(tmp_path, [Frame(JPEG, T0_MS + i * 1000 / FPS, j) for i, j in enumerate(jpegs)], view="front45")
+    part = tmp_path / "video" / f"{paths.spool.stem}.mp4.part"
+    before = []
+
+    keep.compress_spool(paths.spool, tmp_path / "video", pause=lambda: before.append(1) if not part.exists() else None)
+
+    assert len(before) == 4  # the start, the count of pictures (100), the stamp pass (0 and 100)
 
 
 def test_a_copy_that_decodes_short_is_refused_and_leaves_nothing(tmp_path, units, monkeypatch):

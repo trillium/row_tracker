@@ -147,7 +147,11 @@ def _playable(spool: Path, codec: str, pause=None) -> set[int]:
     decoder fills in from the picture before, so the pictures after it still play. A picture's number, not its time, names it, since
     stamps repeat and step back."""
     if codec != "h264":
-        return set(range(sum(1 for _ in read_spool(spool))))
+        n = 0
+        for n, _ in enumerate(read_spool(spool), 1):
+            if pause is not None and n % 100 == 0:
+                pause()
+        return set(range(n))
     shown: set[int] = set()
     last: int | None = None  # frame_num of the last picture shown, None while no IDR has come
     for n, (kind, info) in enumerate(_frame_nums(read_spool(spool))):  # streamed: a spool is hundreds of MB
