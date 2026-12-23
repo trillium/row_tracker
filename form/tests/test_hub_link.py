@@ -1,0 +1,117 @@
+"""A camera page that talks to the hub over plain requests: what it sends is filmed as if over a WebSocket, and it
+hears what a WebSocket page hears."""
+
+import asyncio
+import json
+import struct
+import time
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from test_hub_server import FakeProc, FakeRecording
+
+from rowform.hub import link as links
+from rowform.hub.gate import CaptureGate
+from rowform.hub.protocol import H264_KEY, pack
+from rowform.hub.server import Hub
+
+AHEAD_MS = 500.0  # the page's clock runs this far ahead of the hub's
+
+
+@pytest.fixture
+async def rowing(tmp_path):
+    FakeRecording.made.clear()
+    gate = CaptureGate(grace_s=0.3)
+    gate.update(True)
+    hub = Hub(tmp_path, gate=gate, recording_factory=FakeRecording, rescorer=lambda *a: FakeProc(), exporter=lambda *a: FakeProc())
+    client = TestClient(TestServer(hub.app()))
+    await client.start_server()
+    await hub.start()
+    yield hub, client
+    await hub.stop()
+    await client.close()
+
+
+def body(*messages):
+    data = [m if isinstance(m, bytes) else json.dumps(m).encode() for m in messages]
+    return b"".join(struct.pack("<BI", isinstance(m, bytes), len(d)) + d for m, d in zip(messages, data))
+
+
+async def post(client, key, *messages, view="side", opening=False, **kwargs):
+    r = await client.post(f"/link?view={view}&id={key}{'&open=1' if opening else ''}", data=body(*messages), **kwargs)
+    if r.status != 200:
+        return r.status
+    answer = await r.json()
+    return [json.loads(m) for m in answer["messages"]], answer["closed"]
+
+
+def page_now():
+    return time.time() * 1000.0 + AHEAD_MS
+
+
+async def opened(client, key, view="side"):
+    """A page on a link with its clock synced; returns what it heard on opening."""
+    heard, _ = await post(client, key, view=view, opening=True)
+    for _ in range(6):
+        (pong,), _ = await post(client, key, {"type": "ping", "c0": page_now()}, view=view)
+        await post(client, key, {"type": "sample", "c0": pong["c0"], "s": pong["s"], "c1": page_now()}, view=view)
+    return heard
+
+
+async def test_frames_posted_together_are_each_filmed_at_their_own_time(rowing):
+    hub, client = rowing
+    heard = await opened(client, "a")
+    assert {"type": "capture", "on": True} in heard and any(m["type"] == "page" for m in heard)
+    filmed = [page_now() + i * 33.0 for i in range(3)]
+    await post(client, "a", *(pack(H264_KEY, t, b"\x00\x00\x00\x01x") for t in filmed))
+    (rec,) = FakeRecording.made
+    assert [f.capture_ms for f in rec.fed] == pytest.approx([t - AHEAD_MS for t in filmed], abs=5)
+    status = (await (await client.get("/api/status")).json())["views"]
+    assert (status["side"]["link"], status["front45"]["link"]) == ("requests", None)
+
+
+async def test_the_page_hears_the_row_end_on_its_next_post(rowing):
+    hub, client = rowing
+    await opened(client, "a")
+    await hub.on_gate(False)
+    heard, closed = await post(client, "a")
+    assert {"type": "capture", "on": False} in heard and closed is None
+
+
+async def test_another_page_taking_the_view_closes_the_link_and_says_why(rowing):
+    hub, client = rowing
+    await opened(client, "a")
+    ws = await client.ws_connect("/ws?view=side")
+    await ws.receive()
+    assert (await post(client, "a"))[1] == "another page took this view"
+    assert await post(client, "a") == 410
+    assert (await (await client.get("/api/status")).json())["views"]["side"]["link"] == "websocket"
+    await ws.close()
+
+
+async def test_a_restarted_hub_tells_the_page_to_open_a_new_link(rowing):
+    hub, client = rowing
+    assert await post(client, "from-before-the-restart", {"type": "ping", "c0": page_now()}) == 410
+
+
+async def test_a_page_that_stops_posting_gives_up_its_view(rowing, monkeypatch):
+    hub, client = rowing
+    await opened(client, "a")
+    monkeypatch.setattr(links, "SILENT_S", 0.2)
+    await asyncio.sleep(1.5)
+    assert hub.clients == {}
+
+
+async def test_a_page_from_another_site_cannot_post(rowing):
+    hub, client = rowing
+    assert await post(client, "a", opening=True, headers={"Origin": "https://elsewhere.example"}) == 403
+    assert hub.clients == {}
+
+
+@pytest.mark.parametrize("cut", [3, 9])
+async def test_a_post_cut_short_keeps_the_link(rowing, cut):
+    hub, client = rowing
+    await opened(client, "a")
+    r = await client.post("/link?view=side&id=a", data=body({"type": "ping", "c0": page_now()})[:cut])
+    assert r.status == 200
+    assert (await post(client, "a", {"type": "ping", "c0": page_now()}))[0][0]["type"] == "pong"

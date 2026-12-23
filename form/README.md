@@ -226,8 +226,16 @@ row form reread              # read kept rows again with the slow models (overni
   has stayed up 10 s since naming the version (`SETTLED_MS`): a reload caught by the
   restart that follows a pull would leave the tab on Chrome's error page, which a
   background tab never leaves. Each page also holds a browser lock, because Chrome
-  freezes a background tab that is not filming, and a frozen page misses the row's
-  start and a restarted hub for minutes.
+  can freeze a background tab that is not filming, and a frozen page misses the row's
+  start and a restarted hub.
+- **When Chrome has no WebSocket to give.** Chrome limits the WebSockets open across
+  all its tabs, at a number it varies from about 255 up. Past it a new one waits, with
+  no error, until others close: a page that lost its socket to a hub restart was once
+  away for 25 minutes. After 3 s (`OPEN_MS`) the page gives up on the WebSocket and
+  talks over plain requests instead (`POST /link`, `rowform/hub/link.py`), which Chrome
+  counts apart: one post at a time, 10 a second while filming, each answer carrying
+  what the hub has to say. `link` in `/api/status` says which a page is on,
+  `websocket` or `requests`. It tries the WebSocket again at its next reconnect.
 - **Restarting mid-row.** A new version can go live while someone rows
   (`launchctl kickstart -k`): the row is not split. On SIGTERM the hub ends each
   spool on a whole frame, notes its stream `interrupted` and closes the pages'
