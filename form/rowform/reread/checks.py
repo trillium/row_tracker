@@ -1,9 +1,11 @@
 """What a pose track is held against: the PM5's own measure of each stroke, and the other camera.
 
-Both are the checks ROT-74 used to rank the models, so a teacher track and the live track are judged by the same
-numbers: how far the track's stroke length is from the PM5's (a median, cm), how much its drive time wanders from the
-PM5's (the standard deviation of the difference, s), and how well the two cameras' pictures of the rower fit one body
-under the body self-calibration (the median sighting's miss, px).
+A camera's stroke length is off from the PM5's by about the same share all row long (its ruler is the rower's torso),
+and its drive time by about the same time, whichever model reads the pictures. Neither says how good the joints are,
+so both are taken out first and what is left is how closely the track follows the PM5 from stroke to stroke: the
+median gap in length after the row's own median ratio is divided out (cm; the ratio is kept beside it), and the median
+distance of the drive time's difference from its own median (s). The third number is how well the two cameras'
+pictures of the rower fit one body under the body self-calibration (the median sighting's miss, px).
 """
 
 from __future__ import annotations
@@ -14,20 +16,21 @@ from ..join.match import match_strokes
 from ..join.pm5 import PM5Stroke, hub_times
 from ..join.session import camera_strokes
 from ..kinematics import compute
-from ..rules import score
 from ..strokes import segment
 from ..track import PoseTrack
 from ..tri.calibrate import CalibrationError, place
 
 
-def stroke_check(track: PoseTrack, pm5: list[PM5Stroke]) -> dict:
-    """One camera's strokes against the PM5's. The gaps are None where fewer strokes pair than the match needs."""
-    out: dict = {"pm5_strokes": len(pm5), "camera_strokes": 0, "matched": 0, "length_gap_cm": None,
-                 "drive_spread_s": None}
+def stroke_check(track: PoseTrack, pm5: list[PM5Stroke], arm: str | None = None) -> dict:
+    """One camera's strokes against the PM5's, read off the hand of `arm`, or of the side the track is surest of. The
+    gaps are None where fewer strokes pair than the match needs."""
+    out: dict = {"arm": arm, "pm5_strokes": len(pm5), "camera_strokes": 0, "matched": 0, "length_ratio": None,
+                 "length_gap_cm": None, "drive_spread_s": None}
     try:
-        k = compute(track)
+        k = compute(track, arm)
     except ValueError:
         return out
+    out["arm"] = k.side
     if not np.isfinite(k.cm_per_px):
         return out
     strokes = segment(k.handle_cm)
@@ -35,19 +38,21 @@ def stroke_check(track: PoseTrack, pm5: list[PM5Stroke]) -> dict:
     match = match_strokes(camera_strokes(k, strokes, float(track.meta.get("t0", 0.0))), hub_times(pm5))
     if match is None:
         return out
-    results = score(k, [strokes[i] for i, _ in match.pairs])
     length, drive = [], []
-    for res, (_, j) in zip(results, match.pairs):
-        detail = dict(pm5[j].detail)
-        if detail.get("drive_length_m") is not None:
-            length.append(abs(res.length_cm - detail["drive_length_m"] * 100.0))
-        if detail.get("drive_time_s") is not None:
-            drive.append(res.drive_s - detail["drive_time_s"])
+    for i, j in match.pairs:
+        stroke, detail = strokes[i], dict(pm5[j].detail)
+        if detail.get("drive_length_m"):
+            length.append((k.handle_cm[stroke.finish] - k.handle_cm[stroke.catch], detail["drive_length_m"] * 100.0))
+        if detail.get("drive_time_s"):
+            drive.append(k.t[stroke.finish] - k.t[stroke.catch] - detail["drive_time_s"])
     out["matched"] = len(match.pairs)
     if length:
-        out["length_gap_cm"] = round(float(np.median(length)), 2)
+        camera, machine = np.array(length).T
+        ratio = np.median(camera / machine)
+        out["length_ratio"] = round(float(ratio), 3)
+        out["length_gap_cm"] = round(float(np.median(np.abs(camera / ratio - machine))), 2)
     if len(drive) > 1:
-        out["drive_spread_s"] = round(float(np.std(drive)), 3)
+        out["drive_spread_s"] = round(float(np.median(np.abs(drive - np.median(drive)))), 3)
     return out
 
 
@@ -61,10 +66,14 @@ def fit_check(side: PoseTrack, front: PoseTrack) -> dict:
             "side_deg": round(rig.facing_deg("side"), 1), "front45_deg": round(rig.facing_deg("front45"), 1)}
 
 
-def check_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke]) -> dict:
-    """The row's numbers for one reading of it: each camera against the PM5, and the two against each other."""
-    out = {"side": stroke_check(side, pm5), "front45": None, "fit": None}
+def check_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke],
+              arms: dict[str, str] | None = None) -> dict:
+    """The row's numbers for one reading of it: each camera against the PM5, and the two against each other. `arms`
+    names each camera's arm, so that several readings of one row can be compared: from the front left two models can
+    each be surer of another arm, and the two arms do not read the same length."""
+    arms = arms or {}
+    out = {"side": stroke_check(side, pm5, arms.get("side")), "front45": None, "fit": None}
     if front is not None:
-        out["front45"] = stroke_check(front, pm5)
+        out["front45"] = stroke_check(front, pm5, arms.get("front45"))
         out["fit"] = fit_check(side, front)
     return out

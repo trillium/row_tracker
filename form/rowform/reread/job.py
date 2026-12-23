@@ -34,6 +34,7 @@ from ..hub.pipeline import TrackSink
 from ..hub.spool import read_meta, stamp
 from ..hub.video import pictures
 from ..join.pm5 import PM5Stroke, read_strokes
+from ..kinematics import choose_side
 from ..labels.job import label_row
 from ..track import JOINT_NAMES, read_csv, write_csv
 from .checks import check_row
@@ -43,7 +44,7 @@ log = logging.getLogger("rowform.reread")
 
 FORMAT = "rowform-teacher/1"
 MODELS = ("rtmpose-x", "rtmw-x", "vitpose-l")  # fastest first: a row stopped part-way keeps what it has
-STRIDE = 2  # every second picture, as ROT-74 read them: the models take 0.1 to 0.9 s a picture
+STRIDE = 2  # every second picture, as the models were compared on: ViTPose-L takes a second or more for each
 TEACHER_DIR = "teacher"
 CHECKPOINT_EVERY = 200  # pictures between the checkpoint's flushes
 LOOK_EVERY_S = 1.0  # how often the cameras' state is read
@@ -224,8 +225,8 @@ def read_pass(sessions_dir: Path, view: View, model: str, open_reader: Callable,
     return out
 
 
-def _numbers(side_path: Path | None, front_path: Path | None, pm5: list[PM5Stroke]) -> dict:
-    return check_row(read_csv(side_path), read_csv(front_path) if front_path is not None else None, pm5)
+def _numbers(side_path: Path | None, front_path: Path | None, pm5: list[PM5Stroke], arms: dict[str, str]) -> dict:
+    return check_row(read_csv(side_path), read_csv(front_path) if front_path is not None else None, pm5, arms)
 
 
 def reread_row(sessions_dir: Path, row: Row, open_reader: Callable, quiet: Callable[[], None],
@@ -252,11 +253,13 @@ def reread_row(sessions_dir: Path, row: Row, open_reader: Callable, quiet: Calla
     pm5 = read_strokes(row.pm5) if row.pm5 is not None else []
     live = {v.view: sessions_dir / f"{v.name}.pose.csv" for v in views}
     live_front = live.get("front45")
-    readings = {"median": _numbers(teacher["side"], teacher.get("front45"), pm5)}
+    arms = {v: choose_side(read_csv(p)) for v, p in teacher.items()}
+    readings = {"median": _numbers(teacher["side"], teacher.get("front45"), pm5, arms)}
     for m in models:
-        readings[m] = _numbers(tracks["side"][m], tracks.get("front45", {}).get(m), pm5)
+        readings[m] = _numbers(tracks["side"][m], tracks.get("front45", {}).get(m), pm5, arms)
     if live["side"].exists():
-        readings["live"] = _numbers(live["side"], live_front if live_front and live_front.exists() else None, pm5)
+        readings["live"] = _numbers(live["side"], live_front if live_front and live_front.exists() else None, pm5,
+                                    arms)
     body = {"format": FORMAT, "row": row.stamp, "models": list(models), "stride": stride,
             "tracks": {v: p.name for v, p in teacher.items()},
             "pm5": row.pm5.name if row.pm5 is not None else None, "pm5_strokes": len(pm5),

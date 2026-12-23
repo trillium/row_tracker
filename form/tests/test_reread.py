@@ -27,7 +27,6 @@ from rowform.reread.checks import check_row, stroke_check
 from rowform.reread.job import Busy, Quiet, one_job
 from rowform.reread.readers import ViTPoseRead, crop_for
 from rowform.rtmpose import RTMPoseExtractor
-from rowform.rules import score
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, PoseTrack, read_csv
 from tririg import FRONT_LEFT, SQUARE, film, rower
@@ -77,25 +76,27 @@ def test_only_the_pictures_every_model_read_are_in_the_median():
 
 
 # -- the checks against the PM5 -----------------------------------------------------------------------
-def pm5_for(track: PoseTrack, extra_length_m: float, wobble_s: float) -> list[PM5Stroke]:
-    """PM5 strokes whose length is the track's own plus `extra_length_m` and whose drive time is the track's own
-    plus an alternating +-`wobble_s`, so the expected gap and spread are the typed numbers."""
+def pm5_for(track: PoseTrack, ratio: float, drive_shift_s: float, gap_m: float, spread_s: float) -> list[PM5Stroke]:
+    """PM5 strokes the camera reads `ratio` times as long and `drive_shift_s` slower, and which besides wander from
+    the camera's by 0, +, - `gap_m` and `spread_s` in turn: two strokes in three are off by exactly the typed number."""
     k = compute(track)
-    strokes = segment(k.handle_cm)
-    res = score(k, strokes)
     msgs = pm5_messages(catches_of(track), 0.0)
-    for i, (m, r) in enumerate(zip(msgs, res)):
-        m["drive_length_m"] = r.length_cm / 100.0 + extra_length_m
-        m["drive_time_s"] = r.drive_s + (wobble_s if i % 2 else -wobble_s)
+    for i, (m, s) in enumerate(zip(msgs, segment(k.handle_cm))):
+        turn = (0, 1, -1)[i % 3]
+        m["drive_length_m"] = (k.handle_cm[s.finish] - k.handle_cm[s.catch]) / 100.0 / ratio + turn * gap_m
+        m["drive_time_s"] = k.t[s.finish] - k.t[s.catch] - drive_shift_s + turn * spread_s
     return [PM5Stroke.from_message(m) for m in msgs]
 
 
-def test_the_stroke_check_reads_the_gap_to_the_pm5s_length_and_the_wander_of_its_drive_time(body):
+def test_the_stroke_check_reads_how_far_the_strokes_wander_from_the_pm5s_and_not_a_constant_bias(body):
+    """The measure the pose models were ranked by on the row of Dec 22, 2026, which the re-read is to reproduce: there
+    every model read the strokes about a tenth short and the drive about 0.24 s long."""
     side = film(body, SQUARE, "side", 1.0)
-    result = stroke_check(side, pm5_for(side, extra_length_m=0.05, wobble_s=0.02))
+    result = stroke_check(side, pm5_for(side, ratio=0.9, drive_shift_s=0.24, gap_m=0.02, spread_s=0.05))
     assert result["matched"] >= 6
-    assert result["length_gap_cm"] == pytest.approx(5.0, abs=0.1)
-    assert result["drive_spread_s"] == pytest.approx(0.02, abs=0.005)
+    assert result["length_ratio"] == pytest.approx(0.9, abs=0.001)
+    assert result["length_gap_cm"] == pytest.approx(2.0, abs=0.05)
+    assert result["drive_spread_s"] == pytest.approx(0.05, abs=0.002)
 
 
 def test_a_row_with_no_pm5_strokes_has_strokes_but_no_gaps(body):
@@ -183,10 +184,11 @@ def write_kept_video(sessions: Path, track: PoseTrack, view: str, started_ms: fl
 
 
 class FakeModel:
-    """A model that reads the virtual rower as one camera filmed it, told apart from the other by the picture's brightness."""
+    """A model that reads the virtual rower as one camera filmed it, told apart from the other by the picture's brightness,
+    and is a little surer of its `near` side's joints."""
 
-    def __init__(self, reads: dict[str, PoseTrack], seen: list | None = None):
-        self.reads, self.seen = reads, seen if seen is not None else []
+    def __init__(self, reads: dict[str, PoseTrack], seen: list | None = None, near: str = "left"):
+        self.reads, self.seen, self.near = reads, seen if seen is not None else [], near
 
     def __enter__(self):
         return self
@@ -201,7 +203,7 @@ class FakeModel:
         i = int(np.argmin(np.abs(track.t - t)))
         out = np.full((len(JOINT_NAMES), 6), np.nan)
         out[:, :2] = track.xy[i]
-        out[:, 2] = 0.9
+        out[:, 2] = [0.9 if name.startswith(self.near) else 0.8 for name in JOINT_NAMES]
         return out
 
 
@@ -254,7 +256,8 @@ def test_a_second_job_does_not_start_while_one_runs(tmp_path):
 
 def test_every_model_reads_both_cameras_and_the_medians_and_checks_are_written_beside_the_row(kept):
     sessions, started, reads, names = kept
-    (record,) = job.run(sessions, lambda model: FakeModel(reads[model]), stride=1, quiet=lambda: None)
+    near = {"rtmpose-x": "left", "rtmw-x": "right", "vitpose-l": "left"}
+    (record,) = job.run(sessions, lambda model: FakeModel(reads[model], near=near[model]), stride=1, quiet=lambda: None)
     body = json.loads(record.read_text())
     assert body["models"] == ["rtmpose-x", "rtmw-x", "vitpose-l"] and body["stride"] == 1
     for name in names.values():
@@ -264,6 +267,9 @@ def test_every_model_reads_both_cameras_and_the_medians_and_checks_are_written_b
     assert teacher.meta["teacher"] == "median" and float(teacher.meta["t0"]) == pytest.approx(started / 1000.0)
     assert set(body["checks"]) == {"median", *job.MODELS}  # no live track in this folder to hold them against
     assert body["checks"]["median"]["side"]["matched"] >= 6
+    # RTMW-x alone is surer of the right arm, as on the front-left camera of the row of Dec 22, 2026: it is still
+    # compared with the others on the same one.
+    assert {(c["side"]["arm"], c["front45"]["arm"]) for c in body["checks"].values()} == {("left", "left")}
     assert body["checks"]["median"]["fit"].get("why_not") is None, body["checks"]["median"]["fit"]
     assert body["checks"]["median"]["fit"]["miss_px"] < 6.0  # the typed jitter is 1 to 3 px a point
     labels = json.loads((sessions / f"{body['row']}-hub-labels.json").read_text())
