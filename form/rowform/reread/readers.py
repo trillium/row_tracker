@@ -1,6 +1,6 @@
 """The three slow pose models that re-read a kept row: RTMPose-x, RTMW-x and ViTPose-L.
 
-None runs live: on m1studio1 the two RTM models take 22 to 32 ms a picture on the GPU, which the hub's live model needs
+None runs live: on m1studio1 the two RTM models take 22 to 37 ms a picture on the GPU, which the hub's live model needs
 while it films, and ViTPose-L 0.9 to 1.6 s on the processor, against the hub's 12. Each is wrapped in
 `rowform.rtmpose.RTMPoseExtractor`, so a body is followed through the pictures and its points come out in our
 joint order and track format exactly as the live reader's do.

@@ -44,7 +44,7 @@ log = logging.getLogger("rowform.reread")
 
 FORMAT = "rowform-teacher/1"
 MODELS = ("rtmpose-x", "rtmw-x", "vitpose-l")  # fastest first: a row stopped part-way keeps what it has
-STRIDE = 2  # every second picture, as ROT-74 read them: the models take 0.1 to 0.9 s a picture
+STRIDE = 2  # every second picture, as the models were compared on: ViTPose-L takes a second or more for each
 TEACHER_DIR = "teacher"
 CHECKPOINT_EVERY = 200  # pictures between the checkpoint's flushes
 LOOK_EVERY_S = 1.0  # how often the cameras' state is read

@@ -523,7 +523,7 @@ The kept two-angle video of a row (Video above) holds more than the live models 
 three slow models that cannot run live (`rowform.reread`): RTMPose-x (body, 384x288), RTMW-x (whole body, 384x288,
 scores 0 to 6 divided by 6 to match the others) and ViTPose-L (COCO-17, ONNX from JunkyByte/easy_ViTPose, so no
 heel or toe). Each is fetched once and checked against a pinned SHA-256. Time a picture on the loaded
-m1studio1: RTMW-x and RTMPose-x 22 to 32 ms on the GPU, where they give the processor's own points, and ViTPose-L 0.9 to
+m1studio1: RTMW-x and RTMPose-x 22 to 37 ms on the GPU, where they give the processor's own points, and ViTPose-L 0.9 to
 1.6 s on the CPU (its Neural Engine result was 3.6 px off), so it takes nearly all of a row's time.
 
 - **What it writes.** For each kept row and camera, every model's own track in `sessions/teacher/`
