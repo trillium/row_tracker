@@ -1,5 +1,27 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — every PM5 stroke in the hub's stroke log
+
+Files: form/, CHANGELOG.md
+
+On one 466-stroke row the PM5 bridge counted strokes 165 to 167, 341 and 347,
+but their messages never reached the camera hub, so those strokes went
+unjudged. The bridge's socket queue drops its oldest message when full, and a
+backlog of PM5 frames can push a stroke message out.
+
+- The hub notices a stroke missing from its log: a later stroke of the piece
+  came first, or the PM5's count ran past the newest logged stroke when the PM5
+  left the piece. It opens its bridge feed again at once and asks from the
+  stroke before the first missing one, out of the newest 30 the bridge keeps.
+  The cameras keep filming.
+- A stroke two asks do not bring, one older than the bridge keeps, or one of a
+  piece the bridge has left is logged as lost, with the reason. At the row's end
+  the hub logs every stroke its log misses. A restarted hub asks for the gaps
+  in the log it reopens.
+
+Verified: `npm run test:form`, with new tests running the hub's real feed reader
+against a bridge-shaped feed that sends again as the bridge does.
+
 ## 2026-12-23 — form rules judge only what the cameras show
 
 Files: form/, CHANGELOG.md

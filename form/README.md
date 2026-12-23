@@ -255,10 +255,10 @@ row form reread              # read kept rows again with the slow models (overni
   after 250 ms doubling to 2 s, and sends them once the hub can place its
   stamps: after the page's six opening pings, since the first answers of a hub still
   starting can be hundreds of ms late. The hub asks the bridge for the strokes it missed
-  (`/obs/ws?strokes_after=<last logged>`; a bridge without that replay ignores
-  it and those strokes are lost), logs each stroke once, and retries the bridge
-  every second while filming. A row the hub was away from longer is re-scored
-  and joined from what it has.
+  (`/obs/ws?strokes_after=<last logged>`, or from a gap in the reopened log; a
+  bridge without that replay ignores it and those strokes are lost), logs each
+  stroke once, and retries the bridge every second while filming. A row the hub
+  was away from longer is re-scored and joined from what it has.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the ping with the smallest possible error (half its
   round trip, plus the drift two clocks can build up since) and puts every
@@ -380,6 +380,19 @@ row form reread              # read kept rows again with the slow models (overni
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
   `127.0.0.1:8765`, and a connection to that address reaches it instead of the
   bridge, which listens on every address.
+- **Every stroke.** The bridge sends each socket its messages through a queue of
+  8 that drops the oldest when full (`pm5_obs._offer`), so a stroke message can
+  be pushed out behind status messages when the bridge handles a backlog of PM5
+  frames at once. The hub keeps its stroke log whole (`rowform/hub/gaps.py`): a
+  stroke of the piece that comes after a gap, or the PM5's own count (which the
+  status messages carry) running past the newest logged stroke when the PM5
+  leaves the piece, makes the hub open the feed again at once, asking from the
+  stroke before the first one missing. The cameras keep filming through it. The
+  bridge keeps its piece's newest 30 stroke messages to send again; a stroke two
+  asks do not bring, one older than that, or one of a piece the bridge has left
+  is lost. The hub's log names each skipped, recovered and lost stroke with the
+  reason, and at the row's end every stroke its log misses. A stroke sent again
+  is added to the log when it comes, so its lines are in arrival order.
 - **tailscaled.** Every link above crosses tailscaled on m1studio1: the pages'
   frames, the agent's bridge feed (traffic to the computer's own tailnet
   address goes out through tailscaled and back in) and Caddy's copy of the
