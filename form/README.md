@@ -75,6 +75,9 @@ under its stats:
 Form: 3/12 strokes passed every rule · weakest: drive order 5/12
 ```
 
+The weakest rule is the one the smallest share of strokes passed, among the
+rules judged on at least half of them.
+
 The line is read with the system `python3` from the saved session files, so
 the report never waits on MediaPipe. Form results are never sent to Slack.
 
