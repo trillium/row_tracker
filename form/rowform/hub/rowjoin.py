@@ -8,9 +8,12 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
+
+from ..join.offsets import absolute_times
 from ..join.pm5 import PM5Stroke, read_strokes
-from ..join.session import join_row, read_posture, save
-from ..track import read_csv
+from ..join.session import JoinedSession, join_row, read_posture, save
+from ..track import PoseTrack, read_csv
 from ..tri.calibrate import Rig
 from .spool import Paths, stamp
 
@@ -68,21 +71,57 @@ class JoinJob:
     rig: Rig | None = None  # where the row's live verdicts had the cameras: the join's search starts there
 
 
+def merge_stretches(paths: list[Path]) -> tuple[PoseTrack, str, dict[float, dict]]:
+    """One view of a row filmed in several stretches, as one split by a hub restart was, as one
+    track on the first stretch's clock, with the name the session gives it and the kept postures by catch time."""
+    stretches = sorted(((read_csv(p), Path(p)) for p in paths), key=lambda s: float(s[0].meta.get("t0", 0.0)))
+    first = stretches[0][0]
+    for (before, a), (after, b) in zip(stretches, stretches[1:]):
+        if (after.width, after.height) != (first.width, first.height):
+            raise ValueError(f"{b.name} was filmed at another picture size than {stretches[0][1].name}")
+        if absolute_times(after)[0] <= absolute_times(before)[-1]:
+            raise ValueError(f"{a.name} and {b.name} film the same time: give each stretch of a view once")
+    posture: dict[float, dict] = {}
+    times = []
+    for track, path in stretches:
+        shift = float(track.meta.get("t0", 0.0)) - float(first.meta.get("t0", 0.0))
+        times.append(track.t + shift)
+        for t_catch, kept in read_posture(path).items():
+            # Both catch times are rounded to the hundredth, before the shift and after it, so the merged
+            # track's catch can land a hundredth to either side.
+            for slip in (-0.01, 0.0, 0.01) if shift else (0.0,):
+                posture[round(t_catch + shift + slip, 2)] = kept
+    tracks = [track for track, _ in stretches]
+    merged = PoseTrack(np.concatenate(times), np.concatenate([t.xy for t in tracks]),
+                       np.concatenate([t.vis for t in tracks]), np.concatenate([t.world for t in tracks]),
+                       first.width, first.height, dict(first.meta), np.concatenate([t.back for t in tracks]))
+    return merged, " + ".join(path.name for _, path in stretches), posture
+
+
+def join_stretches(sides: list[Path], fronts: list[Path], pm5_logs: list[Path], rows_file: str | Path | None,
+                   rig: Rig | None = None) -> JoinedSession:
+    """One row's session from every stretch of each view's track and every stroke log, matched by hub time."""
+    side, side_name, posture = merge_stretches(sides)
+    front, front_name = merge_stretches(fronts)[:2] if fronts else (None, "")
+    strokes: dict[tuple, PM5Stroke] = {}
+    for stroke in sorted((s for log_path in pm5_logs for s in read_strokes(log_path)), key=lambda s: s.t):
+        strokes.setdefault((stroke.session, stroke.stroke), stroke)
+    return join_row(side, front, list(strokes.values()), rows_file, side_name=side_name, front_name=front_name,
+                    posture=posture, rig=rig)
+
+
 def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
     """Writes the row's `rowform-session/2`; None where there was nothing to join."""
     tracks = {}
     for view, meta in job.metas.items():
         track = Paths.from_meta(job.sessions_dir, meta).track
         if track.exists():
-            tracks[view] = (track, read_csv(track))
+            tracks[view] = [track]
     if "side" not in tracks:
         log.warning("no side-view track for this row: nothing to join")
         return None
-    pm5 = read_strokes(job.strokes) if job.strokes is not None and job.strokes.exists() else []
-    front = tracks.get("front45")
-    session = join_row(tracks["side"][1], front[1] if front else None, pm5, rows_file,
-                       side_name=tracks["side"][0].name, front_name=front[0].name if front else "",
-                       posture=read_posture(tracks["side"][0]), rig=job.rig)
+    logs = [job.strokes] if job.strokes is not None and job.strokes.exists() else []
+    session = join_stretches(tracks["side"], tracks.get("front45", []), logs, rows_file, rig=job.rig)
     path = save(session, job.sessions_dir)
     summary = session.summary()
     log.info("joined row saved: %s (%d strokes, %d matched to the PM5, %d camera strokes the PM5 did not count "
