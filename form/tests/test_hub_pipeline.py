@@ -1,6 +1,6 @@
 """The pose pipeline on real encoded video: a live track, a re-score from the stream after the row (the
 side view read by RTMPose both times, the other by MediaPipe's full and heavy models), the hub's absolute time
-and the view in the track, and the video deleted after the re-score when retention is none. Live, the hub's
+and the view in the track, and the video deleted after its export and re-score when retention is none. Live, the hub's
 model runs on the newest picture, so the overlay a camera page draws never waits behind a backlog (a page's
 pose was 20 s to minutes old when the model fell behind). A view whose page's browser reads the pose keeps the
 page's landmarks as its live track.
@@ -23,6 +23,7 @@ import pytest
 
 from rowform import framing
 from rowform.hub import webpose
+from rowform.hub.export import export
 from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from rowform.hub.spool import read_meta
@@ -170,7 +171,7 @@ def test_the_front_left_view_is_read_by_the_same_model_as_the_side_one(tmp_path)
     assert Recording("front45", T0_MS, tmp_path).model == "rtmpose-m"
 
 
-def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
+def test_a_row_is_filmed_exported_rescored_and_its_video_deleted(tmp_path, stream):
     rec = Recording("front45", T0_MS, tmp_path, model="full")
     for i, (kind, payload) in enumerate(stream):
         rec.feed(Frame(kind, T0_MS + i * 1000 / FPS, payload))
@@ -185,6 +186,7 @@ def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
     assert read_meta(rec.paths.meta)["state"] == "pending"
     assert rec.paths.spool.exists()  # the only copy of the film until it is re-scored
 
+    export(rec.paths.spool, tmp_path)  # the hub's first turn after the row (rowform.hub.export)
     rescore(rec.paths.meta, tmp_path, model="full", keep="none")
     heavy = read_csv(rec.paths.track)
     assert heavy.meta["rescored"] == "1" and len(heavy) == 60  # the re-score sees every picture

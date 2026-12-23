@@ -1,6 +1,6 @@
 """Camera hub building blocks: frames placed on the hub's clock from the ping with the smallest possible
 error, which a stalled network does not move, cameras on only while the PM5 is connected and for 60 s after, and the video retention
-setting (none deletes a stream once it is re-scored)."""
+setting (none deletes a stream once it is re-scored and exported)."""
 
 import json
 import os
@@ -159,22 +159,25 @@ def test_lost_feed_while_connected_starts_the_grace_from_the_loss():
     assert not gate.on
 
 
-def finished_stream(sessions, name, state, rescored_at):
+def finished_stream(sessions, name, state, rescored_at, exported=True):
     paths = Paths(sessions / ".spool" / f"{name}.spool", sessions / ".spool" / f"{name}.json",
                   sessions / f"{name}.pose.csv")
     writer = SpoolWriter(paths)
     writer.write(Frame(H264_KEY, 1_800_000_000_000.0, b"\x00\x00\x00\x01x"))
     writer.close()
-    write_meta(paths, view="side", started_ms=1_800_000_000_000.0, state=state, rescored_at=rescored_at)
+    write_meta(paths, view="side", started_ms=1_800_000_000_000.0, state=state, rescored_at=rescored_at,
+               **({"exported_at": rescored_at} if exported else {}))
     return paths
 
 
-def test_none_deletes_video_once_rescored_and_never_before(tmp_path):
+def test_none_deletes_video_once_rescored_and_exported_and_never_before(tmp_path):
     waiting = finished_stream(tmp_path, "a-hub-side", "pending", 0)
+    no_mp4 = finished_stream(tmp_path, "f-hub-side", "rescored", 1_800_000_000, exported=False)
     done = finished_stream(tmp_path, "b-hub-side", "rescored", 1_800_000_000)
     removed = apply_retention(tmp_path, "none", now=1_800_000_100)
     assert not done.spool.exists() and not done.meta.exists()
     assert waiting.spool.exists() and waiting.meta.exists()  # a stream awaiting its re-score is the only copy
+    assert no_mp4.spool.exists() and no_mp4.meta.exists()  # and one awaiting its MP4 (rowform.hub.export)
     assert len(removed) == 2
 
 

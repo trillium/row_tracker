@@ -197,6 +197,7 @@ each frame on the same clock, so the two line up without an offset.
 row form hub                 # run the hub (launchd keeps it running)
 row form hub cert            # renew the tailnet certificate (a weekly launchd job)
 row form hub rescore FILE    # re-score one stream by hand (the hub does this itself)
+row form export TARGET       # copy a stream into an MP4 by hand (the hub does this itself)
 ```
 
 - **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
@@ -295,10 +296,11 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's
   absolute time is `t0 + t`, and `pose_source` (`browser`, `hub` or
   `browser+hub`) until the re-score replaces it. The encoded stream is
-  spooled in `sessions/.spool/` and deleted once the re-score succeeds
-  (`--keep none`, the default); `--keep week` keeps it 7 days, `--keep all`
-  keeps it. A stream whose re-score failed, or that a restart interrupted, is
-  kept and re-scored when the hub next starts. All of it stays out of git.
+  spooled in `sessions/.spool/`, copied into an MP4 (Video below), and deleted
+  once the re-score succeeds and the MP4 is written (`--keep none`, the
+  default); `--keep week` keeps it 7 days, `--keep all` keeps it. A stream
+  whose re-score or export failed, or that a restart interrupted, is kept and
+  re-scored or exported when the hub next starts. All of it stays out of git.
   After the side view's re-score the hub keeps each stroke's posture, its
   neck read again by RTMPose (Posture above), in
   `<time>-hub-side.posture.json`, where the row's joined session takes it
@@ -346,6 +348,21 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   tailscaled (the tailnet drops for a few seconds, so run it between rows;
   `--undo` takes it back). Running the installer again, as a Tailscale upgrade
   does, removes the key; `row health` then says so on its tailnet line.
+- **Video.** Each row's two streams become `sessions/video/<time>-hub-<view>.mp4`, the
+  camera's own pictures copied, never re-encoded (H.264, or motion JPEG from a JPEG page), and
+  `<time>-hub-<view>.timestamps.txt`, one line per picture of the MP4: its capture time on the
+  hub's clock, in ms since the epoch, the stamp the tracks and the PM5's strokes are on. Line up
+  the side and front-left videos, or a stroke, by those lines. The MP4 plays each picture as long
+  after the one before as their stamps say; a stamp that steps back (recordings before the clock
+  fix, by up to 7 s) puts its picture 1 ms after the one before, so the MP4's own clock can run
+  behind the stamps, never the timestamps file. Pictures before the first keyframe, which no
+  player can show, are left out of both. The hub runs `row form export` itself once a row is
+  over, before its re-scores: one job at a time (the export, re-scores and the join take turns),
+  under `taskpolicy -b` (macOS's background band: CPU, disk and network after everything else)
+  and `nice -n 20`, and never while the cameras film. A row that starts mid-export stops it,
+  and the export starts again once that row is over. `row form export` takes a stream's
+  `.spool`, its `.json`, or a folder of them (the sessions folder means its `.spool`), and
+  `--out DIR` writes elsewhere. The videos are kept; `--keep` deletes only the spool.
 - **launchd.** `launchd/com.m1studio1.rowformhub.plist` (the hub, KeepAlive,
   `ProcessType` Interactive: without it launchd throttles a job and its child
   processes to a low priority, and on a busy computer the live pose model fell

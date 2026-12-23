@@ -80,13 +80,17 @@ class FakeProc:
     def wait(self):
         return 0
 
+    def poll(self):
+        return 0
+
 
 @pytest.fixture
 def hub(tmp_path):
     FakeRecording.made.clear()
     gate = CaptureGate(grace_s=0.3)
     gate.update(True)
-    return Hub(tmp_path, gate=gate, recording_factory=FakeRecording, rescorer=lambda *a: FakeProc())
+    return Hub(tmp_path, gate=gate, recording_factory=FakeRecording, rescorer=lambda *a: FakeProc(),
+               exporter=lambda *a: FakeProc())
 
 
 @pytest.fixture
@@ -482,7 +486,8 @@ async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp
     with the camera's hint. Only the side view has a posture, so neither the page nor the bridge feed gets one here."""
     gate = CaptureGate(grace_s=0.3)
     gate.update(True)
-    real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
+    real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc(),
+               exporter=lambda *a: FakeProc())
     c = TestClient(TestServer(real.app()))
     await c.start_server()
     await real.start()

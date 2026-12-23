@@ -1,5 +1,25 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — each row's video as an MP4 (`row form export`)
+
+Files: form/, CHANGELOG.md
+
+The camera hub deleted each row's video after the re-score, and its spool
+format played in nothing. Now every row's two camera streams become MP4s.
+
+- `row form export SPOOL|JSON|DIR` copies a hub stream into
+  `sessions/video/<name>.mp4` without re-encoding, each picture as far from
+  the one before as its stamp says, and writes `<name>.timestamps.txt` beside
+  it: one hub-clock capture time per picture, for lining up the side and
+  front-left videos and the PM5's strokes. JPEG streams become motion JPEG.
+- The hub runs that same command once a row is over, before its re-scores,
+  one job at a time, at the lowest priority (`taskpolicy -b`, `nice -n 20`),
+  and never while the cameras film: a row that starts mid-export stops it,
+  and it starts again after. Retention deletes a spool only once its MP4 exists.
+
+Verified: `npm run test:form`, with tests on rendered H.264 and JPEG streams
+carrying real hub stamps (one stretch whose stamps step back by seconds).
+
 ## 2026-12-22 — tailscaled at the normal priority (`row health` tailnet line)
 
 Files: health/, AGENTS.md, form/README.md, CHANGELOG.md
