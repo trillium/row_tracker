@@ -136,6 +136,59 @@ class BrokenLinks(unittest.TestCase):
         self.assertTrue(line.startswith("Broken: camera hub."), line)
 
 
+class KeptVideo(unittest.TestCase):
+    """The hub keeps every row's video small (ROT-75, `--keep compressed`) and says in /api/status how it is
+    going; the ask was that this line names a failed copy, free space under the 50 GB floor, and the videos
+    deleted for space. The block's shape is what rowform.hub.keep.archive_status returns."""
+
+    def hub_with(self, **video):
+        r = fixture("readings-healthy.json")
+        r["hub"] = copy.deepcopy(r["hub"])
+        r["hub"]["json"]["keep"] = "compressed"
+        r["hub"]["json"]["video"] = {"kept": 41, "kept_bytes": 7_900_000_000, "oldest": "20261201T060000-hub-side",
+                                     "waiting": 0, "failed": [], "removed_for_disk": 0, "removed_for_disk_at": None,
+                                     "deletable": 39, "free_gb": 450.2, "floor_gb": 50.0, "floor_breached": False,
+                                     **video}
+        return r
+
+    def test_a_healthy_archive_changes_nothing(self):
+        got, _, _ = verdicts(self.hub_with())
+        self.assertEqual(got["camera hub"], (chain.WARN, "up, but no camera page is open"))
+
+    def test_a_failed_copy_is_named_with_its_stream_and_why(self):
+        r = self.hub_with(waiting=2, failed=[{"stream": "20261222T203505-hub-side", "error": "KeepError: the copy "
+                                              "decodes to 59 pictures, the spool holds 60"}])
+        got, line, _ = verdicts(r)
+        self.assertEqual(got["camera hub"], (chain.WARN, (
+            "up, but the video copy of 20261222T203505-hub-side failed, its spool is kept and it is tried again at "
+            "the next hub start: KeepError: the copy decodes to 59 pictures, the spool holds 60")))
+
+    def test_free_space_under_the_floor_with_older_videos_left_is_a_warning_not_broken(self):
+        got, line, _ = verdicts(self.hub_with(free_gb=41.3, floor_breached=True))
+        self.assertEqual(got["camera hub"], (chain.WARN, (
+            "up, but free space is 41.3 GB, under the 50.0 GB floor: the oldest of 39 kept videos go at the next copy")))
+        self.assertFalse(line.startswith("Broken"), line)
+
+    def test_free_space_under_the_floor_with_nothing_older_to_delete_is_broken(self):
+        got, line, _ = verdicts(self.hub_with(kept=1, deletable=0, free_gb=41.3, floor_breached=True))
+        self.assertEqual(got["camera hub"], (chain.FAIL, (
+            "up, but free space is 41.3 GB, under the 50.0 GB floor with no older kept video left to delete: "
+            "free some disk")))
+        self.assertTrue(line.startswith("Broken: camera hub."), line)
+
+    def test_videos_deleted_for_space_this_week_are_named(self):
+        deleted_at = time.time() - 3600
+        got, _, _ = verdicts(self.hub_with(removed_for_disk=3, removed_for_disk_at=deleted_at))
+        status, text = got["camera hub"]
+        self.assertEqual(status, chain.WARN)
+        self.assertIn("3 kept videos deleted for space", text)
+        self.assertIn("the oldest kept is 20261201T060000-hub-side", text)
+
+    def test_videos_deleted_for_space_weeks_ago_are_not(self):
+        got, _, _ = verdicts(self.hub_with(removed_for_disk=3, removed_for_disk_at=time.time() - 30 * 86400))
+        self.assertEqual(got["camera hub"], (chain.WARN, "up, but no camera page is open"))
+
+
 class Tailnet(unittest.TestCase):
     """Camera frames reached the hub 14 to 100 s late while tailscaled ran as a throttled
     launchd daemon and other work pushed the load past 500; the ask was to keep them within a

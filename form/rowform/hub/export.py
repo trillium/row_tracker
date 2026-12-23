@@ -136,7 +136,7 @@ def _frame_nums(frames: Iterator[Frame]) -> Iterator[tuple[int, tuple[int, int, 
         yield frame.kind, found
 
 
-def _playable(spool: Path, codec: str) -> set[int]:
+def _playable(spool: Path, codec: str, pause=None) -> set[int]:
     """Which pictures of the stream (counted from 0 over every picture of the spool) a player can show.
 
     An H.264 picture refers to the ones before it. When a keyframe never reached the spool (the hub lost it),
@@ -147,10 +147,16 @@ def _playable(spool: Path, codec: str) -> set[int]:
     decoder fills in from the picture before, so the pictures after it still play. A picture's number, not its time, names it, since
     stamps repeat and step back."""
     if codec != "h264":
-        return set(range(sum(1 for _ in read_spool(spool))))
+        n = 0
+        for n, _ in enumerate(read_spool(spool), 1):
+            if pause is not None and n % 100 == 0:
+                pause()
+        return set(range(n))
     shown: set[int] = set()
     last: int | None = None  # frame_num of the last picture shown, None while no IDR has come
     for n, (kind, info) in enumerate(_frame_nums(read_spool(spool))):  # streamed: a spool is hundreds of MB
+        if pause is not None and n % 100 == 0:
+            pause()
         if kind not in (H264_KEY, H264_DELTA) or info is None:
             last = None
             continue

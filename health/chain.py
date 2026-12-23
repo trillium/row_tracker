@@ -676,9 +676,40 @@ def check_hub(r, names):
         hint = f"; 127.0.0.1:{BRIDGE_PORT} is {lb.get('owner') or 'another program'}" if lb.get("bridge") is False else ""
         return FAIL, f"up, but it does not see the PM5 as connected, so it is not filming: check its --bridge feed{hint}"
     pages = sum(1 for v in (status.get("views") or {}).values() if v.get("connected"))
+    video = _video_problem(status.get("video") or {})
+    if video:
+        return video
     if pages == 0:
         return WARN, "up, but no camera page is open"
     return OK, f"up, {'filming' if status.get('capture') else 'waiting for the PM5'}, {pages} camera page{'s' if pages != 1 else ''} open"
+
+
+def _video_problem(video, now=None):
+    """The hub's kept-video archive (its /api/status video block, `--keep compressed`) when it needs a person: a
+    stream whose copy failed keeps its spool and is tried again at the next hub start; free space under the
+    floor, which deletes the oldest kept videos at each copy and never the newest row's; and videos already
+    deleted for space in the last week."""
+    now = time.time() if now is None else now
+    failed = video.get("failed") or []
+    parts, status = [], WARN
+    if video.get("floor_breached"):
+        kept, free = video.get("deletable", 0), f"free space is {video.get('free_gb')} GB, under the {video.get('floor_gb')} GB floor"
+        if kept:
+            parts.append(f"{free}: the oldest of {kept} kept videos go at the next copy")
+        else:
+            status = FAIL
+            parts.append(f"{free} with no older kept video left to delete: free some disk")
+    if failed:
+        more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
+        parts.append(f"the video copy of {failed[0].get('stream')} failed, its spool is kept and it is tried again at "
+                     f"the next hub start: {failed[0].get('error')}{more}")
+    at = video.get("removed_for_disk_at")
+    if at and now - at < 7 * 86400:
+        n = video.get("removed_for_disk", 0)
+        parts.append(f"{n} kept video{'s' if n != 1 else ''} deleted for space, the latest "
+                     f"{datetime.datetime.fromtimestamp(at).strftime('%b %-d, %-I:%M %p')}; the oldest kept is "
+                     f"{video.get('oldest')}")
+    return (status, "up, but " + "; ".join(parts)) if parts else None
 
 
 def diagnose(r, names):

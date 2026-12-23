@@ -40,8 +40,8 @@ from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..session import TURNED
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
-from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
-from .video import FrameDecoder
+from .spool import Paths, SpoolWriter, apply_retention, read_meta, write_meta
+from .video import FrameDecoder, pictures
 
 log = logging.getLogger("rowform.hub.pipeline")
 
@@ -420,13 +420,11 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     meta = read_meta(meta_path)
     model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
     sink = TrackSink(meta["view"], meta["started_ms"], model, {"rescored": "1"})
-    decoder = FrameDecoder()
     # Only the side view's sessions use the back's outline, and reading it costs model time on every picture.
     with open_reader(model, outline=meta["view"] == "side") as extractor:
-        for frame in read_spool(paths.spool):
-            for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
-                lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
-                sink.add(when, image.shape, lm, extractor.back)
+        for when, image in pictures(paths.film()):
+            lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
+            sink.add(when, image.shape, lm, extractor.back)
     if not sink.write(paths.track):
         raise RuntimeError(f"nothing could be decoded from {paths.spool.name}")
     if meta["view"] == "side":
@@ -439,17 +437,17 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
                 step(track, paths, sessions_dir)
             except Exception:  # the track is safe on disk; one step failing must not lose the rest
                 log.exception("%s after the re-score of %s failed", step.__name__, paths.spool.name)
-    write_meta(paths, state="rescored", rescored_at=time.time(), rescore_model=model, rescore_frames=len(sink))
+    # A kept video re-scored with a newer model stays kept: the spool is gone and its state says so.
+    state = {} if meta.get("state") == "kept" else {"state": "rescored"}
+    write_meta(paths, **state, rescored_at=time.time(), rescore_model=model, rescore_frames=len(sink))
     apply_retention(sessions_dir, keep)
     return paths.track
 
 
 def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarray]]:
-    """The spooled film again, as (track seconds, BGR picture)."""
-    decoder = FrameDecoder()
-    for frame in read_spool(paths.spool):
-        for when, image in decoder.decode(frame.kind, frame.capture_ms, frame.payload):
-            yield (when - t0_ms) / 1000.0, image
+    """The film again, from its spool or its kept video, as (track seconds, BGR picture)."""
+    for when, image in pictures(paths.film()):
+        yield (when - t0_ms) / 1000.0, image
 
 
 def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
