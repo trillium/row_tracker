@@ -57,7 +57,8 @@ async def rowing(tmp_path, tracks):
 
     FakeRecording.made.clear()
     hub = Hub(tmp_path, gate=CaptureGate(grace_s=0.3), recording_factory=Filmed, rescorer=lambda *a: FakeProc(),
-              camera_url="http://127.0.0.1:9/", place_try_s=0.05, placer=ThreadPoolExecutor(1))
+              exporter=lambda *a: FakeProc(), camera_url="http://127.0.0.1:9/", place_try_s=0.05,
+              placer=ThreadPoolExecutor(1))
     client = TestClient(TestServer(hub.app()))
     await client.start_server()
     await hub.start()

@@ -30,6 +30,7 @@ from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
 from .clock import ClockSync
+from .export import start_export, unexported
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose
@@ -67,6 +68,7 @@ PLACE_WINDOW_S = 60.0
 PLACE_TRY_S = 10.0
 PLACE_AGAIN_S = 60.0
 PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
+EXPORT_POLL_S = 1.0  # how often a waiting or running export looks whether a row has started
 
 
 def page_version() -> str:
@@ -104,12 +106,12 @@ def _median(values) -> float | None:
 class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
                  recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL,
-                 place_try_s: float = PLACE_TRY_S, placer: Executor | None = None):
+                 place_try_s: float = PLACE_TRY_S, placer: Executor | None = None, exporter=start_export):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
         self.gate = gate or CaptureGate()
-        self._recording_factory, self._rescorer = recording_factory, rescorer
+        self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
         self.clients: dict[str, Client] = {}
         self.recordings: dict[str, Recording] = {}
         # Where each live pose also goes, beside its own camera page: serve() points it at the
@@ -117,6 +119,10 @@ class Hub:
         self.pose_out: Callable[[str, dict], object] | None = None
         self._pose_out_at: dict[str, float] = {}
         self._rescore_queue: asyncio.Queue[Path | JoinJob] = asyncio.Queue()
+        self._export_queue: asyncio.Queue[Path] = asyncio.Queue()
+        # The jobs after a row take turns, so the computer runs one at a time: a re-score, a join or an export.
+        self._after_row = asyncio.Lock()
+        self.export_poll_s = EXPORT_POLL_S
         self._tasks: list[asyncio.Task] = []
         self.page_watch_s = PAGE_WATCH_S
         self.camera_url = camera_url
@@ -138,10 +144,12 @@ class Hub:
         for meta_path in pending(self.sessions_dir):
             write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
             self._rescore_queue.put_nowait(meta_path)
+        for meta_path in unexported(self.sessions_dir):
+            self._export_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
-                       asyncio.create_task(self._page_loop()), asyncio.create_task(self._verdict_loop()),
-                       asyncio.create_task(self._place_loop())]
+                       asyncio.create_task(self._export_loop()), asyncio.create_task(self._page_loop()),
+                       asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop())]
 
     async def stop(self) -> None:
         await self.close_recordings()
@@ -182,13 +190,20 @@ class Hub:
         loop = asyncio.get_running_loop()
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
                       rig=self.live.rig)
+        finished = []
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)
-                self._rescore_queue.put_nowait(rec.paths.meta)
-                job.metas[rec.view] = rec.paths.meta
+                finished.append(rec)
             except Exception:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
+        # The exports first: queued ahead of the re-scores, they take the first turn after the row, so both of
+        # its videos are there within a minute and not after the re-scores.
+        for rec in finished:
+            self._export_queue.put_nowait(rec.paths.meta)
+        for rec in finished:
+            self._rescore_queue.put_nowait(rec.paths.meta)
+            job.metas[rec.view] = rec.paths.meta
         if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
             self._rescore_queue.put_nowait(job)
 
@@ -343,21 +358,73 @@ class Hub:
         loop = asyncio.get_running_loop()
         while True:
             meta_path = await self._rescore_queue.get()
-            if isinstance(meta_path, JoinJob):
+            async with self._after_row:
+                if isinstance(meta_path, JoinJob):
+                    try:
+                        await loop.run_in_executor(None, run_join, meta_path)
+                    except Exception:
+                        log.exception("could not join the row; `row form join` can do it from the saved tracks")
+                    continue
                 try:
-                    await loop.run_in_executor(None, run_join, meta_path)
+                    proc = self._rescorer(meta_path, self.sessions_dir, self.keep)
+                    code = await loop.run_in_executor(None, proc.wait)
+                    if code:
+                        log.error("re-score of %s failed (exit %s); the live track and stream are kept",
+                                  meta_path.name, code)
                 except Exception:
-                    log.exception("could not join the row; `row form join` can do it from the saved tracks")
-                continue
-            try:
-                proc = self._rescorer(meta_path, self.sessions_dir, self.keep)
-                code = await loop.run_in_executor(None, proc.wait)
-                if code:
-                    log.error("re-score of %s failed (exit %s); the live track and stream are kept", meta_path.name, code)
-            except Exception:
-                log.exception("re-score of %s could not start", meta_path.name)
+                    log.exception("re-score of %s could not start", meta_path.name)
             # The re-score may have found moments to ask about; the open pages point to them.
             await self._broadcast(self.moments_message())
+
+    def rowing(self) -> bool:
+        """The cameras are filming: the PM5 is connected (or was within the grace), or a recording is open."""
+        return self.gate.on or bool(self.recordings)
+
+    async def _export_loop(self) -> None:
+        """Each finished stream copied into its MP4 (rowform.hub.export), one at a time and only while nobody
+        rows: the rower asked that it never take from the cameras' stream while they row. An export a new row
+        interrupts is stopped and starts again, first, once that row is over."""
+        while True:
+            waiting = [await self._export_queue.get()]
+            while waiting:
+                while self.rowing():
+                    await asyncio.sleep(self.export_poll_s)
+                async with self._after_row:
+                    # Every export queued by the time this one runs goes in the same turn, so a row's two videos
+                    # come before its re-scores.
+                    while waiting and not self.rowing():
+                        meta_path = waiting[0]
+                        code = await self._export(meta_path)
+                        if code is None:
+                            log.info("a row started: the export of %s stops and starts again after it", meta_path.name)
+                            break
+                        waiting.pop(0)
+                        if code:
+                            log.error("export of %s failed (exit %s); its stream is kept", meta_path.name, code)
+                        else:
+                            # Retention waits for the export, so a stream the re-score left for it may go now.
+                            apply_retention(self.sessions_dir, self.keep)
+                        while not self._export_queue.empty():
+                            waiting.append(self._export_queue.get_nowait())
+
+    async def _export(self, meta_path: Path) -> int | None:
+        """The export's exit status, or None when a row started before it finished."""
+        try:
+            proc = self._exporter(meta_path, self.sessions_dir)
+        except Exception:
+            log.exception("export of %s could not start", meta_path.name)
+            return 1
+        try:
+            while (code := proc.poll()) is None:
+                if self.rowing():
+                    proc.terminate()
+                    await asyncio.get_running_loop().run_in_executor(None, proc.wait)
+                    return None
+                await asyncio.sleep(self.export_poll_s)
+        except asyncio.CancelledError:  # the hub stops: a restarted hub's export of this stream must not overlap it
+            proc.terminate()
+            raise
+        return code
 
     def moments_message(self) -> dict:
         return {"type": "moments", "waiting": moments.waiting(self.sessions_dir)}

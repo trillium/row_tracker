@@ -233,6 +233,26 @@ def cmd_hub(args: argparse.Namespace) -> None:
             pass
 
 
+def cmd_export(args: argparse.Namespace) -> None:
+    from .hub.export import export, spools_in
+
+    try:
+        spools = spools_in(Path(args.target))
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc))
+    failed = 0
+    for spool in spools:
+        try:
+            done = export(spool, Path(args.sessions_dir), Path(args.out) if args.out else None)
+        except Exception as exc:  # one broken stream must not stop the folder's others
+            print(f"{spool.stem}: not exported: {exc}", file=sys.stderr, flush=True)
+            failed += 1
+            continue
+        print(done.line(), flush=True)
+    if failed:
+        raise SystemExit(f"{failed} of {len(spools)} not exported")
+
+
 def annotate(video: str, track: PoseTrack, session: Session, out: str, start: float,
              end: float | None, crop) -> None:
     """Writes the video again with the tracked side drawn and each stroke's verdict."""
@@ -322,6 +342,11 @@ def build_parser() -> argparse.ArgumentParser:
     jn.add_argument("--no-save", action="store_true", help="do not save the session")
     jn.set_defaults(func=cmd_join)
 
+    ex = sub.add_parser("export", help="copy a camera hub recording into an MP4, with each picture's hub time beside it")
+    ex.add_argument("target", help="a stream's .spool or its .json (sessions/.spool), or a folder of them")
+    ex.add_argument("--out", help="folder for <name>.mp4 and <name>.timestamps.txt (default: sessions/video)")
+    ex.set_defaults(func=cmd_export)
+
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
     td.set_defaults(func=cmd_today)
@@ -330,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="run the hub (default); cert: renew its tailnet certificate; rescore: re-run a stream's pose track")
     hb.add_argument("target", nargs="?", help="rescore: the stream's .json file in sessions/.spool")
     hb.add_argument("--keep", default="none", choices=["none", "week", "all"],
-                    help="video after the re-score: none deletes it (default), week keeps 7 days, all keeps it")
+                    help="video after the re-score and export: none deletes it (default), week keeps 7 days, all keeps it")
     hb.add_argument("--port", type=int, default=LOCAL_PORT, help="loopback port (default 8767)")
     hb.add_argument("--tls-port", type=int, default=TLS_PORT, help="HTTPS port on the tailnet address (default 8766)")
     hb.add_argument("--bridge", default=BRIDGE_FEED, help="the bridge feed that says the PM5 is connected")
@@ -344,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)

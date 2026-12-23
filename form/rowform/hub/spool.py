@@ -2,7 +2,8 @@
 
 All of it lives under form/sessions/, which git ignores: it measures a person's
 body. `keep` is the video retention setting: none deletes the stream once the
-heavy re-score has replaced the live track, week keeps it seven days, all keeps it.
+heavy re-score has replaced the live track and the stream has been copied into its
+MP4 (rowform.hub.export), week keeps it seven days, all keeps it.
 """
 
 from __future__ import annotations
@@ -85,14 +86,15 @@ def read_spool(path: Path) -> Iterator[Frame]:
 
 
 def apply_retention(sessions_dir: Path, keep: str, now: float | None = None) -> list[Path]:
-    """Deletes finished streams the `keep` answer no longer wants; returns what it removed."""
+    """Deletes finished streams the `keep` answer no longer wants; returns what it removed. A stream is
+    finished once it is re-scored and exported, so none is deleted before its MP4 exists."""
     if keep not in KEEP_CHOICES:
         raise ValueError(f"keep must be one of {KEEP_CHOICES}")
     now = time.time() if now is None else now
     removed = []
     for meta_path in sorted((sessions_dir / ".spool").glob("*.json")):
         meta = read_meta(meta_path)
-        if meta.get("state") != "rescored":
+        if meta.get("state") != "rescored" or "exported_at" not in meta:
             continue
         age = now - meta.get("rescored_at", now)
         if keep == "all" or (keep == "week" and age < WEEK_S):

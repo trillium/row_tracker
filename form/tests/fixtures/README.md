@@ -57,6 +57,13 @@ piece), read from the bridge's database in the same message shape, without force
 rested twice: 16.9 s before stroke 799 and 18.4 s before stroke 800, while the PM5's elapsed time ran on
 only 8.1 and 8.2 s.
 
+`hub-frame-stamps.json` holds capture stamps the camera hub gave real frames (hub clock, ms since
+the epoch), read from the timestamps files of two recorded rows; no picture. `side-clock-moving`
+is 60 side-camera frames from a row filmed before the hub kept its clock steady through slow
+pings: the frames came every 33 ms while the stamps stepped back five times, by 2.2 to 4.9 s.
+`front45-steady` is 30 front-left frames from a later row, two of them stamped alike. The export
+tests (`test_hub_export.py`) give them to rendered pictures.
+
 The repositioning-hint tests (`test_framing.py`) use short clips read with
 the `full` model, the one the hub runs live, from the same Navy video and from
 **"Trunk Flexion and Extension"** (DVIDS video 551847, public domain), where a
