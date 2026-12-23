@@ -199,6 +199,7 @@ row form hub cert            # renew the tailnet certificate (a weekly launchd j
 row form hub rescore FILE    # re-score one stream by hand (the hub does this itself)
 row form export TARGET       # copy a stream into an MP4 by hand (the hub does this itself)
 row form keep TARGET         # copy a stream into a small checked HEVC MP4 by hand, leaving the spool
+row form reread              # read kept rows again with the slow models (overnight; the launchd job runs it)
 ```
 
 - **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
@@ -498,6 +499,37 @@ come within about 5 degrees, the knee within about 9 and the stroke's length wit
 from the hands to the feet: a joint that fewer than two of its four sightings show is left blank.
 
 `rowform.tri.angles.triangulate` gives each joint's point in space from the same placing.
+
+## The overnight re-read (`row form reread`)
+
+```
+row form reread [--models rtmpose-x,rtmw-x,vitpose-l] [--stride 2] [--row 20261222T201936]
+```
+
+The kept two-angle video of a row (Video above) holds more than the live models read. This job reads it again with
+three slow models that cannot run live (`rowform.reread`): RTMPose-x (body, 384x288), RTMW-x (whole body, 384x288,
+scores 0 to 6 divided by 6 to match the others) and ViTPose-L (COCO-17, ONNX from JunkyByte/easy_ViTPose, so no
+heel or toe). Each is fetched once and checked against a pinned SHA-256. Time a picture on the loaded m1studio1,
+from ROT-74: RTMW-x 107 ms and RTMPose-x 141 ms on the Neural Engine, ViTPose-L 904 ms on the CPU (its Neural Engine
+result was 3.6 px off).
+
+- **What it writes.** For each kept row and camera, every model's own track in `sessions/teacher/`
+  (`<name>.<model>.pose.csv`), their per-joint median beside the live track as `<name>.teacher.pose.csv`, and
+  `sessions/<row>-hub-teacher.json` (`rowform-teacher/1`). A joint is the median of the models whose score is at least
+  `rtmpose.MIN_SCORE` and is blank unless two are that sure. Every second picture is read (`--stride`).
+- **The checks** (`rowform.reread.checks`), taken for the live track, each model and the median, in the JSON's
+  `checks`: per camera, the median gap in cm between the track's stroke length and the PM5's `drive_length_m`, and the
+  standard deviation in s of its drive time minus the PM5's `drive_time_s` over the strokes that pair; and `fit`, the
+  two-camera fit from the body self-calibration (`rowform.tri.calibrate.place`): the median sighting's miss in px,
+  how many moments it was fitted on, or why it could not be placed (under 30 s of rowing at this stride).
+- **One job at a time, in the background, never while the hub films.** A lock in `sessions/teacher` keeps a second
+  `reread` from starting (it says so and exits); the hub's `.spool/*.json` are read about once a second and the job
+  waits while any says `recording`. The launchd job `launchd/com.m1studio1.rowformreread.plist` (every 30 minutes,
+  `taskpolicy -b`, nice 20, `Background`) starts it; it exits at once when no kept row is left.
+- **Resuming.** A pass keeps a checkpoint (`<track>.part.jsonl`), so a restart, or a row that began, continues from
+  its last picture. A row is done when its JSON names the same models and stride. A failed row is logged and tried again.
+- **The footage is only read** from `sessions/video` and never copied; nothing but joint tracks and numbers is
+  written, all git-ignored with the rest of `sessions/`.
 
 ## Tests
 
