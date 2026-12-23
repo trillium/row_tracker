@@ -72,7 +72,6 @@ def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) ->
     left = right - 1
     span = t_front[right] - t_front[left]
     si = np.nonzero((t_side >= t_front[left]) & (t_side <= t_front[right]) & (span <= MAX_BRACKET_S))[0]
-    pairs = si
     if not len(si):
         return Joints3D(xyz, epi, 0)
     w = ((t_side[si] - t_front[left[si]]) / np.maximum(span[si], 1e-9))[:, None, None]
@@ -86,7 +85,7 @@ def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) ->
     rows, cols = np.nonzero(ok)
     xyz[si[rows], cols] = pts
     epi[si[rows], cols] = px
-    return Joints3D(xyz, epi, len(pairs))
+    return Joints3D(xyz, epi, len(si))
 
 
 def _essential(rig: Rig) -> np.ndarray:

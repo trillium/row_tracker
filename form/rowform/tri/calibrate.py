@@ -226,8 +226,9 @@ class _Stretch:
         w = sure[:, FITTED.index("hip")]
         along, high = hip[:, 0] - np.average(hip[:, 0], weights=w), hip[:, 1]
         slope = np.degrees(np.sum(w * along * high) / (np.sum(w * along**2) + 1e-4 * np.sum(w)))
-        priors = np.concatenate([_length_changes(by_joint, sure) / LIMB_SPREAD_M, p[_FOCAL] / FOCAL_SPREAD, [(torso - TORSO_CM / 100) / TORSO_SPREAD_M],
-                                 [slope / SLOPE_SPREAD_DEG], (p[_HALF] - self.usual) / WIDTH_SPREAD_M])
+        priors = np.concatenate([_length_changes(by_joint, sure) / LIMB_SPREAD_M, p[_FOCAL] / FOCAL_SPREAD,
+                                 [(torso - TORSO_CM / 100) / TORSO_SPREAD_M], [slope / SLOPE_SPREAD_DEG],
+                                 (p[_HALF] - self.usual) / WIDTH_SPREAD_M])
         return np.concatenate([seen, PRIOR_PX * priors])
 
     def fit(self, p: np.ndarray, rounds: int) -> tuple[np.ndarray, float, bool]:
