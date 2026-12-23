@@ -174,14 +174,22 @@ def test_stopping_a_run_whose_queues_are_full_does_not_block(tmp_path):
 
     import threading
 
-    held = threading.Event()  # a decoder that is behind: it holds its first frame while the queue fills
+    held, entered = threading.Event(), threading.Event()  # a decoder that is behind: it holds its frame while the queue fills
+
+    def stuck(*_):
+        entered.set()
+        held.wait(5)
+        return []
+
     run = CalibrationRun(tmp_path)
     for w in run.workers.values():
-        w.decoder.decode = lambda *a: held.wait(5) and []
-    for w in run.workers.values():
-        for _ in range(QUEUE + 5):
+        w.decoder.decode = stuck
+        w.feed(Frame(JPEG, 1.0, b"x"))
+        assert entered.wait(5)  # the worker holds that frame, so nothing leaves the queue from here
+        entered.clear()
+        for _ in range(QUEUE + 1):
             w.feed(Frame(JPEG, 1.0, b"x"))
-
+        assert w.inbox.full()
     stopper = threading.Thread(target=run.abort, daemon=True)
     stopper.start()
     stopper.join(1.0)  # a blocking put on a full queue would never return
