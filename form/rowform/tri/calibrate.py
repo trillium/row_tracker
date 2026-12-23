@@ -1,15 +1,17 @@
-"""Calibrates the two cameras from one ChArUco board both see, and holds the result (the rig).
+"""Finds where the two cameras stand from the rower alone, and holds the result (the rig).
 
-Each camera's own picture of the board gives that camera's intrinsics (focal length, optical
-centre, lens distortion). The frames in which both cameras saw the board at the same moment give
-the second camera's place relative to the first: X_front = R @ X_side + T, with T in metres
-because the board's squares are a known size. The side view is the reference, as in
-`rowform.join`.
+Nothing is held up or pressed: a minute of rowing is a few hundred moments in which both cameras saw the same
+shoulders, elbows, wrists, hips and knees. The fit looks for the placing of the cameras, their lenses' focal
+lengths and the leftover lag between their clocks under which all those sightings belong to one body, left and
+right alike, moving along one level rail (`body`). A laptop that has been moved is found again the same way, from
+the next minute of rowing.
 
-A board seen by one camera only is still good for that camera's intrinsics. Pairs are only taken
-while the board is nearly still in both views: the two cameras stamp the same instant a few tens of
-milliseconds apart (`rowform.join.offsets` learns the exact lag only from body motion), and a moving
-board would turn that gap into a wrong pose.
+Calibrating from the people in the pictures is known to work for walkers (Takahashi et al. 2018, "Human Pose as
+Calibration Pattern"); the packages that do it (Pose2Sim, Kineo) are whole motion-capture systems. The lines of
+sight alone, as they use them, placed these cameras up to 20 degrees apart from one minute to the next, because a
+rower turns so little; the body's symmetry is what holds them still.
+
+A body gives no metres, so the rower's own torso is the ruler, `kinematics.TORSO_CM`, as it is for one camera.
 """
 
 from __future__ import annotations
@@ -23,73 +25,59 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .board import make_board
+from ..join.offsets import absolute_times
+from ..kinematics import TORSO_CM
+from ..track import JOINT_NAMES, PoseTrack
+from .body import SOFT_PX, WIDTHS, Sightings, at_times, places, rays, trust
 
 VIEWS = ("side", "front45")
-MIN_CORNERS = 6  # a pose of the board needs at least this many corners found
-MIN_VIEWS = 8  # views of the board each camera needs for its own intrinsics
-MIN_PAIRS = 6  # moments both cameras saw the board, held still, for the extrinsics
-PAIR_MS = 150.0  # frames of the two cameras this close count as one moment: each camera also stamps a fixed delay of its own
-STILL_PX = 2.5  # the board moved less than this between a view's consecutive detections
-MAX_USED = 60  # more views than this add time and no accuracy
-MAX_RMS_PX = 1.5  # a calibration that leaves a corner this far off is refused
 RIG_FILE = "rig-calibration.json"
+FORMAT = "rowform-rig/2"
+
+# The feet are left out: they hardly move, so they say little, and a laptop's picture cuts them off most often.
+FITTED = ("shoulder", "elbow", "wrist", "hip", "knee")
+LIMBS = (("shoulder", "elbow"), ("elbow", "wrist"), ("hip", "knee"))
+MIN_SIGHTINGS = 5  # of the ten joints, how many each camera must have seen for a moment to be used
+MAX_MOMENTS = 250  # spread over the stretch: more add time, not accuracy
+MIN_MOMENTS = 100
+FOCAL_GUESS = 0.70  # focal length over picture width of a laptop's camera, about 71 degrees across
+
+# What the fit is told before it sees a picture, and how far off each may be for the price of half a pixel at
+# every sighting.
+FOCAL_SPREAD = 0.05  # share of the guess: laptops differ less than a body can tell
+TORSO_SPREAD_M = 0.005
+WIDTH_SPREAD_M = 0.03
+SLOPE_SPREAD_DEG = 1.0  # the rail is level: the hips' path along it may seem to climb this much
+LIMB_SPREAD_M = 0.02  # a limb keeps its length all stroke long: how much the found one may seem to change
+LIMB_SURE = 0.1  # a limb seen less surely than this, on average, counts for its share of it
+PRIOR_PX = 0.5
+
+# Where the fit starts: which way each camera faces, in degrees from square to the rower's side. The right-hand
+# laptop stands square or half-way round to the front, the other half-way round on the left.
+STARTS = ((0.0, -135.0), (-45.0, -135.0))
+START_M = 1.4
+MAX_MISS_PX = 15.0  # a fit whose sightings miss by more than this, at the median, is refused
+MIN_TURN_DEG = 35.0  # cameras closer in direction than this, or to facing each other, cannot tell near from far
+MIN_TRAVEL_M = 0.4  # the hands' travel over the stretch: less is not rowing
 
 
 class CalibrationError(ValueError):
-    """The board pictures cannot give a rig; the message says what to do differently."""
-
-
-@dataclass
-class Detection:
-    ms: float  # hub time of the frame, milliseconds since the epoch
-    ids: np.ndarray  # (n,) ChArUco corner ids
-    xy: np.ndarray  # (n, 2) pixels
-    still: bool = True  # the board barely moved since this view's previous detection
-
-
-def _detector() -> "cv2.aruco.CharucoDetector":
-    # Seen from a steep angle a marker is a thin sliver: the defaults reject those as too small or too skewed.
-    params = cv2.aruco.DetectorParameters()
-    params.minMarkerPerimeterRate = 0.015
-    params.polygonalApproxAccuracyRate = 0.06
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-    return cv2.aruco.CharucoDetector(make_board(), cv2.aruco.CharucoParameters(), params)
-
-
-def detect(img: np.ndarray, ms: float) -> Detection | None:
-    detector = _detector()
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-    corners, ids, _, _ = detector.detectBoard(gray)
-    if ids is None or len(ids) < MIN_CORNERS:
-        return None
-    return Detection(ms, ids.reshape(-1).astype(int), corners.reshape(-1, 2).astype(np.float64))
-
-
-def mark_still(previous: Detection | None, current: Detection) -> None:
-    if previous is None:
-        current.still = False
-        return
-    common, a, b = np.intersect1d(previous.ids, current.ids, return_indices=True)
-    current.still = len(common) >= MIN_CORNERS and \
-        float(np.median(np.linalg.norm(previous.xy[a] - current.xy[b], axis=1))) < STILL_PX
+    """The stretch cannot place the cameras; the message says why."""
 
 
 @dataclass
 class Rig:
-    size: dict[str, tuple[int, int]]  # view -> (width, height) of the pictures it was calibrated on
+    size: dict[str, tuple[int, int]]  # view -> (width, height) of the pictures it was fitted on
     K: dict[str, np.ndarray]
-    dist: dict[str, np.ndarray]
     R: np.ndarray  # side camera frame -> front45 camera frame
-    T: np.ndarray  # metres
-    rms_px: dict[str, float]
-    stereo_rms_px: float
-    pairs: int
+    T: np.ndarray  # metres, by the torso's ruler
+    axes: np.ndarray  # the rower's forward, up and left as columns, in the side camera's frame
+    middle_m: float  # how far left of the side camera the rail runs
+    half_m: dict[str, float]  # half the distance between this rower's left and right joints
+    lag_s: float  # how much later the front view stamps an instant than the side view does
+    miss_px: float  # the median sighting's distance from the fitted body
+    moments: int
     created: str
-
-    @property
-    def baseline_m(self) -> float:
-        return float(np.linalg.norm(self.T))
 
     def projection(self, view: str) -> np.ndarray:
         """3x4 matrix taking a point in the side camera's frame to this view's normalised image plane."""
@@ -97,24 +85,30 @@ class Rig:
             return np.hstack([np.eye(3), np.zeros((3, 1))])
         return np.hstack([self.R, self.T.reshape(3, 1)])
 
+    def facing_deg(self, view: str) -> float:
+        """Which way the camera faces, seen from above: 0 is square to the rower's right side, and negative is
+        turned back toward the rower from farther ahead, so a camera at the front right reads about -45."""
+        look = np.array([0, 0, 1.0]) if view == "side" else self.R.T @ [0, 0, 1.0]
+        return float(np.degrees(np.arctan2(look @ self.axes[:, 0], look @ self.axes[:, 2])))
+
     def to_dict(self) -> dict:
         return {
-            "format": "rowform-rig/1", "created": self.created,
-            "views": {v: {"size": list(self.size[v]), "K": self.K[v].tolist(), "dist": self.dist[v].reshape(-1).tolist(),
-                          "rms_px": round(self.rms_px[v], 3)} for v in VIEWS},
-            "R": self.R.tolist(), "T": self.T.reshape(-1).tolist(),
-            "stereo_rms_px": round(self.stereo_rms_px, 3), "pairs": self.pairs,
-            "baseline_m": round(self.baseline_m, 3),
+            "format": FORMAT, "created": self.created,
+            "views": {v: {"size": list(self.size[v]), "K": self.K[v].tolist(),
+                          "facing_deg": round(self.facing_deg(v), 1)} for v in VIEWS},
+            "R": self.R.tolist(), "T": self.T.reshape(-1).tolist(), "axes": self.axes.tolist(),
+            "middle_m": self.middle_m, "half_m": self.half_m, "lag_s": self.lag_s,
+            "miss_px": round(self.miss_px, 2), "moments": self.moments,
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "Rig":
-        if d.get("format") != "rowform-rig/1":
-            raise ValueError("not a rowform rig file")
+        if d.get("format") != FORMAT:
+            raise ValueError("not a rig file of this version")
         v = d["views"]
         return cls({n: tuple(v[n]["size"]) for n in VIEWS}, {n: np.array(v[n]["K"]) for n in VIEWS},
-                   {n: np.array(v[n]["dist"]) for n in VIEWS}, np.array(d["R"]), np.array(d["T"]).reshape(3, 1),
-                   {n: v[n]["rms_px"] for n in VIEWS}, d["stereo_rms_px"], d["pairs"], d["created"])
+                   np.array(d["R"]), np.array(d["T"]).reshape(3, 1), np.array(d["axes"]), d["middle_m"],
+                   dict(d["half_m"]), d["lag_s"], d["miss_px"], d["moments"], d["created"])
 
     def save(self, path: str | Path) -> Path:
         path = Path(path)
@@ -132,73 +126,172 @@ class Rig:
         return cls.from_dict(json.loads(path.read_text()))
 
 
-def _spread(items: list, n: int) -> list:
-    if len(items) <= n:
-        return items
-    return [items[int(i)] for i in np.linspace(0, len(items) - 1, n)]
+def _axes(R: np.ndarray, facing: float) -> np.ndarray:
+    """The rower's forward, up and left in the side camera's frame, which faces `facing` radians from square. A
+    laptop on a level surface has a level picture, so up is square to both pictures' left-right axes."""
+    across = np.array([1.0, 0, 0])
+    up = np.cross(across, R.T @ across)
+    up /= np.linalg.norm(up)
+    up = up if up[1] < 0 else -up  # a picture's y grows downward
+    forward = np.cos(facing) * across + np.sin(facing) * np.cross(up, across)
+    return np.stack([forward, up, np.cross(up, forward)], 1)
 
 
-def _intrinsics(view: str, dets: list[Detection], size: tuple[int, int]):
-    board = make_board()
-    used = _spread(dets, MAX_USED)
-    if len(used) < MIN_VIEWS:
-        raise CalibrationError(f"The {view} camera saw the board {len(used)} times; it needs {MIN_VIEWS}. "
-                               "Hold the board closer and face it to the camera.")
-    obj, img = [], []
-    for d in used:
-        o, i = board.matchImagePoints(d.xy.reshape(-1, 1, 2).astype(np.float32), d.ids.reshape(-1, 1))
-        obj.append(o.reshape(-1, 3).astype(np.float32))
-        img.append(i.reshape(-1, 2).astype(np.float32))
-    w, h = size
-    guess = np.array([[0.9 * w, 0, w / 2], [0, 0.9 * w, h / 2], [0, 0, 1.0]])
-    # Webcam pixels are square and the optical centre sits within a few percent of the picture's, so both are
-    # held: that removes the ambiguity between focal length, centre and distance that a board seen at only
-    # a few tilts leaves, and it is all a board held by hand for half a minute can pin down.
-    flags = cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_K3 | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_ASPECT_RATIO \
-        | cv2.CALIB_FIX_PRINCIPAL_POINT
-    rms, K, dist, _, _ = cv2.calibrateCamera(obj, img, size, guess, None, flags=flags)
-    if rms > MAX_RMS_PX:
-        raise CalibrationError(f"The {view} camera's board corners fit to only {rms:.1f} px. "
-                               "Hold the board flat and still, and tilt it between pauses.")
-    return K, dist, float(rms)
-
-
-def pair_detections(side: list[Detection], front: list[Detection]) -> list[tuple[Detection, Detection]]:
+def _length_changes(at: np.ndarray, sure: np.ndarray) -> np.ndarray:
+    """How much each of LIMBS changes length over the stretch (standard deviation, metres), from `body.places`'
+    (N, FITTED, 4) and how surely each was seen. A limb hardly ever seen says as little."""
     out = []
-    for a in side:
-        if not a.still:
-            continue
-        best = min(front, key=lambda b: abs(b.ms - a.ms), default=None)
-        if best is not None and best.still and abs(best.ms - a.ms) <= PAIR_MS:
-            out.append((a, best))
-    return out
+    for one, other in LIMBS:
+        i, j = FITTED.index(one), FITTED.index(other)
+        length = np.linalg.norm(at[:, i, :3] - at[:, j, :3], axis=1)  # one half of the body: its middle is shared
+        w = np.minimum(sure[:, i], sure[:, j])
+        out.append(np.sqrt(np.average((length - np.average(length, weights=w)) ** 2, weights=w)
+                           * min(1.0, w.mean() / LIMB_SURE)))
+    return np.array(out)
 
 
-def calibrate(dets: dict[str, list[Detection]], size: dict[str, tuple[int, int]]) -> Rig:
-    board = make_board()
-    K, dist, rms = {}, {}, {}
-    for v in VIEWS:
-        K[v], dist[v], rms[v] = _intrinsics(v, dets[v], size[v])
-    pairs = pair_detections(dets["side"], dets["front45"])
-    obj, a_pts, b_pts = [], [], []
-    for a, b in pairs:
-        common, ia, ib = np.intersect1d(a.ids, b.ids, return_indices=True)
-        if len(common) < MIN_CORNERS:
-            continue
-        o, _ = board.matchImagePoints(a.xy[ia].reshape(-1, 1, 2).astype(np.float32), common.reshape(-1, 1))
-        obj.append(o.reshape(-1, 3).astype(np.float32))
-        a_pts.append(a.xy[ia].astype(np.float32))
-        b_pts.append(b.xy[ib].astype(np.float32))
-    if len(obj) < MIN_PAIRS:
-        raise CalibrationError(
-            f"Both cameras saw the same part of the board, held still, {len(obj)} times; it needs {MIN_PAIRS}. "
-            "The cameras are far apart round the rower: turn the board toward the middle of the two and hold it "
-            "close, pausing a second at each tilt.")
-    keep = _spread(list(range(len(obj))), MAX_USED)
-    stereo_rms, _, _, _, _, R, T, _, _ = cv2.stereoCalibrate(
-        [obj[i] for i in keep], [a_pts[i] for i in keep], [b_pts[i] for i in keep],
-        K["side"], dist["side"], K["front45"], dist["front45"], size["side"], flags=cv2.CALIB_FIX_INTRINSIC)
-    if stereo_rms > MAX_RMS_PX:
-        raise CalibrationError(f"The two cameras' views of the board disagree by {stereo_rms:.1f} px. "
-                               "Hold the board still while both cameras see it.")
-    return Rig(dict(size), K, dist, R, T, rms, float(stereo_rms), len(obj), datetime.now().astimezone().isoformat(timespec="seconds"))
+# The fit's unknowns, one flat vector: R as a rotation vector, T, the log of each focal length over its guess, the
+# lag, the side camera's facing, the rail's place and the half widths of FITTED.
+_ROT, _T, _FOCAL, _LAG, _FACING, _MIDDLE, _HALF = slice(0, 3), slice(3, 6), slice(6, 8), 8, 9, 10, slice(11, 16)
+_NUDGE = np.array([1e-4] * 6 + [1e-3, 1e-3, 2e-3, 1e-3, 1e-3] + [1e-3] * 5)  # to see each one's effect
+
+
+class _Stretch:
+    """A stretch of rowing both cameras filmed, and how well a placing of the cameras explains it."""
+
+    def __init__(self, side: PoseTrack, front: PoseTrack, lag_s: float):
+        self.front, self.size = front, {"side": (side.width, side.height), "front45": (front.width, front.height)}
+        self.left = [JOINT_NAMES.index(f"left_{j}") for j in FITTED]
+        self.right = [JOINT_NAMES.index(f"right_{j}") for j in FITTED]
+        both = self.left + self.right
+        t = absolute_times(side)
+        side_trust, front_trust = trust(side.xy, side.vis, self.size["side"]), self._front(t + lag_s)[1]
+        used = np.flatnonzero(((side_trust[:, both] > 0).sum(1) >= MIN_SIGHTINGS)
+                              & ((front_trust[:, both] > 0).sum(1) >= MIN_SIGHTINGS))
+        if len(used) > MAX_MOMENTS:
+            used = used[np.linspace(0, len(used) - 1, MAX_MOMENTS).astype(int)]
+        self.t, self.xy, self.trust = t[used], side.xy[used], side_trust[used]
+        self.spread = np.tile([WIDTHS[j][1] for j in FITTED], len(used))
+        self.usual = np.array([WIDTHS[j][0] for j in FITTED])
+        self.body: np.ndarray | None = None  # the pairs' places at the best placing so far: the next one starts there
+
+    def __len__(self) -> int:
+        return len(self.t)
+
+    def _front(self, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        xy, vis = at_times(self.front, t)
+        return xy, trust(xy, vis, self.size["front45"])
+
+    def K(self, view: str, log_focal: float) -> np.ndarray:
+        w, h = self.size[view]
+        f = FOCAL_GUESS * w * np.exp(log_focal)
+        return np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1.0]])
+
+    def misses(self, p: np.ndarray, keep: bool = False) -> np.ndarray:
+        """What the fit makes small: every sighting's miss, softened, then what each prior is off by."""
+        R = cv2.Rodrigues(p[_ROT].reshape(3, 1))[0]
+        Ka, Kb = (self.K(v, f) for v, f in zip(VIEWS, p[_FOCAL]))
+        xy, front_trust = self._front(self.t + p[_LAG])
+        a, b = rays(self.xy, Ka), rays(xy, Kb, R)
+        halves = (self.left, self.right)
+        s = Sightings(np.stack([np.zeros(3)] * 2 + [-R.T @ p[_T]] * 2),
+                      np.stack([r[:, i].reshape(-1, 3) for r in (a, b) for i in halves]),
+                      np.array([Ka[0, 0]] * 2 + [Kb[0, 0]] * 2),
+                      np.stack([w[:, i].ravel() for w in (self.trust, front_trust) for i in halves]))
+        half = np.tile(p[_HALF], len(self))
+        q, px, counted = places(s, _axes(R, p[_FACING]), p[_MIDDLE], half, self.spread, self.body,
+                                8 if self.body is None else 3)
+        if keep:
+            self.body, self.px = q, px[s.trust > 0]
+        n = max(int((s.trust > 0).sum()), 1)
+        seen = (np.sqrt(s.trust) * SOFT_PX * np.sqrt(np.log1p((px / SOFT_PX) ** 2))).ravel() / np.sqrt(n)
+        by_joint = q.reshape(len(self), len(FITTED), 4)
+        sure = counted.reshape(4, len(self), -1).sum(0) + 1e-9
+        shoulder, hip = by_joint[:, FITTED.index("shoulder")], by_joint[:, FITTED.index("hip")]
+        torso = np.median(np.hypot(shoulder[:, 0] - hip[:, 0], shoulder[:, 1] - hip[:, 1]))
+        w = sure[:, FITTED.index("hip")]
+        along, high = hip[:, 0] - np.average(hip[:, 0], weights=w), hip[:, 1]
+        slope = np.degrees(np.sum(w * along * high) / (np.sum(w * along**2) + 1e-4 * np.sum(w)))
+        priors = np.concatenate([_length_changes(by_joint, sure) / LIMB_SPREAD_M, p[_FOCAL] / FOCAL_SPREAD, [(torso - TORSO_CM / 100) / TORSO_SPREAD_M],
+                                 [slope / SLOPE_SPREAD_DEG], (p[_HALF] - self.usual) / WIDTH_SPREAD_M])
+        return np.concatenate([seen, PRIOR_PX * priors])
+
+    def fit(self, p: np.ndarray, rounds: int) -> tuple[np.ndarray, float]:
+        """Levenberg-Marquardt from `p`, its slopes read off by nudging each unknown."""
+        self.body = None
+        r = self.misses(p, keep=True)
+        cost, damp = float(r @ r), 1e-2
+        for _ in range(rounds):
+            here = self.misses(p)  # again from the body just kept, as every nudged one is
+            J = np.stack([(self.misses(p + h) - here) / h.max() for h in np.diag(_NUDGE)], 1)
+            A, g = J.T @ J, J.T @ r
+            while damp < 1e6:
+                step = -np.linalg.solve(A + damp * np.diag(np.diag(A) + 1e-9), g)
+                tried = self.misses(p + step)
+                if tried @ tried < cost:
+                    break
+                damp *= 5
+            else:
+                break
+            gained = cost - float(tried @ tried)
+            p, damp = p + step, max(damp / 5, 1e-7)
+            r = self.misses(p, keep=True)
+            cost = float(r @ r)
+            if gained < 1e-4 * cost:
+                break
+        return p, cost
+
+    def start(self, facing_deg: float, other_deg: float, lag_s: float) -> np.ndarray:
+        """Two level cameras at START_M from the rower, facing these ways and looking straight at them."""
+        def looks(deg: float) -> np.ndarray:  # rows: the picture's right, down and away, in forward, down, left
+            a = np.radians(deg)
+            z = np.array([np.sin(a), 0, np.cos(a)])
+            return np.stack([np.cross([0, 1.0, 0], z), [0, 1.0, 0], z])
+
+        a, b = looks(facing_deg), looks(other_deg)
+        R = b @ a.T
+        rower = np.array([0, 0, START_M])
+        T = rower - R @ rower
+        return np.concatenate([cv2.Rodrigues(R)[0].ravel(), T, [0, 0, lag_s, np.radians(facing_deg),
+                                                                START_M * np.cos(np.radians(facing_deg))], self.usual])
+
+    def start_from(self, rig: Rig) -> np.ndarray:
+        focal = [np.log(rig.K[v][0, 0] / (FOCAL_GUESS * rig.size[v][0])) for v in VIEWS]
+        return np.concatenate([cv2.Rodrigues(rig.R)[0].ravel(), rig.T.ravel(), focal,
+                               [rig.lag_s, np.radians(rig.facing_deg("side")), rig.middle_m],
+                               [rig.half_m[j] for j in FITTED]])
+
+    def rig(self, p: np.ndarray, now: datetime | None) -> Rig:
+        R = cv2.Rodrigues(p[_ROT].reshape(3, 1))[0]
+        half = {j: w for j, (w, _) in WIDTHS.items()} | {j: float(w) for j, w in zip(FITTED, p[_HALF])}
+        created = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+        return Rig(self.size, {v: self.K(v, f) for v, f in zip(VIEWS, p[_FOCAL])}, R, p[_T].reshape(3, 1).copy(),
+                   _axes(R, p[_FACING]), float(p[_MIDDLE]), half, float(p[_LAG]), float(np.median(self.px)),
+                   len(self), created)
+
+
+def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None = None,
+              now: datetime | None = None) -> Rig:
+    """The rig, from a stretch of rowing both cameras filmed; CalibrationError where the stretch cannot tell.
+    `lag_s` is what `join.offsets.learn_offset` found, which the fit settles to the hundredth. `near` is a rig from
+    earlier in the row: the search starts there too, and is much shorter where the cameras still stand so."""
+    stretch = _Stretch(side, front, lag_s)
+    if len(stretch) < MIN_MOMENTS:
+        raise CalibrationError(f"both cameras saw the body together in only {len(stretch)} pictures")
+    best: tuple[np.ndarray, float] | None = None
+    if near is not None and near.size == stretch.size:
+        best = stretch.fit(stretch.start_from(near), 20)
+    if best is None or np.median(stretch.px) > MAX_MISS_PX:
+        # A few rounds tell the starts apart; only the better one is worth finishing.
+        tries = [stretch.fit(stretch.start(a, b, lag_s), 8) for a, b in STARTS] + ([best] if best else [])
+        best = stretch.fit(min(tries, key=lambda t: t[1])[0], 50)
+    rig = stretch.rig(best[0], now)
+    hands = stretch.body.reshape(len(stretch), len(FITTED), 4)[:, FITTED.index("wrist"), 0]
+    if np.subtract(*np.percentile(hands, [95, 5])) < MIN_TRAVEL_M:
+        raise CalibrationError("the hands hardly moved: this is not rowing")
+    if not rig.miss_px <= MAX_MISS_PX:
+        raise CalibrationError(f"the two views do not fit one body (a joint misses by {rig.miss_px:.0f} px)")
+    apart = float(np.degrees(np.arccos(np.clip(rig.R[2, 2], -1, 1))))
+    if not MIN_TURN_DEG <= apart <= 180 - MIN_TURN_DEG / 2:
+        raise CalibrationError(f"the cameras face {apart:.0f} degrees apart, which cannot tell near from far")
+    return rig

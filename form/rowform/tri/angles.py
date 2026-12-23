@@ -42,6 +42,33 @@ class Joints3D:
     paired_frames: int
 
 
+def triangulate_points(rig: Rig, side_xy: np.ndarray, front_xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Where the two cameras' lines of sight to one thing meet: `side_xy` and `front_xy` are (M, 2) pixels of the
+    same M things at the same instant. Gives (M, 3) points in the side camera's frame, in metres by the rig's ruler
+    (x right, y down, z away from the camera), and (M,) how far each pair of lines misses, in pixels. A point that
+    is NaN in either view, or would lie behind a camera, is NaN in both."""
+    a, b = np.asarray(side_xy, dtype=float).reshape(-1, 2), np.asarray(front_xy, dtype=float).reshape(-1, 2)
+    pts, px = np.full((len(a), 3), np.nan), np.full(len(a), np.nan)
+    ok = np.isfinite(a).all(1) & np.isfinite(b).all(1)
+    if not ok.any():
+        return pts, px
+    pa = cv2.undistortPoints(a[ok].reshape(-1, 1, 2), rig.K["side"], None).reshape(-1, 2)
+    pb = cv2.undistortPoints(b[ok].reshape(-1, 1, 2), rig.K["front45"], None).reshape(-1, 2)
+    h = cv2.triangulatePoints(rig.projection("side"), rig.projection("front45"), pa.T, pb.T)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        p = (h[:3] / h[3]).T
+    # The epipolar (Sampson) distance of the two normalised observations, scaled to pixels by the focal length.
+    e = _essential(rig)
+    xa, xb = np.c_[pa, np.ones(len(pa))], np.c_[pb, np.ones(len(pb))]
+    ex_a, etx_b = xa @ e.T, xb @ e
+    num = np.sum(xb * ex_a, axis=1) ** 2
+    den = ex_a[:, 0] ** 2 + ex_a[:, 1] ** 2 + etx_b[:, 0] ** 2 + etx_b[:, 1] ** 2
+    miss = np.sqrt(num / np.maximum(den, 1e-18)) * 0.5 * (rig.K["side"][0, 0] + rig.K["front45"][0, 0])
+    good = np.isfinite(p).all(1) & (p[:, 2] > 0) & ((p @ rig.R.T + rig.T.reshape(1, 3))[:, 2] > 0)
+    pts[ok], px[ok] = np.where(good[:, None], p, np.nan), np.where(good, miss, np.nan)
+    return pts, px
+
+
 def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) -> Joints3D:
     for view, track in (("side", side), ("front45", front)):
         if (track.width, track.height) != tuple(rig.size[view]):
@@ -70,24 +97,7 @@ def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) ->
     front_vis = np.minimum(front.vis[fl], front.vis[fr])
     ok = np.isfinite(a).all(-1) & np.isfinite(b).all(-1) \
         & (side.vis[si] >= MIN_VISIBILITY) & (front_vis >= MIN_VISIBILITY)
-    if not ok.any():
-        return Joints3D(xyz, epi, len(pairs))
-    pa = cv2.undistortPoints(a[ok].reshape(-1, 1, 2), rig.K["side"], rig.dist["side"]).reshape(-1, 2)
-    pb = cv2.undistortPoints(b[ok].reshape(-1, 1, 2), rig.K["front45"], rig.dist["front45"]).reshape(-1, 2)
-    h = cv2.triangulatePoints(rig.projection("side"), rig.projection("front45"), pa.T, pb.T)
-    pts = (h[:3] / h[3]).T  # (M, 3) in the side camera's frame
-    depth_front = (rig.R @ pts.T + rig.T.reshape(3, 1))[2]
-    # The epipolar (Sampson) distance of the two normalised observations, scaled to pixels by the focal length.
-    e = _essential(rig)
-    xa, xb = np.c_[pa, np.ones(len(pa))], np.c_[pb, np.ones(len(pb))]
-    ex_a, etx_b = xa @ e.T, xb @ e
-    num = np.sum(xb * ex_a, axis=1) ** 2
-    den = ex_a[:, 0] ** 2 + ex_a[:, 1] ** 2 + etx_b[:, 0] ** 2 + etx_b[:, 1] ** 2
-    focal = 0.5 * (rig.K["side"][0, 0] + rig.K["front45"][0, 0])
-    px = np.sqrt(num / np.maximum(den, 1e-18)) * focal
-    good = (pts[:, 2] > 0) & (depth_front > 0) & np.isfinite(pts).all(1)
-    pts[~good] = np.nan
-    px[~good] = np.nan
+    pts, px = triangulate_points(rig, a[ok], b[ok])
     rows, cols = np.nonzero(ok)
     xyz[si[rows], cols] = pts
     epi[si[rows], cols] = px

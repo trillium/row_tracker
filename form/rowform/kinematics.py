@@ -157,7 +157,9 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     sh, el, wr, hip, kn, an = (pt(j) for j in _SIDE_JOINTS)
 
-    forward = 1 if np.nanmedian(an[:, 0] - hip[:, 0]) >= 0 else -1
+    # The feet are ahead of the hips, and so are the hands: they tell where the feet were never seen.
+    ahead = an if np.isfinite(an).any() else wr
+    forward = 1 if np.nanmedian(ahead[:, 0] - hip[:, 0]) >= 0 else -1
 
     hands = np.nan_to_num(track.joint_vis(f"{side}_wrist"))
     hands_seen = _rolling_median(hands, t, HANDS_SECONDS, _HANDS_STEP_S) >= HANDS_SCORE
@@ -166,7 +168,12 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
     # The feet stay on the footplate, so one place stands for them all along.
     # Below the picture's edge the ankle is a guess that wanders by half a body
     # length, which reads as strokes when the handle is measured from it.
-    foot = np.nanmedian(an, axis=0) if np.isfinite(an).any() else np.full(2, np.nan)
+    # Never seen, the hands' own farthest reach stands in, so stroke lengths and the handle's path still read.
+    if np.isfinite(an).any():
+        foot = np.nanmedian(an, axis=0)
+    else:
+        reach = np.percentile(forward * wr[np.isfinite(wr[:, 0]), 0], 98) if np.isfinite(wr).any() else np.nan
+        foot = np.array([forward * reach, np.nanmedian(wr[:, 1]) if np.isfinite(wr).any() else np.nan])
 
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)
