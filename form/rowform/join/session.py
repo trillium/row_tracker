@@ -24,7 +24,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..kinematics import compute
 from ..rules import RULES, StrokeResult, Thresholds, score
 from ..session import camera_info, link_row, view_warnings
 from ..strokes import segment
@@ -35,7 +34,7 @@ from .offsets import PAIR_TOLERANCE_S, absolute_times, learn_offset, pair_frames
 from .pm5 import PM5Stroke, hub_times
 from ..tri.angles import THREE_D_RULES, rule_hip
 from ..tri.calibrate import Rig
-from ..tri.judge import judge_3d
+from ..tri.judge import SIDE_CAMERA, compare, read_row
 
 FORMAT = "rowform-session/2"
 ALL_RULES = RULES + FRONT_RULES + THREE_D_RULES
@@ -165,16 +164,16 @@ def read_posture(track_path: str | Path) -> dict[float, dict]:
 
 def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], rows_file: str | Path | None = None,
              th: Thresholds | None = None, side_name: str = "", front_name: str = "",
-             posture: dict[float, dict] | None = None, rig: Rig | None = None,
-             view_shift: dict[str, dict] | None = None) -> JoinedSession:
+             posture: dict[float, dict] | None = None, rig: Rig | None = None) -> JoinedSession:
     """Pairs every side stroke with its PM5 stroke, then scores both views of the strokes that count.
-    `posture` (read_posture) replaces the posture of each side stroke with that catch time: the hub's holds
-    necks read again from the film (rowform.head), which the track alone cannot give. With a calibrated `rig`
-    the side view's knee and elbow rules read true 3D angles and rule 11 judges the hip; the strokes
-    themselves (handle travel, lean, centimetres) still come from the side view's flat picture."""
+    The side view is the side camera's own where that camera stands square, else the one built out of both cameras
+    (rowform.tri.judge); where the cameras stand is learned from the row itself, starting from `rig` if given.
+    `posture` (read_posture) replaces the posture of each of the side camera's strokes with that catch time: the
+    hub's holds necks read again from the film (rowform.head), which the track alone cannot give."""
     th = th or Thresholds()
     t0 = float(side.meta.get("t0", 0.0))
-    k = compute(side)
+    reading = read_row(side, front, rig)
+    k = reading.kinematics
     if not np.isfinite(k.cm_per_px):
         raise ValueError("No body found in the side view: is the rower in frame?")
     segments = segment(k.handle_cm)
@@ -183,9 +182,10 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     paired_pm5: dict[int, PM5Stroke] = {i: pm5[j] for i, j in match.pairs} if match is not None else {}
     counted = sorted(paired_pm5) if match is not None else list(range(len(segments)))
     cam = [found[i] for i in counted]
-    warnings = view_warnings(k, len(counted))
+    warnings = view_warnings(k, len(counted), one_camera=reading.source == SIDE_CAMERA) + reading.notes
 
-    views = {"side": {"track": side_name, "model": side.meta.get("model"), "camera": camera_info(k)}, "front45": None}
+    views = {"side": {"track": side_name, "model": side.meta.get("model"), "camera": camera_info(k),
+                      "angles": reading.info}, "front45": None}
     sync: dict = {"pair_tolerance_s": PAIR_TOLERANCE_S, "front45_offset": None, "paired_frames": 0}
 
     fronts: list[FrontStroke]
@@ -193,11 +193,6 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
         views["front45"] = {"track": front_name, "model": front.meta.get("model"),
                             "frames": len(front), "t0": float(front.meta.get("t0", 0.0))}
         offset = learn_offset(side, front)
-        three = judge_3d(rig, k, side, front, None if offset is None else offset.offset_s, th, view_shift)
-        if three.kinematics is not None:
-            k = three.kinematics
-        warnings += three.notes
-        views["side"]["angles"] = three.info
         if offset is None:
             warnings.append("The front-left view could not be lined up with the side view (too little shared "
                             "motion), so its checks are not judged.")
@@ -214,14 +209,15 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     else:
         warnings.append("No front-left view was filmed: its checks are not judged.")
         fronts = [skipped("front view: not filmed") for _ in segments]
-        views["side"]["angles"] = judge_3d(rig, k, side, None, None, th).info
 
-    # Scored after the 3D angles replace the flat ones, so the rules read what the rig measured.
-    results = score(k, [segments[i] for i in counted], th)
+    judged = [segments[i] for i in counted]
+    results = score(k, judged, th)
+    if reading.built is not None:
+        views["side"]["angles"] = {**reading.info, "built_view": compare(results, score(reading.built, judged, th))}
     if k.hip is not None:
-        for stroke, res in zip([segments[i] for i in counted], results):
+        for stroke, res in zip(judged, results):
             res.rules.append(rule_hip(k, stroke, th))
-    for r in results:
+    for r in results if reading.source == SIDE_CAMERA else []:
         # Catch times are kept to the hundredth of a second (rowform.rules.score).
         r.posture = next((p for t, p in (posture or {}).items() if abs(t - r.t_catch) < 0.005), r.posture)
     camera_only = [] if match is None else score(k, [s for i, s in enumerate(segments) if i not in paired_pm5], th)

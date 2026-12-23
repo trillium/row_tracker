@@ -1,126 +1,131 @@
-"""A known two-camera rig, and the pictures it would take, for the 3D tests.
+"""Two virtual laptops filming one rower, for the tests of placing the cameras and of the side view built from both.
 
-The second camera is placed by a typed rotation and distance, so every expected number (the
-baseline, the focal length, a joint's angle) is the one typed here, never read back from the code under test.
-Board pictures are the real ChArUco board page warped through each camera's pinhole; body points are the
-real MediaPipe world-coordinate readings of the Navy rowing fixtures, projected through the same cameras.
+There is no public recording of one rower from two cameras, so the pictures are made: a body with limbs of typed
+length, left and right alike, rows the Navy fixture's own eight strokes (its hips, lean and hands), and two cameras
+standing where a test types them film it. What a test expects (which way a camera faces, a knee's angle) is
+therefore typed, or worked out from the body before any camera saw it. Metres; forward, up and right of the rail.
 """
 
 from __future__ import annotations
 
-import cv2
+from dataclasses import dataclass
+
 import numpy as np
 
-from rowform.track import PoseTrack
-from rowform.tri.board import COLUMNS, ROWS, SQUARE_M, make_board
+from rowfixtures import navy_row
+from rowform.kinematics import compute
+from rowform.track import JOINT_NAMES, PoseTrack
+from rowform.tri.body import WIDTHS
 from rowform.tri.calibrate import Rig
 
-W, H, F = 1280, 720, 1000.0
-K = np.array([[F, 0, W / 2], [0, F, H / 2], [0, 0, 1.0]])
-CENTRE = np.array([0.0, 0.0, 3.0])  # where the rower sits, in the side camera's frame
+W, H = 1280, 720
+UPPER_ARM, FOREARM, THIGH, SHIN, TORSO = 0.27, 0.25, 0.41, 0.40, 0.48
+HALF = {j: WIDTHS[j][0] for j in ("shoulder", "wrist", "hip", "knee", "ankle")}  # this rower is of usual width
 
 
-def rot_y(deg: float) -> np.ndarray:
-    a = np.radians(deg)
-    return np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+def _bend(near: np.ndarray, far: np.ndarray, upper: float, lower: float, pole: np.ndarray) -> np.ndarray:
+    """Where the knee or elbow of a two-boned limb is, bent toward `pole`."""
+    d = far - near
+    reach = np.linalg.norm(d, axis=1, keepdims=True)
+    along = d / reach
+    a = (upper**2 - lower**2 + reach**2) / (2 * reach)
+    out = np.sqrt(np.maximum(upper**2 - a**2, 0))
+    side = pole - (along @ pole)[:, None] * along
+    return near + a * along + out * side / np.linalg.norm(side, axis=1, keepdims=True)
 
 
-def rot_x(deg: float) -> np.ndarray:
-    a = np.radians(deg)
-    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+def _within(near: np.ndarray, far: np.ndarray, reach: float) -> np.ndarray:
+    d = far - near
+    return near + d * np.minimum(1.0, 0.995 * reach / np.linalg.norm(d, axis=1, keepdims=True))
 
 
-def rot_z(deg: float) -> np.ndarray:
-    a = np.radians(deg)
-    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
+def rower(real: PoseTrack | None = None) -> np.ndarray:
+    """(N, J, 3): the body at each of the track's pictures. Joints no rule reads are NaN."""
+    real = real or navy_row()
+    k = compute(real)
+    metres = k.cm_per_px / 100
+    n, zero = len(real), np.zeros(len(real))
+    at = {j: real.joint(f"{k.side}_{j}") * metres * [k.forward, -1] for j in ("hip", "wrist", "ankle")}
+    ankle = np.median(at["ankle"], axis=0)
+    lean, seat = np.radians(k.lean), np.median(at["hip"][:, 1])  # the seat rolls on a level rail
+    hip = np.stack([at["hip"][:, 0], np.full(n, seat), zero], 1)
+    shoulder = hip + TORSO * np.stack([np.sin(lean), np.cos(lean), zero], 1) + [0, 0, HALF["shoulder"]]
+    hip = hip + [0, 0, HALF["hip"]]
+    foot = np.tile([ankle[0], ankle[1], HALF["ankle"]], (n, 1))
+    hip = _within(foot, hip, THIGH + SHIN)
+    shoulder[:, 0] += hip[:, 0] - at["hip"][:, 0]
+    wrist = _within(shoulder, np.c_[at["wrist"], np.full(n, HALF["wrist"])], UPPER_ARM + FOREARM)
+    joints = {"hip": hip, "shoulder": shoulder, "ankle": foot, "wrist": wrist,
+              "knee": _bend(hip, foot, THIGH, SHIN, np.array([0.0, 1.0, 0.0])),
+              "elbow": _bend(shoulder, wrist, UPPER_ARM, FOREARM, np.array([-0.4, -1.0, 0.5]))}
+    body = np.full((n, len(JOINT_NAMES), 3), np.nan)
+    for name, p in joints.items():
+        body[:, JOINT_NAMES.index(f"right_{name}")] = p
+        body[:, JOINT_NAMES.index(f"left_{name}")] = p * [1, 1, -1]
+    return body
 
 
-def second_pose(around_deg: float, centre: np.ndarray = CENTRE) -> tuple[np.ndarray, np.ndarray]:
-    """R, T taking the side camera's frame to a camera that has gone `around_deg` round the rower at `centre`."""
-    R = rot_y(around_deg)
-    return R, centre - R @ centre
+@dataclass
+class Laptop:
+    """Stands `away` metres from the rower's middle, facing them: `facing` is degrees from square to their right
+    side, 0 a camera at their right, -45 one at the front right, -135 one at the front left."""
+
+    facing: float
+    away: float = 1.7
+    above: float = 0.15
+    focal: float = 0.70  # over the picture's width
+
+    @property
+    def K(self) -> np.ndarray:
+        return np.array([[self.focal * W, 0, W / 2], [0, self.focal * W, H / 2], [0, 0, 1.0]])
+
+    def pose(self, middle: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(R, C): the camera's right, down and away as rows, and where it stands."""
+        a = np.radians(self.facing)
+        back = np.array([np.sin(a), 0, -np.cos(a)])
+        C = middle - self.away * back + [0, self.above, 0]
+        z = (middle - C) / np.linalg.norm(middle - C)
+        x = np.cross(z, [0, 1.0, 0])
+        x /= np.linalg.norm(x)
+        return np.stack([x, np.cross(z, x), z]), C
 
 
-def make_rig(around_deg: float = 135.0, centre: np.ndarray = CENTRE) -> Rig:
-    R, T = second_pose(around_deg, centre)
-    return Rig({"side": (W, H), "front45": (W, H)}, {"side": K.copy(), "front45": K.copy()},
-               {"side": np.zeros(5), "front45": np.zeros(5)}, R, T.reshape(3, 1),
-               {"side": 0.3, "front45": 0.3}, 0.4, 20, "2026-12-21T10:00:00-08:00")
+SQUARE, FRONT_RIGHT, FRONT_LEFT = Laptop(0.0), Laptop(-45.0), Laptop(-135.0)
 
 
-def project(points: np.ndarray, R: np.ndarray, T: np.ndarray) -> np.ndarray:
-    """(N, 3) points in the side camera's frame to pixels of a camera at (R, T)."""
-    cam = points @ R.T + T.reshape(1, 3)
-    return (cam @ K.T)[:, :2] / cam[:, 2:3]
+def middle_of(body: np.ndarray) -> np.ndarray:
+    return np.nanmedian(body.reshape(-1, 3), axis=0) * [1, 1, 0]
 
 
-BOARD_CENTRE = np.array([0.0, 0.0, 1.4])  # held at arm's length from cameras that stand a little over a metre off
+def film(body: np.ndarray, laptop: Laptop, view: str, noise_px: float = 0.0, delay_s: float = 0.0,
+         stamps: np.ndarray | None = None, seed: int = 1) -> PoseTrack:
+    """The pose track of the body as this laptop sees it. The camera runs free of the Navy film's own instants: it
+    films at `stamps` where given, else half a picture's time after each, and stamps every picture `delay_s` late."""
+    real = navy_row()
+    t = np.tile(real.t, -(-len(body) // len(real)))[: len(body)] \
+        + np.repeat(np.arange(-(-len(body) // len(real))), len(real))[: len(body)] * (real.t[-1] + 1 / 30)
+    if stamps is None:
+        stamps = t[:-1] + (1 / 60 if view == "front45" else 0.0)
+    moved = np.stack([np.interp(stamps, t, body[:, j, c]) for j in range(body.shape[1]) for c in range(3)], 1)
+    R, C = laptop.pose(middle_of(body))
+    p = (moved.reshape(len(stamps), -1, 3) - C) @ R.T
+    xy = p[..., :2] / p[..., 2:] * laptop.K[0, 0] + [W / 2, H / 2]
+    xy = xy + np.random.default_rng(seed).normal(0, noise_px, xy.shape)
+    vis = np.where(np.isfinite(xy[..., 0]), 0.7, 0.0)
+    return PoseTrack(stamps + delay_s, xy, vis, np.full(p.shape, np.nan), W, H, {**real.meta, "view": view})
 
 
-def board_views(around_deg: float, n: int = 30, seed: int = 3):
-    """n moments in which a board, tilted a little differently each time, is filmed by both cameras: lists
-    of (side image, front image). The board hangs where the rig's cameras converge, facing the middle of the two;
-    the rig is `make_rig(around_deg, BOARD_CENTRE)`."""
-    rng = np.random.default_rng(seed)
-    board = make_board()
-    size = (1400, 933)
-    img = board.generateImage(size, marginSize=0, borderBits=1)
-    img = cv2.copyMakeBorder(img, 60, 60, 60, 60, cv2.BORDER_CONSTANT, value=255)
-    R2, T2 = second_pose(around_deg, BOARD_CENTRE)
-    out = []
-    for _ in range(n):
-        facing = -around_deg / 2 + rng.uniform(-22, 22)
-        # The board's own axes (u right, v down, u x v = normal) read unmirrored when the normal points away from the
-        # viewer, so it faces the cameras with its normal turned to the far side: -around/2 about the vertical.
-        Rb = rot_y(facing) @ rot_x(rng.uniform(-25, 25)) @ rot_z(rng.uniform(-20, 20))
-        centre = BOARD_CENTRE + rng.uniform(-0.1, 0.1, 3) * [1, 1, 0.5]
-        # board plane: X = Rb @ [u, v, 0] + centre, with (u, v) metres from the board's own corner
-        half = np.array([COLUMNS * SQUARE_M / 2, ROWS * SQUARE_M / 2, 0.0])
-        views = []
-        for R, T in ((np.eye(3), np.zeros(3)), (R2, T2)):
-            corners_m = np.array([[0, 0, 0], [COLUMNS * SQUARE_M, 0, 0], [COLUMNS * SQUARE_M, ROWS * SQUARE_M, 0],
-                                  [0, ROWS * SQUARE_M, 0]]) - half
-            world = (Rb @ corners_m.T).T + centre
-            dst = project(world, R, T).astype(np.float32)
-            margin = 60
-            src = np.float32([[margin, margin], [margin + size[0], margin], [margin + size[0], margin + size[1]],
-                              [margin, margin + size[1]]])
-            M = cv2.getPerspectiveTransform(src, dst)
-            views.append(cv2.warpPerspective(img, M, (W, H), borderValue=255))
-        out.append(tuple(views))
-    return out
+def true_rig(body: np.ndarray, side: Laptop, front: Laptop, lag_s: float = 0.0) -> Rig:
+    """Where the two laptops really stand, as `calibrate` would say it."""
+    (Rs, Cs), (Rf, Cf) = side.pose(middle_of(body)), front.pose(middle_of(body))
+    axes = Rs @ np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, -1.0]])
+    return Rig({"side": (W, H), "front45": (W, H)}, {"side": side.K, "front45": front.K}, Rf @ Rs.T,
+               (Rf @ (Cs - Cf)).reshape(3, 1), axes, float(Cs[2]), {j: w for j, (w, _) in WIDTHS.items()}, lag_s,
+               1.0, 250, "2026-12-21T10:00:00-08:00")
 
 
-def body_tracks(real: PoseTrack, around_deg: float, noise_px: float = 0.0, seed: int = 1,
-                shift_deg: float = 0.0, tilt_deg: float = 0.0, centre: np.ndarray = CENTRE,
-                front_delay_s: float = 0.0, front_t: np.ndarray | None = None) -> tuple[PoseTrack, PoseTrack, np.ndarray]:
-    """Side and front tracks of the real Navy body, as the rig's cameras would see it, and its 3D truth
-    (N, J, 3). `shift_deg` takes the second camera round the rower and `tilt_deg` pitches it, after the rig was made,
-    as a bumped laptop would. `front_delay_s` makes the second camera free-running: each of its frames is taken that
-    much after the side camera's, of a body that has moved on, and stamped with its own time (the truth returned is the
-    side camera's instants')."""
-    rng = np.random.default_rng(seed)
-    truth = real.world.copy() + centre
-    n, nj = truth.shape[:2]
-    R2, T2 = second_pose(around_deg, centre)
-    R2s = rot_x(tilt_deg) @ rot_y(shift_deg) @ R2
-    T2s = T2 if shift_deg == 0 else centre - rot_y(shift_deg) @ R2 @ centre
-    T2s = rot_x(tilt_deg) @ T2s
-    flat = truth.reshape(-1, 3)
-    side_xy = project(flat, np.eye(3), np.zeros(3)).reshape(n, nj, 2)
-    ft = real.t + front_delay_s if front_t is None else np.asarray(front_t, dtype=float)
-    if front_delay_s or front_t is not None:
-        later = np.stack([np.stack([np.interp(ft, real.t, truth[:, j, c]) for c in range(3)], -1)
-                          for j in range(nj)], 1)
-    else:
-        later = truth
-    nf = len(ft)
-    front_xy = project(later.reshape(-1, 3), R2s, T2s).reshape(nf, nj, 2)
-
-    def track(xy: np.ndarray, view: str) -> PoseTrack:
-        t = ft if view == "front45" else real.t
-        m = len(t)
-        return PoseTrack(t.copy(), xy + rng.normal(0, noise_px, xy.shape) if noise_px else xy.copy(),
-                         np.full((m, nj), 0.9), np.full((m, nj, 3), np.nan), W, H, {**real.meta, "view": view})
-
-    return track(side_xy, "side"), track(front_xy, "front45"), truth
+def angle_at(body: np.ndarray, a: str, b: str, c: str) -> np.ndarray:
+    """The right side's angle at joint `b`, seen square from the side: the law of cosines on its three lengths."""
+    p = [body[:, JOINT_NAMES.index(f"right_{j}"), :2] for j in (a, b, c)]
+    ab, bc, ac = (np.linalg.norm(u - v, axis=1) for u, v in ((p[0], p[1]), (p[1], p[2]), (p[0], p[2])))
+    return np.degrees(np.arccos(np.clip((ab**2 + bc**2 - ac**2) / (2 * ab * bc), -1, 1)))

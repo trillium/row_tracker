@@ -196,15 +196,9 @@ def cmd_join(args: argparse.Namespace) -> None:
     side = read_csv(args.side)
     front = read_csv(args.front) if args.front else None
     pm5 = read_strokes(args.pm5) if args.pm5 else []
-    from .tri.calibrate import RIG_FILE, Rig
-
-    rig_path = Path(args.rig) if args.rig else Path(args.sessions_dir) / RIG_FILE
     try:
-        rig = Rig.load(rig_path)
-        if args.rig and rig is None:
-            raise SystemExit(f"No rig file at {rig_path}")
         session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
-                           front_name=Path(args.front).name if args.front else "", posture=read_posture(args.side), rig=rig)
+                           front_name=Path(args.front).name if args.front else "", posture=read_posture(args.side))
     except ValueError as exc:
         raise SystemExit(str(exc))
     data = session.to_dict()
@@ -213,14 +207,6 @@ def cmd_join(args: argparse.Namespace) -> None:
         path = save_joined(session, args.sessions_dir)
         if not args.json:
             print(f"\nSaved {path}")
-
-
-def cmd_board(args: argparse.Namespace) -> None:
-    from .tri.board import write_page
-
-    path = write_page(args.out)
-    print(f"Board page written to {path}. Print it at 100% (Actual size) on Letter paper: the bar on it must "
-          "measure 100 mm.")
 
 
 def cmd_hub(args: argparse.Namespace) -> None:
@@ -331,17 +317,10 @@ def build_parser() -> argparse.ArgumentParser:
     jn.add_argument("side", help="the side view's .pose.csv from the hub")
     jn.add_argument("--front", help="the front-left view's .pose.csv from the hub")
     jn.add_argument("--pm5", help="the row's stroke messages (.strokes.jsonl, saved by the hub)")
-    jn.add_argument("--rig", help="the calibration (default: sessions/rig-calibration.json, if it exists); "
-                                  "with one, angles in the side view's rules are true 3D")
     jn.add_argument("--json", action="store_true", help="print the session as JSON instead of the report")
     jn.add_argument("--detail", action="store_true")
     jn.add_argument("--no-save", action="store_true", help="do not save the session")
     jn.set_defaults(func=cmd_join)
-
-    bd = sub.add_parser("board", help="write the ChArUco board page to print for the 3D calibration")
-    bd.add_argument("out", nargs="?", default=str(Path(__file__).resolve().parents[1] / "calibration" /
-                                                  "charuco-board-letter.png"))
-    bd.set_defaults(func=cmd_board)
 
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
@@ -365,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "board", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)

@@ -1,72 +1,66 @@
-"""Intent (ROT-27, captain's 3D answer): calibrate both cameras from a printed ChArUco board seen by both.
-The rig is a typed one (tririg.py): its baseline and focal length are the expected values."""
+"""Intent (the rower, 2026-12-22): "I don't really want to have to deal with calibrating the camera. We need to find
+another way to do that." Where the two laptops stand is worked out from the rowing they filmed, again when one was
+moved, and never from something that is not rowing. Expected directions and lags are the ones typed into tririg's cameras."""
 
 import numpy as np
 import pytest
 
-from rowform.tri.calibrate import CalibrationError, Detection, Rig, calibrate, detect, mark_still
-from tririg import BOARD_CENTRE, F, H, W, board_views, make_rig
+from rowform.tri.calibrate import CalibrationError, Rig, place
+from tririg import FRONT_LEFT, FRONT_RIGHT, SQUARE, Laptop, film, rower, true_rig
+
+NOISE_PX = 2.5  # how far a pose model's joints jitter on a 1280-pixel picture
 
 
-def detections(around_deg: float, n: int = 30, noise: float = 2.0, still: bool = True, seed: int = 3):
-    rng = np.random.default_rng(seed)
-    out = {"side": [], "front45": []}
-    for i, (a, b) in enumerate(board_views(around_deg, n, seed)):
-        for view, img in (("side", a), ("front45", b)):
-            noisy = np.clip(img.astype(float) + rng.normal(0, noise, img.shape), 0, 255).astype(np.uint8)
-            d = detect(noisy, 1000.0 + 100.0 * i)
-            if d is not None:
-                d.still = still
-                out[view].append(d)
-    return out
+@pytest.fixture(scope="module")
+def body():
+    return rower()
 
 
-def test_two_cameras_70_degrees_apart_calibrate_to_their_true_baseline_and_focal_length():
-    truth = make_rig(70.0, BOARD_CENTRE)
-    rig = calibrate(detections(70.0), {"side": (W, H), "front45": (W, H)})
-    assert rig.baseline_m == pytest.approx(truth.baseline_m, rel=0.03)
-    for view in ("side", "front45"):
-        assert rig.K[view][0, 0] == pytest.approx(F, rel=0.06)
-        assert rig.rms_px[view] < 1.0
-    assert rig.stereo_rms_px < 1.0
-    assert np.allclose(rig.R, truth.R, atol=0.03)
-    assert np.allclose(rig.T.reshape(3), truth.T.reshape(3), atol=0.05 * truth.baseline_m)
+@pytest.fixture(scope="module")
+def front(body):
+    return film(body, FRONT_LEFT, "front45", NOISE_PX, delay_s=0.12, seed=2)
 
 
-def test_a_rig_saved_and_read_back_is_the_same_rig(tmp_path):
-    rig = make_rig(70.0)
-    rig.dist = {"side": np.array([0.11, -0.07, 0.001, -0.002, 0.03]), "front45": np.array([-0.2, 0.05, 0.0, 0.004, 0.0])}
-    rig.save(tmp_path / "rig.json")
-    back = Rig.load(tmp_path / "rig.json")
-    assert np.allclose(back.R, rig.R) and np.allclose(back.T, rig.T) and back.size == rig.size
-    for view in ("side", "front45"):
-        assert np.allclose(back.K[view], rig.K[view]) and np.allclose(back.dist[view], rig.dist[view])
+@pytest.mark.parametrize("side", [SQUARE, FRONT_RIGHT])
+def test_half_a_minute_of_rowing_tells_which_way_both_laptops_face_and_how_late_the_front_one_stamps(body, front, side):
+    rig = place(film(body, side, "side", NOISE_PX), front)
+    assert rig.facing_deg("side") == pytest.approx(side.facing, abs=4.0)
+    assert rig.facing_deg("front45") == pytest.approx(-135.0, abs=4.0)
+    assert rig.lag_s == pytest.approx(0.12, abs=0.01)
+
+
+def test_a_laptop_moved_since_the_last_placing_is_found_where_it_stands_now(body, front):
+    before = true_rig(body, SQUARE, FRONT_LEFT, 0.12)
+    rig = place(film(body, FRONT_RIGHT, "side", NOISE_PX), front, near=before)
+    assert rig.facing_deg("side") == pytest.approx(-45.0, abs=4.0)
+
+
+def test_getting_off_and_walking_away_does_not_bend_where_the_laptops_are_found(body):
+    # Eight strokes, then the rower stands a metre behind the machine and half a metre off the rail.
+    off = np.repeat(body[:1] + [-1.0, 0.2, 0.5], 300, axis=0)
+    both = np.concatenate([body, off])
+    rig = place(film(both, FRONT_RIGHT, "side", NOISE_PX), film(both, FRONT_LEFT, "front45", NOISE_PX, seed=2))
+    assert rig.facing_deg("side") == pytest.approx(-45.0, abs=4.0)
+    assert rig.facing_deg("front45") == pytest.approx(-135.0, abs=4.0)
+
+
+def test_someone_sitting_still_places_nothing(body):
+    still = np.repeat(body[:1], len(body), axis=0)
+    with pytest.raises(CalibrationError, match="less than 15 seconds of rowing"):
+        place(film(still, SQUARE, "side", NOISE_PX), film(still, FRONT_LEFT, "front45", NOISE_PX))
+
+
+def test_two_laptops_side_by_side_place_nothing(body):
+    beside = Laptop(-20.0)
+    with pytest.raises(CalibrationError, match="do not fit one body"):
+        place(film(body, SQUARE, "side", NOISE_PX), film(body, beside, "front45", NOISE_PX, seed=2))
+
+
+def test_a_rig_saved_and_read_back_is_the_same_rig(body, tmp_path):
+    rig = true_rig(body, FRONT_RIGHT, FRONT_LEFT, 0.12)
+    back = Rig.load(rig.save(tmp_path / "rig.json"))
+    assert back.facing_deg("side") == pytest.approx(-45.0) and back.facing_deg("front45") == pytest.approx(-135.0)
+    assert np.allclose(back.T, rig.T) and back.size == rig.size and back.lag_s == 0.12
+    assert back.middle_m == rig.middle_m and back.half_m == rig.half_m
+    assert all(np.allclose(back.K[v], rig.K[v]) for v in ("side", "front45"))
     assert Rig.load(tmp_path / "missing.json") is None
-
-
-def test_a_board_that_never_stops_moving_gives_no_rig_and_says_to_pause():
-    moving = detections(70.0, n=12, still=False)
-    with pytest.raises(CalibrationError, match="held still"):
-        calibrate(moving, {"side": (W, H), "front45": (W, H)})
-
-
-def test_one_camera_alone_seeing_the_board_gives_no_rig_and_names_the_camera():
-    dets = detections(70.0, n=12)
-    dets["front45"] = dets["front45"][:3]
-    with pytest.raises(CalibrationError, match="front45 camera saw the board 3 times"):
-        calibrate(dets, {"side": (W, H), "front45": (W, H)})
-
-
-def test_a_view_counts_as_still_only_when_the_board_moved_under_2_5_px_since_its_last_detection():
-    ids = np.arange(12)
-    xy = np.random.default_rng(0).uniform(100, 600, (12, 2))
-    first = Detection(0.0, ids, xy)
-    mark_still(None, first)
-    assert not first.still
-    nudged = Detection(100.0, ids, xy + 1.0)
-    mark_still(first, nudged)
-    assert nudged.still
-    jumped = Detection(200.0, ids, xy + 8.0)
-    mark_still(nudged, jumped)
-    assert not jumped.still
-

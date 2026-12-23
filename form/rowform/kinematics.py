@@ -1,8 +1,7 @@
 """Joint angles and handle position, per frame, from a side-view pose track.
 
 Conventions (image coordinates, y grows downward):
-  knee, elbow   interior joint angle in degrees; 180 is a straight limb. From a
-                calibrated second camera (rowform.tri) they are the true 3D angles.
+  knee, elbow   interior joint angle in degrees; 180 is a straight limb.
   lean          torso (hip to shoulder) angle from vertical in degrees;
                 positive leans toward the feet (forward), negative leans back.
   shin          shin (ankle to knee) angle from vertical in degrees, unsigned.
@@ -67,7 +66,7 @@ class Kinematics:
     back: np.ndarray
     visibility: np.ndarray  # mean visibility of the side's joints, per frame
     side_on_ratio: float  # shoulder separation / torso length; near 0 when side-on
-    hip: np.ndarray | None = None  # shoulder-hip-knee angle; only a 3D reading has one (rowform.tri.angles)
+    hip: np.ndarray | None = None  # shoulder-hip-knee angle; only a view built from both cameras has one (rowform.tri.judge)
 
     def __len__(self) -> int:
         return len(self.t)
@@ -157,7 +156,9 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
 
     sh, el, wr, hip, kn, an = (pt(j) for j in _SIDE_JOINTS)
 
-    forward = 1 if np.nanmedian(an[:, 0] - hip[:, 0]) >= 0 else -1
+    # The feet are ahead of the hips, and so are the hands: they tell where the feet were never seen.
+    ahead = an if np.isfinite(an).any() else wr
+    forward = 1 if np.nanmedian(ahead[:, 0] - hip[:, 0]) >= 0 else -1
 
     hands = np.nan_to_num(track.joint_vis(f"{side}_wrist"))
     hands_seen = _rolling_median(hands, t, HANDS_SECONDS, _HANDS_STEP_S) >= HANDS_SCORE
@@ -166,7 +167,12 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
     # The feet stay on the footplate, so one place stands for them all along.
     # Below the picture's edge the ankle is a guess that wanders by half a body
     # length, which reads as strokes when the handle is measured from it.
-    foot = np.nanmedian(an, axis=0) if np.isfinite(an).any() else np.full(2, np.nan)
+    # Never seen, the hands' own farthest reach stands in, so stroke lengths and the handle's path still read.
+    if np.isfinite(an).any():
+        foot = np.nanmedian(an, axis=0)
+    else:
+        reach = np.percentile(forward * wr[np.isfinite(wr[:, 0]), 0], 98) if np.isfinite(wr).any() else np.nan
+        foot = np.array([forward * reach, np.nanmedian(wr[:, 1]) if np.isfinite(wr).any() else np.nan])
 
     knee = _angle(hip, kn, an)
     elbow = _angle(sh, el, wr)

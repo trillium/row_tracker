@@ -20,7 +20,10 @@ from .rules import RULES, StrokeResult, Thresholds
 FORMAT = "rowform-session/1"
 DEFAULT_SESSIONS_DIR = Path(__file__).resolve().parent.parent / "sessions"
 
+# Shoulders looking this far apart, over the torso's length: from a camera square to the side they read up to 0.35
+# on real rows, from 45 degrees round to the front 0.5 and more.
 SIDE_ON_WARN = 0.35
+TURNED = 0.45  # past this the camera is not a side camera at all
 VISIBILITY_WARN = 0.6
 
 
@@ -73,9 +76,9 @@ def camera_info(k: Kinematics) -> dict:
     }
 
 
-def view_warnings(k: Kinematics, strokes: int) -> list[str]:
+def view_warnings(k: Kinematics, strokes: int, one_camera: bool = True) -> list[str]:
     out = []
-    if k.side_on_ratio > SIDE_ON_WARN:
+    if one_camera and k.side_on_ratio > SIDE_ON_WARN:
         out.append("The camera looks angled to the rower; angles are most accurate with it "
                    "level with the seat and square to the rower's side.")
     if float(k.visibility.mean()) < VISIBILITY_WARN:

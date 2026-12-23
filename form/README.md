@@ -179,8 +179,8 @@ centimetres need the hands, shoulders and hips in the picture, not the feet; the
 knee and shin angles do need the feet, and are guesses without them. Centimetres
 assume a rower about 168 cm tall: one 10 cm taller reads about 6% short. The
 stroke during which the camera is moved is lost. The thresholds are
-common coaching targets, not lab standards. With both cameras calibrated, the
-knee, hip and elbow angles are true 3D (see Calibrated 3D angles below).
+common coaching targets, not lab standards. With two cameras neither has to be
+square (see The side view from two cameras below).
 Later options: foot force plates, a load cell on the handle (S-type
 cell and HX711), or Open Rowing Monitor for the flywheel.
 
@@ -200,8 +200,8 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
 ```
 
 - **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
-  camera 90° to the rower's right) and `.../camera?view=front45` (about 45°
-  front-left). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
+  laptop at the rower's right: square to them, or farther round to about 45°
+  front-right) and `.../camera?view=front45` (about 45° front-left). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
   sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
@@ -246,33 +246,28 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   back's outline is read from (Posture above). Its published
   model is fetched once into the model cache and checked against a pinned
   SHA-256. `/api/status` shows `pose_source: hub` for this view.
-- **Pose.** Live, the 45-degree page runs MediaPipe's `full` model in its own
-  browser (MediaPipe Tasks for web in a worker, on the GPU through WebGL, or the
-  CPU without it), draws the result over its video at once, and sends the hub
-  the 33 landmarks of each frame it read, stamped like the frame. The hub writes
-  them as that view's live track and runs no model of its own for it. The hub's
-  own `full` process is that view's fallback: it starts when the page sends no
-  landmarks (an older page, `?pose=hub`, a browser whose model failed to load
-  or stopped answering for 5 s), when its first landmarks have not come 15 s
-  after the cameras came on, or when they stop for 2 s while its frames keep
-  coming; it reads that view's frames from the next keyframe and
-  sends its pose back to the page; while the page's own model still runs, the
-  view goes back to it as soon as its landmarks come again. The hub's process
-  runs the model on the newest picture it has: when the model is slower than
-  the camera, it decodes the pictures that piled up (from the last keyframe)
-  and skips the model on all but the last, so the overlay lags by one model
-  run, not by a queue. With a core to itself on m1studio1 (Apple M1 Max)
-  `full` takes about 18 ms a picture, so both views at 30 fps fit; the live track
-  has gaps only when it cannot. A warning in the log, `Using NORM_RECT without
-  IMAGE_DIMENSIONS is only supported for the square ROI`, is MediaPipe's own
-  for any picture that is not square, and harmless. Either model loses a rower
-  who leaves the picture or sits in the dark: keep the whole body, from the
-  catch to the layback at the finish, in frame, and light it. The video still
-  goes to the hub either way: once the cameras go off, a low-priority process
-  re-scores the whole stream, with `heavy` for this view. The hub serves the browser's files
-  itself under `/pose/<version>/`: MediaPipe Tasks for web, fetched once from
-  npm and checked against the integrity hash npm publishes, and the cached
-  `.task` model.
+- **Front-left view.** The hub reads it with RTMPose too, since the side view
+  built from both cameras (below) is only as good as both readings: on a recorded
+  row MediaPipe's front-left torso put the built one about 10° off at the catch.
+- **A page that reads its own pose.** A view left out of `HUB_MODELS`
+  (`rowform.hub.pipeline`) is read by its page instead: MediaPipe's `full` model in
+  the page's own browser (MediaPipe Tasks for web in a worker, on the GPU through
+  WebGL, or the CPU without it) draws the result over its video at once and sends
+  the hub the 33 landmarks of each frame it read, stamped like the frame. The hub
+  is that view's fallback: it reads it when the page sends no landmarks (an older
+  page, `?pose=hub`, a browser whose model failed to load or stopped answering for
+  5 s), when its first landmarks have not come 15 s after the cameras came on, or
+  when they stop for 2 s while its frames keep coming. The hub serves the browser's
+  files itself under `/pose/<version>/`: MediaPipe Tasks for web, fetched once from
+  npm and checked against the integrity hash npm publishes, and the cached `.task`
+  model.
+- **Keeping up.** Whichever model the hub runs, it runs on the newest picture it
+  has: when the model is slower than the camera, it decodes the pictures that piled
+  up (from the last keyframe) and skips the model on all but the last, so the
+  overlay lags by one model run, not by a queue. Any model loses a rower who leaves
+  the picture or sits in the dark: keep the whole body, from the catch to the
+  layback at the finish, in frame, and light it. The whole stream goes to the hub
+  either way, and once the cameras go off a low-priority process re-scores it.
 - **Pose rate and delay.** `/api/status` gives each view's `pose_source`
   (`browser` or `hub`), `pose` (landmark sets a second reaching the hub, and
   their median and 95th-percentile delay after capture, from whichever source),
@@ -286,14 +281,12 @@ row form hub rescore FILE    # re-score one stream by hand (the hub does this it
   the camera page draws it over the video: "No one in view", "Turn the camera
   left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
   of the picture), "Move the camera back" (cut off at both), "Move the camera
-  closer" (the body under 40% of the picture each way), and on the side view
-  "Turn the camera square to your side" (the shoulders turned towards the
-  camera, so the back's outline is not side-on). A hint shows once it has held
+  closer" (the body under 40% of the picture each way). A hint shows once it has held
   1 s and clears 1 s after the view is good. Left and right are as the page
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
-- **Live posture.** The side camera's page also prints the torso's hinge of
-  the newest picture (as in Posture above). It prints no neck: each stroke's
+- **Live posture.** While the side camera stands square, its page also prints the
+  torso's hinge of the newest picture (as in Posture above). It prints no neck: each stroke's
   neck is read after the row by RTMPose whole-body (Posture above), and the
   live model's head points can put it up to 12° elsewhere at a catch; and no
   back curve, which needs MediaPipe's body mask, read only in the re-score.
@@ -413,51 +406,48 @@ track where there is one.
 - **Limits.** The strokes come from the side view; a row with no side track is not joined. A hub
   restart mid-row leaves the row's tracks and strokes for `row form join`.
 
-## Calibrated 3D angles (`row form board`, the camera pages' Calibrate button)
+## The side view from two cameras (`rowform.tri`)
 
-With both cameras calibrated from one printed board, the side view's knee and elbow rules read true 3D
-angles in place of the flat ones, and rule 11 judges the hip. Strokes, lean, shin and centimetres still
-come from the side picture alone: they need an up direction, which the board does not give.
+The laptops can stand at about 45 degrees on either side of the rower, front-right and front-left, so that both
+screens can be seen while rowing. A picture taken from there is foreshortened: read as a side view it puts the torso
+10 degrees and more off. So the hub works out where the two cameras stand and builds the picture a camera square to
+the rower would have taken, and the seven rules, the strokes and the centimetres read that.
 
-```
-row form board               # writes calibration/charuco-board-letter.png (committed; print it)
-```
+**There is nothing to calibrate.** While a row is filmed, the hub finds the cameras from the rowing itself
+(`rowform.tri.calibrate.place`): half a minute of strokes is enough, and it looks again every minute, so a laptop that
+was moved is found where it now stands. The page at the right says "Working out where the laptops stand: keep rowing,
+about half a minute." until then; the first strokes' live verdicts wait for it rather than being guessed. The
+placing is kept (`sessions/rig-calibration.json`) with the look of each camera's room (`sessions/rig-reference.npz`,
+feature points, not pictures), and the next row uses it from its first stroke if neither room has shifted since
+(`rowform.tri.viewcheck`, 6 px at 1280 wide). The joined session places the cameras afresh from every five minutes of
+the row.
 
-1. **Print** `form/calibration/charuco-board-letter.png` on Letter paper at 100% ("Actual size", not "Fit
-   to page"), and check the bar on it measures 100 mm. Glue it flat on stiff card. The squares are 40 mm: the
-   rig's distances are metres only if they really are.
-2. **Calibrate.** With both camera pages open and no row being filmed, press *Calibrate both cameras* on
-   either page. Both pages turn their cameras on and show a 30 s countdown with what each camera sees and how
-   many moments both saw the board held still (6 are needed). Hold the board where the cameras converge, an arm's
-   length from the rower's seat, with its squares toward the point between the two laptops; tilt it slowly and
-   pause a second at each tilt. The cameras are about 135 degrees apart round the rower, so the board is seen
-   at a steep angle by each: hold it close, since a square 2 m away is too few pixels to read at that angle.
-   Rendered tests at 1.4 m find the board in every picture up to about 110 degrees apart and in half of them
-   at 135; the first real run on m1studio1 shows what the real cameras do. A refusal says what to change.
-   `POST /api/calibration` (or `curl -X POST .../api/calibration`) does the same without a page.
-3. **Again after a laptop moves.** The hub keeps a picture of each camera's room from the calibration and
-   compares the first keyframe of every row with it (`rowform.tri.viewcheck`; a pan, tilt or twist of
-   6 px or more at 1280 wide counts). It also watches the two views' joints: after the rig's geometry, a pair of
-   joints should lie on each other's epipolar line, and a median miss over 6 px marks a camera moved out of the
-   line (`rig_drift_px`). Either one logs, shows on both pages as a yellow line, adds a warning to the joined
-   row, puts a *Recalibrate cameras* flag first on each live side verdict on `/strokes`, and judges that row
-   flat until the board is held up again.
+How it works, and what it leans on:
 
-The rig is `sessions/rig-calibration.json` (focal lengths, lens distortion, the second camera's rotation and
-translation in metres, the board's fit in pixels) and the room pictures `sessions/rig-reference.npz` (feature
-points and descriptors, not pictures). Both are git-ignored with the rest of `sessions/`. Calibration video is
-decoded in memory and never saved. `row form join --rig FILE` uses another rig.
+- **The body is the ruler.** Both hands hold one handle, both feet stand on one plate and the seat runs on one level
+  rail, so a rower's left and right joints share their place along the machine and their height (`rowform.tri.body`).
+  The fit looks for the placing, focal lengths and clock lag under which every sighting of the shoulders, elbows,
+  wrists, hips and knees in both pictures belongs to one such body, with an adult's breadths and limbs that keep their
+  length. The rower's own torso sets the scale, as with one camera. A twist, or one hand leading the other, is taken for
+  noise here; the front-left checks are the ones that look for it.
+- **The built view** (`rowform.tri.sideview`) asks all four sightings of each pair of joints at once, so an arm the
+  body hides or a hand past one picture's edge is outvoted. Moments only one camera saw are left blank.
+- **A square side camera still wins** (`rowform.tri.judge`). While it stands within 20 degrees of square, its own
+  picture is judged exactly as with one camera, and the built view is only compared with it:
+  `views.side.angles.built_view` in the joined session holds, per rule, how often both said the same, and per
+  measure how far the built one was off. `views.side.angles.angles` says which was judged: `side camera`, `both
+  cameras` or `not judged` (a turned camera whose place could not be worked out: its angles stay blank and a warning says
+  why). `/api/status` has the same under `rig`.
+- **Rule 11, the hip** (shoulder-hip-knee, at most 70 degrees at the catch and at least 100 at the finish), is judged
+  wherever the cameras were placed. Its numbers are a starting point, like those of rules 8-10.
+- **What a turned side camera cannot give:** the back's curve, the neck and the back check's moments are read from the
+  side picture's own outline and need it square.
 
-How the angles come out (`rowform.tri`): each camera's intrinsics from its own board pictures (square pixels
-and a centred optical centre assumed, since half a minute of board tilts cannot pin those down); the second
-camera's pose from the moments both saw the board held still (`cv2.stereoCalibrate`, intrinsics fixed). A joint
-both views see (confidence 0.3 or more) is triangulated into the side camera's frame; one whose two rays
-miss by over 12 px is dropped. The facing side's knee (hip-knee-ankle), hip (shoulder-hip-knee) and elbow
-(shoulder-elbow-wrist) are angles between 3D segments, so no floor or up direction is needed. Each of the three
-is taken in 3D only when at least half the frames have it, and the others stay flat with a note; with none the row
-is judged flat and says why. Rule 11 (hip angle
-at most 70 degrees at the catch and at least 100 at the finish) is a starting point, like rules 8-10.
-`views.side.angles` in the joined session says `3d` or `flat` and why.
+On a simulated rower filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
+come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
+from the hands to the feet: a joint that fewer than two of its four sightings show is left blank.
+
+`rowform.tri.angles.triangulate` gives each joint's point in space from the same placing.
 
 ## Tests
 

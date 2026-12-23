@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import multiprocessing
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ import subprocess
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Executor, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,10 +26,9 @@ from aiohttp import WSMsgType, web
 from .. import moments
 from ..join.live import LiveJoin
 from ..tri import viewcheck
-from ..tri.calibrate import RIG_FILE, Rig
-from ..tri.judge import moved_warning
+from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, place
+from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
-from .calibration import DURATION_S, CalibrationRun
 from .clock import ClockSync
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
@@ -58,7 +60,12 @@ PAGE_POSE_KEYS = ("source", "delegate", "per_second", "latency_ms", "latency_p95
 # stroke, a third of what the camera pages draw, so the bridge and the pages it feeds do a third the work.
 POSE_OUT_HZ = 10.0
 VIEW_CHECK_TRIES = 5  # keyframes of a row tried for each camera's room check before it is left as "cannot tell"
-CALIBRATION_TICK_S = 1.0
+# Where the two cameras stand is worked out from the rowing itself (rowform.tri.calibrate.place): from the last
+# PLACE_WINDOW_S of both views, tried every PLACE_TRY_S until it is known and every PLACE_AGAIN_S after that, so a
+# laptop moved mid-row is found again within about a minute.
+PLACE_WINDOW_S = 60.0
+PLACE_TRY_S = 10.0
+PLACE_AGAIN_S = 60.0
 PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
 
 
@@ -97,7 +104,7 @@ def _median(values) -> float | None:
 class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
                  recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL,
-                 calibration_s: float = DURATION_S):
+                 place_try_s: float = PLACE_TRY_S, placer: Executor | None = None):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
@@ -116,12 +123,15 @@ class Hub:
         self.live = LiveJoin()
         self._stroke_log: StrokeLog | None = None  # the PM5's strokes of the row being filmed
         self._http = None
-        self.calibration: CalibrationRun | None = None
-        self.calibration_s = calibration_s
+        self.place_try_s = place_try_s
+        self._placer = placer  # where the placing runs: a process of its own, so its arithmetic cannot delay a clock ping
+        self.place_error: str | None = None  # why the latest try could not tell
         self.view_checks: dict[str, dict] = {}  # this row's room check per view: ViewShift.to_dict()
         self._check_tries: dict[str, int] = {}
         self._room: dict[str, viewcheck.Reference] = {}
-        self._row_rig: Rig | None = None
+        self._saved_rig: Rig | None = None  # an earlier row's, used only once the room checks say neither camera moved
+        self._new_room: dict[str, viewcheck.Reference] | None = None  # the rooms of a rig just found, as they come in
+        self._told_source: str | None = None  # what the pages were last told about whose view is judged
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -131,7 +141,7 @@ class Hub:
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._page_loop()), asyncio.create_task(self._verdict_loop()),
-                       asyncio.create_task(self._calibration_loop())]
+                       asyncio.create_task(self._place_loop())]
 
     async def stop(self) -> None:
         await self.close_recordings()
@@ -140,24 +150,23 @@ class Hub:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         if self._http is not None:
             await self._http.close()
+        if self._placer is not None:
+            self._placer.shutdown(wait=False, cancel_futures=True)
 
     async def on_gate(self, on: bool) -> None:
         log.info("cameras %s", "on" if on else "off")
         for client in self.clients.values():  # a new stretch of filming: each page's model gets its grace again
             client.pose_since, client.last_kp = time.monotonic(), None
-        if on and self.calibration is not None and self.calibration.state == "running":
-            self.calibration.abort("The PM5 connected, so the cameras went back to filming the row. Calibrate again "
-                                   "when the row is over.")
-            await self._broadcast(self.calibration.status())
-        await self._broadcast({"type": "capture", "on": on or self._calibrating()})
+        await self._broadcast({"type": "capture", "on": on})
         if on:
-            self.view_checks, self._check_tries = {}, {}
-            self._room = self._load_room()
-            self._row_rig = self._load_rig()  # the rig this row's verdicts use, also for its join after the re-scores
-            self.live = LiveJoin(rig=self._row_rig, view_shift=self.view_checks)
+            self.view_checks, self._check_tries, self._new_room, self.place_error = {}, {}, None, None
+            self._room, self._saved_rig = self._load_room(), self._load_rig()
+            self.live = LiveJoin()
             self._stroke_log = StrokeLog(self.sessions_dir, time.time() * 1000.0)
         else:
             await self.close_recordings()
+        self._told_source = None
+        await self._broadcast(self.rig_message())
 
     def on_stroke(self, msg: dict) -> None:
         """A stroke the bridge counted: kept for the row's join, and offered to the live verdicts."""
@@ -172,7 +181,7 @@ class Hub:
         stroke_log, self._stroke_log = self._stroke_log, None
         loop = asyncio.get_running_loop()
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
-                      view_checks=dict(self.view_checks), rig=self._row_rig)
+                      rig=self.live.rig)
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)
@@ -183,61 +192,82 @@ class Hub:
         if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
             self._rescore_queue.put_nowait(job)
 
-    # -- calibration and the room check ---------------------------------------
-    def _calibrating(self) -> bool:
-        return self.calibration is not None and self.calibration.state == "running"
-
+    # -- where the cameras stand ----------------------------------------------
     def _load_rig(self) -> Rig | None:
         try:
             return Rig.load(self.sessions_dir / RIG_FILE)
         except (ValueError, KeyError, OSError):
-            log.exception("could not read the rig calibration; rows are judged flat")
+            log.exception("could not read the saved rig; this row finds the cameras for itself")
             return None
 
     def _load_room(self) -> dict[str, viewcheck.Reference]:
         try:
             return viewcheck.load_references(self.sessions_dir / viewcheck.REFERENCE_FILE)
         except (ValueError, KeyError, OSError):
-            log.exception("could not read the room references; a moved camera will not be noticed")
+            log.exception("could not read the room references; this row finds the cameras for itself")
             return {}
 
-    def start_calibration(self) -> tuple[bool, str]:
-        """Turns both cameras on for `DURATION_S` so the board can be shown; the reason, if it cannot."""
-        if self.gate.on:
-            return False, "A row is being filmed: calibrate when it is over."
-        if self._calibrating() or (self.calibration is not None and self.calibration.state == "solving"):
-            return False, "A calibration is already running."
-        missing = [v for v in VIEWS if v not in self.clients]
-        if missing:
-            return False, "Open the camera page on both laptops first (not open: " + ", ".join(missing) + ")."
-        self.calibration = CalibrationRun(self.sessions_dir, self.calibration_s)
-        log.info("calibration started")
-        return True, ""
-
-    async def _calibration_loop(self) -> None:
+    async def _place_loop(self) -> None:
+        """While a row is filmed, works out where the two cameras stand from the rowing itself."""
         loop = asyncio.get_running_loop()
+        found_at, found_for = 0.0, None
         while True:
-            await asyncio.sleep(CALIBRATION_TICK_S)
-            run = self.calibration
-            if run is None or run.state != "running":
+            await asyncio.sleep(self.place_try_s)
+            live = self.live
+            if not self.gate.on or (found_for is live and time.monotonic() - found_at < PLACE_AGAIN_S):
                 continue
-            if run.due:
-                await self._broadcast({**run.status(), "state": "solving"})
-                try:
-                    done = await loop.run_in_executor(None, run.finish)
-                except Exception:
-                    log.exception("calibration crashed")
-                    run.state, run.message = "failed", "The calibration failed inside the hub; see its log."
-                    done = run.status()
-                await self._broadcast(done)
-                await self._broadcast({"type": "capture", "on": self.gate.on})
-                if not self.gate.on:  # a row that started during the solve keeps the rig and room it began with
-                    self.view_checks.clear()  # a new rig starts from a room that matches it; LiveJoin shares this dict
-                    self._check_tries.clear()
-                    self._room = self._load_room()
-                await self._broadcast(self.rig_message())
-            else:
-                await self._broadcast(run.status())
+            tails = [self.recordings[v].tail(PLACE_WINDOW_S) if v in self.recordings else None for v in VIEWS]
+            if any(t is None for t in tails):
+                continue
+            if self._placer is None:
+                self._placer = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+            try:
+                rig = await loop.run_in_executor(self._placer, place, *tails, live.rig)
+            except CalibrationError as exc:
+                self.place_error = str(exc)
+                continue
+            except BrokenProcessPool:
+                log.error("the camera placing process died; a new one takes over")
+                self._placer = None
+                continue
+            except Exception:
+                log.exception("placing the cameras failed")
+                continue
+            if live is not self.live:  # the row ended while it was worked out
+                continue
+            live.use(rig, placed=True)
+            found_at, found_for, self.place_error = time.monotonic(), live, None
+            log.info("cameras placed: side %.0f deg, front-left %.0f deg from square; a joint misses by %.0f px",
+                     rig.facing_deg("side"), rig.facing_deg("front45"), rig.miss_px)
+            self._new_room = {}  # the next picture of each camera shows the room this rig belongs to
+
+    async def _keep_room(self, view: str, frame) -> None:
+        """One camera's room for the rig just found; with both, the rig is saved for the next row to start from."""
+        rooms, rig = self._new_room, self.live.rig
+        loop = asyncio.get_running_loop()
+        try:
+            seen = await loop.run_in_executor(None, self._room_of, frame)
+        except Exception:
+            log.exception("could not read the room of the %s camera", view)
+            return
+        if seen is None or rooms is not self._new_room or rooms is None:
+            return
+        rooms[view] = seen
+        if len(rooms) == len(VIEWS):
+            self._new_room = None
+            try:
+                await loop.run_in_executor(None, self._save_rig, rig, rooms)
+            except OSError:
+                log.exception("could not save where the cameras stand; the next row finds them again")
+
+    @staticmethod
+    def _room_of(frame) -> viewcheck.Reference | None:
+        decoded = FrameDecoder().decode(frame.kind, frame.capture_ms, frame.payload)
+        return viewcheck.reference_from(decoded[0][1]) if decoded else None
+
+    def _save_rig(self, rig: Rig, rooms: dict[str, viewcheck.Reference]) -> None:
+        viewcheck.save_references(self.sessions_dir / viewcheck.REFERENCE_FILE, rooms)
+        rig.save(self.sessions_dir / RIG_FILE)
 
     def _check_room(self, view: str, frame) -> dict | None:
         ref = self._room.get(view)
@@ -251,27 +281,30 @@ class Hub:
             and self._check_tries.get(view, 0) < VIEW_CHECK_TRIES
 
     async def _run_room_check(self, view: str, frame) -> None:
-        """A row's first picture of each camera against the room as it was at calibration; a camera that moved is
-        named in the log, in the row's warnings and, through the live join, in the stroke flags."""
+        """A row's first picture of each camera against the room as it was when the saved rig was found. Only when
+        neither camera has moved is that rig used from the first stroke; otherwise the row finds its own."""
+        live = self.live
         try:
             result = await asyncio.get_running_loop().run_in_executor(None, self._check_room, view, frame)
         except Exception:
             log.exception("room check of the %s camera failed", view)
             return
+        if live is not self.live:
+            return
         if result is None or result["shift_px"] is None:  # nothing to tell from this picture: the next keyframe tries again
             if self._check_tries.get(view, 0) >= VIEW_CHECK_TRIES:
-                # Recorded, so the log, /api/status and the joined row say the check did not run.
+                # Recorded, so the log and /api/status say the check could not tell.
                 self.view_checks[view] = {"shift_px": None, "inliers": 0, "moved": False}
-                log.warning("%s camera: could not tell from %d pictures whether it moved since calibration",
+                log.warning("%s camera: could not tell from %d pictures whether it moved since the last row",
                             view, VIEW_CHECK_TRIES)
             return
         self.view_checks[view] = result
-        await self._broadcast(self.rig_message())
-        if result["moved"]:
-            log.warning(moved_warning({view: result}))
-        else:
-            log.info("%s camera: room within %.1f px of calibration (%d features)", view, result["shift_px"],
-                     result["inliers"])
+        log.info("%s camera: the room is %.1f px from where it was (%d features)%s", view, result["shift_px"],
+                 result["inliers"], ", so it was moved" if result["moved"] else "")
+        stayed = [v for v in VIEWS if self.view_checks.get(v, {}).get("shift_px") is not None
+                  and not self.view_checks[v]["moved"]]
+        if len(stayed) == len(VIEWS) and live.rig is None and self._saved_rig is not None:
+            live.use(self._saved_rig, placed=False)
 
     async def _broadcast(self, message: dict) -> None:
         for client in list(self.clients.values()):
@@ -348,6 +381,9 @@ class Hub:
                 self._http = aiohttp.ClientSession()
             for body in bodies:
                 await put_camera(self._http, self.camera_url, body)
+            if self.live.source != self._told_source:
+                self._told_source = self.live.source
+                await self._broadcast(self.rig_message())
 
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:
@@ -409,10 +445,6 @@ class Hub:
             log.warning("%s sent a bad frame: %s", client.view, exc)
             client.ignored += 1
             return
-        if self._calibrating() and client.clock.ready:
-            frame.capture_ms = client.clock.to_hub(frame.capture_ms)
-            self.calibration.feed(client.view, frame)
-            return
         if not self.gate.on or not client.clock.ready:
             client.ignored += 1  # a late frame after "off", or one nobody can place in time yet
             return
@@ -421,6 +453,8 @@ class Hub:
         if self._room_check_due(client.view, frame.kind):
             self._check_tries[client.view] = self._check_tries.get(client.view, 0) + 1
             asyncio.ensure_future(self._run_room_check(client.view, frame))
+        if self._new_room is not None and client.view not in self._new_room and frame.kind in (H264_KEY, JPEG):
+            asyncio.ensure_future(self._keep_room(client.view, frame))
         client.transit_ms.append(time.time() * 1000.0 - frame.capture_ms)
         client.frame_bytes.append(len(frame.payload))
         source = self.pose_source(client)
@@ -483,14 +517,12 @@ class Hub:
         self.clients[view] = client
         if previous is not None:
             await previous.ws.close(message=b"another page took this view")
-        await ws.send_json({"type": "capture", "on": self.gate.on or self._calibrating()})
+        await ws.send_json({"type": "capture", "on": self.gate.on})
         await ws.send_json({"type": "page", "version": page_version()})
         waiting = self.moments_message()
         if waiting["waiting"]:  # a new page shows no back-check link until told to
             await ws.send_json(waiting)
         await ws.send_json(self.rig_message())
-        if self._calibrating():
-            await ws.send_json(self.calibration.status())
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -520,13 +552,6 @@ class Hub:
                     client.page_pose = {"source": data["source"], "reason": str(data.get("reason") or "")}
             elif kind == "posestats":
                 client.page_pose = {k: data[k] for k in PAGE_POSE_KEYS if isinstance(data.get(k), (int, float, str))}
-            elif kind == "calibrate":
-                ok, why = self.start_calibration()
-                if ok:
-                    await self._broadcast({"type": "capture", "on": True})
-                    await self._broadcast(self.calibration.status())
-                else:
-                    await client.ws.send_json({"type": "calibration", "state": "refused", "message": why})
             elif kind == "delay":
                 client.delay = {"ms": None if data["ms"] is None else float(data["ms"]), "basis": str(data["basis"])}
                 if data.get("encode_ms") is not None:  # pages from before the encoder was timed leave it out
@@ -540,23 +565,12 @@ class Hub:
             log.warning("%s sent a bad message: %s", client.view, exc)
 
     def rig_message(self) -> dict:
-        """What a page shows about the calibration: when it was made, and whether a camera has moved since."""
-        rig = self._load_rig()
-        moved = moved_warning(self.view_checks)
-        return {"type": "rig", "created": rig.created if rig else None, "recalibrate": bool(moved),
-                "text": moved or ("" if rig else "Not calibrated: rows are judged from the side camera alone.")}
-
-    async def calibration_http(self, request: web.Request) -> web.Response:
-        if request.method == "POST":
-            origin = request.headers.get("Origin")
-            if origin and urlsplit(origin).netloc != request.headers.get("Host"):
-                raise web.HTTPForbidden(text="cross-site request refused")
-            ok, why = self.start_calibration()
-            if ok:
-                await self._broadcast({"type": "capture", "on": True})
-                await self._broadcast(self.calibration.status())
-            return web.json_response({"started": ok, "message": why}, status=200 if ok else 409)
-        return web.json_response(self.calibration.status() if self.calibration else {"state": "idle"})
+        """What a page says about whose view is judged: nothing while the side camera stands square, as it always
+        did; otherwise that both are read together, or that where they stand is still being worked out."""
+        source = self.live.source if self.gate.on else None
+        return {"type": "rig", "ready": source != UNREAD, "text": {
+            BOTH_CAMERAS: "Your side view is worked out from both laptops together.",
+            UNREAD: "Working out where the laptops stand: keep rowing, about half a minute."}.get(source, "")}
 
     async def status(self, request: web.Request) -> web.Response:
         now = time.monotonic()
@@ -586,11 +600,15 @@ class Hub:
                 "pose": rec.meter.reading() if rec else None,
                 "page_pose": c.page_pose if c else None,
             }
-        rig = self.rig_message()
+        rig = self.live.rig
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
-                                  "rig": {"created": rig["created"], "recalibrate_due": rig["recalibrate"],
-                                          "note": rig["text"], "view_checks": self.view_checks},
-                                  "calibrating": self._calibrating(), "load_average": os.getloadavg()})
+                                  "rig": {"judged_from": self.live.source, "last_error": self.place_error,
+                                          "view_checks": self.view_checks,
+                                          **({} if rig is None else {
+                                              "placed": rig.created, "miss_px": round(rig.miss_px, 1),
+                                              "side_deg": round(rig.facing_deg("side"), 1),
+                                              "front45_deg": round(rig.facing_deg("front45"), 1)})},
+                                  "load_average": os.getloadavg()})
 
     # -- the after-row question about the back ----------------------------
     async def back_page(self, request: web.Request) -> web.Response:
@@ -632,8 +650,6 @@ class Hub:
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
         app.router.add_get("/api/status", self.status)
-        app.router.add_get("/api/calibration", self.calibration_http)
-        app.router.add_post("/api/calibration", self.calibration_http)
         app.router.add_get("/pose/{version}/{name}", self.pose_asset)
         app.router.add_get("/back", self.back_page)
         app.router.add_get("/back/gif/{name}", self.moment_gif)
