@@ -184,10 +184,11 @@ def write_kept_video(sessions: Path, track: PoseTrack, view: str, started_ms: fl
 
 
 class FakeModel:
-    """A model that reads the virtual rower as one camera filmed it, told apart from the other by the picture's brightness."""
+    """A model that reads the virtual rower as one camera filmed it, told apart from the other by the picture's brightness,
+    and is a little surer of its `near` side's joints."""
 
-    def __init__(self, reads: dict[str, PoseTrack], seen: list | None = None):
-        self.reads, self.seen = reads, seen if seen is not None else []
+    def __init__(self, reads: dict[str, PoseTrack], seen: list | None = None, near: str = "left"):
+        self.reads, self.seen, self.near = reads, seen if seen is not None else [], near
 
     def __enter__(self):
         return self
@@ -202,7 +203,7 @@ class FakeModel:
         i = int(np.argmin(np.abs(track.t - t)))
         out = np.full((len(JOINT_NAMES), 6), np.nan)
         out[:, :2] = track.xy[i]
-        out[:, 2] = 0.9
+        out[:, 2] = [0.9 if name.startswith(self.near) else 0.8 for name in JOINT_NAMES]
         return out
 
 
@@ -255,7 +256,8 @@ def test_a_second_job_does_not_start_while_one_runs(tmp_path):
 
 def test_every_model_reads_both_cameras_and_the_medians_and_checks_are_written_beside_the_row(kept):
     sessions, started, reads, names = kept
-    (record,) = job.run(sessions, lambda model: FakeModel(reads[model]), stride=1, quiet=lambda: None)
+    near = {"rtmpose-x": "left", "rtmw-x": "right", "vitpose-l": "left"}
+    (record,) = job.run(sessions, lambda model: FakeModel(reads[model], near=near[model]), stride=1, quiet=lambda: None)
     body = json.loads(record.read_text())
     assert body["models"] == ["rtmpose-x", "rtmw-x", "vitpose-l"] and body["stride"] == 1
     for name in names.values():
@@ -265,6 +267,9 @@ def test_every_model_reads_both_cameras_and_the_medians_and_checks_are_written_b
     assert teacher.meta["teacher"] == "median" and float(teacher.meta["t0"]) == pytest.approx(started / 1000.0)
     assert set(body["checks"]) == {"median", *job.MODELS}  # no live track in this folder to hold them against
     assert body["checks"]["median"]["side"]["matched"] >= 6
+    # RTMW-x alone is surer of the right arm, as on the front-left camera of the row of Dec 22, 2026: it is still
+    # compared with the others on the same one.
+    assert {(c["side"]["arm"], c["front45"]["arm"]) for c in body["checks"].values()} == {("left", "left")}
     assert body["checks"]["median"]["fit"].get("why_not") is None, body["checks"]["median"]["fit"]
     assert body["checks"]["median"]["fit"]["miss_px"] < 6.0  # the typed jitter is 1 to 3 px a point
     labels = json.loads((sessions / f"{body['row']}-hub-labels.json").read_text())

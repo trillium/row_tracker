@@ -21,14 +21,16 @@ from ..track import PoseTrack
 from ..tri.calibrate import CalibrationError, place
 
 
-def stroke_check(track: PoseTrack, pm5: list[PM5Stroke]) -> dict:
-    """One camera's strokes against the PM5's. The gaps are None where fewer strokes pair than the match needs."""
-    out: dict = {"pm5_strokes": len(pm5), "camera_strokes": 0, "matched": 0, "length_ratio": None,
+def stroke_check(track: PoseTrack, pm5: list[PM5Stroke], arm: str | None = None) -> dict:
+    """One camera's strokes against the PM5's, read off the hand of `arm`, or of the side the track is surest of. The
+    gaps are None where fewer strokes pair than the match needs."""
+    out: dict = {"arm": arm, "pm5_strokes": len(pm5), "camera_strokes": 0, "matched": 0, "length_ratio": None,
                  "length_gap_cm": None, "drive_spread_s": None}
     try:
-        k = compute(track)
+        k = compute(track, arm)
     except ValueError:
         return out
+    out["arm"] = k.side
     if not np.isfinite(k.cm_per_px):
         return out
     strokes = segment(k.handle_cm)
@@ -64,10 +66,14 @@ def fit_check(side: PoseTrack, front: PoseTrack) -> dict:
             "side_deg": round(rig.facing_deg("side"), 1), "front45_deg": round(rig.facing_deg("front45"), 1)}
 
 
-def check_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke]) -> dict:
-    """The row's numbers for one reading of it: each camera against the PM5, and the two against each other."""
-    out = {"side": stroke_check(side, pm5), "front45": None, "fit": None}
+def check_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke],
+              arms: dict[str, str] | None = None) -> dict:
+    """The row's numbers for one reading of it: each camera against the PM5, and the two against each other. `arms`
+    names each camera's arm, so that several readings of one row can be compared: from the front left two models can
+    each be surer of another arm, and the two arms do not read the same length."""
+    arms = arms or {}
+    out = {"side": stroke_check(side, pm5, arms.get("side")), "front45": None, "fit": None}
     if front is not None:
-        out["front45"] = stroke_check(front, pm5)
+        out["front45"] = stroke_check(front, pm5, arms.get("front45"))
         out["fit"] = fit_check(side, front)
     return out
