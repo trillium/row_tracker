@@ -6,26 +6,35 @@ reference moments; this view is read on its own frames, with its capture offset
 taken off and only those with a side frame within the pairing tolerance, so both
 views describe the same instants.
 
-  8  Left-right timing  the left and right knees (and elbows) reach half their
-                        drive range together.
+  8  Left-right timing  the left and right knees reach half their drive range
+                        together, and the left and right hands half their travel.
   9  Knees in line      the knees stay as far apart as the feet.
   10 Level hands        the two wrists stay at one height difference.
 
-A 45 degree view still foreshortens everything, so the numbers are ratios to a
-length the same view measures (the other limb, the feet, the torso) and not
-degrees or centimetres. They are starting points, like the side rules.
+A 45 degree view foreshortens everything, and the near half of the body unlike the
+far one. A knee's timing and the knees' spread over the feet's hold all the same. The
+hands do not compare in the picture, so they are read as places along the machine
+and above it (rowform.tri.oneview), which takes knowing where the cameras stand:
+without that, 8 and 10 are not judged. The arms are timed by the hands, not the
+elbows: from here a flaring elbow cannot be told from one that bends sooner, and a
+rower whose arms move as one read 0.03-0.07 s apart by them.
+
+The numbers are starting points, like the side rules'.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..kinematics import SMOOTH_SECONDS, _angle, _fill_gaps, smooth
+from ..kinematics import SMOOTH_SECONDS, TORSO_CM, _angle, _fill_gaps, smooth
 from ..rules import Check, RuleResult, Thresholds
 from ..track import PoseTrack
+from ..tri.calibrate import Rig
+from ..tri.oneview import VIEW, on_its_plane
 from .offsets import absolute_times
 
 FRONT_RULES = [
@@ -69,15 +78,31 @@ def skipped(note: str) -> FrontStroke:
 class FrontSignals:
     t: np.ndarray  # frame times on the hub's clock, with the capture offset taken off
     knee: dict[str, np.ndarray]
-    elbow: dict[str, np.ndarray]
+    hand_back: dict[str, np.ndarray]  # metres toward the finish; NaN where the cameras are not placed
     knee_spread: np.ndarray  # |left knee - right knee| across the image, over the foot spread
     foot_spread: np.ndarray  # in torso lengths
-    hand_gap: np.ndarray  # left wrist height minus right, in torso lengths
+    hand_gap: np.ndarray  # left wrist height minus right, in torso lengths; NaN where the cameras are not placed
     paired: np.ndarray  # True where a side frame is within the pairing tolerance
+    placed: bool  # whether it is known where the cameras stood
 
 
-def signals(track: PoseTrack, offset_s: float, paired: np.ndarray) -> FrontSignals:
+def _hands(track: PoseTrack, t: np.ndarray, rigs: Sequence[tuple[float, Rig]]) -> dict[str, np.ndarray]:
+    """Each hand's (N, 2) metres forward and up, every frame read with the last rig to begin by then."""
+    which = np.maximum(np.searchsorted([since for since, _ in rigs], t, side="right") - 1, 0)
+    out = {}
+    for half in ("left", "right"):
+        at = np.full((len(t), 2), np.nan)
+        for i, (_, rig) in enumerate(rigs):
+            at[which == i] = on_its_plane(rig, track, f"{half}_wrist")[which == i]
+        out[half] = np.stack([_fill_gaps(at[:, 0], t), _fill_gaps(at[:, 1], t)], axis=1)
+    return out
+
+
+def signals(track: PoseTrack, offset_s: float, paired: np.ndarray,
+            rigs: Sequence[tuple[float, Rig]] = ()) -> FrontSignals:
+    """`rigs` says where the cameras stood: each from its time on the hub's clock until the next one's."""
     t = absolute_times(track) - offset_s
+    rigs = [(since, rig) for since, rig in rigs if tuple(rig.size[VIEW]) == (track.width, track.height)]
     dt = np.diff(t)
     fps = float(1.0 / np.median(dt[dt > 0])) if np.any(dt > 0) else 30.0
     window = max(1, int(round(SMOOTH_SECONDS * fps)) | 1)
@@ -86,9 +111,9 @@ def signals(track: PoseTrack, offset_s: float, paired: np.ndarray) -> FrontSigna
         p = track.joint(name)
         return np.stack([_fill_gaps(p[:, 0], t), _fill_gaps(p[:, 1], t)], axis=1)
 
-    j = {n: pt(n) for n in ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist",
-                            "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee",
+    j = {n: pt(n) for n in ("left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee",
                             "left_ankle", "right_ankle")}
+    hands = _hands(track, t, rigs)
     with np.errstate(invalid="ignore"):
         torso = np.linalg.norm((j["left_shoulder"] + j["right_shoulder"]) / 2 - (j["left_hip"] + j["right_hip"]) / 2,
                                axis=1)
@@ -96,33 +121,30 @@ def signals(track: PoseTrack, offset_s: float, paired: np.ndarray) -> FrontSigna
         knee_sep = np.abs(j["left_knee"][:, 0] - j["right_knee"][:, 0])
         foot_sep = np.abs(j["left_ankle"][:, 0] - j["right_ankle"][:, 0])
         ratio = np.where(foot_sep > 0, knee_sep / foot_sep, np.nan)
-        gap = (j["left_wrist"][:, 1] - j["right_wrist"][:, 1]) / torso
     return FrontSignals(
         t=t,
         knee={s: smooth(_angle(j[f"{s}_hip"], j[f"{s}_knee"], j[f"{s}_ankle"]), window) for s in ("left", "right")},
-        elbow={s: smooth(_angle(j[f"{s}_shoulder"], j[f"{s}_elbow"], j[f"{s}_wrist"]), window)
-               for s in ("left", "right")},
+        hand_back={s: smooth(-hands[s][:, 0], window) for s in ("left", "right")},
         knee_spread=smooth(ratio, window),
         foot_spread=smooth(foot_sep / torso, window),
-        hand_gap=smooth(gap, window),
+        hand_gap=smooth((hands["left"][:, 1] - hands["right"][:, 1]) / (TORSO_CM / 100), window),
         paired=np.asarray(paired, dtype=bool),
+        placed=bool(rigs),
     )
 
 
-def _half_time(t: np.ndarray, x: np.ndarray, falling: bool, min_range: float) -> float:
-    """When x first crosses half way between its start and its extreme, or NaN if it moves less than min_range."""
+def _half_time(t: np.ndarray, x: np.ndarray, min_range: float) -> float:
+    """When x first crosses half way between its start and its highest, or NaN if it rises less than min_range."""
     ok = np.isfinite(x)
     if ok.sum() < 3:
         return float("nan")
     t, x = t[ok], x[ok]
-    end = int(np.argmin(x) if falling else np.argmax(x))
-    start = 0
-    span = abs(x[end] - x[start])
-    if span < min_range:
+    end = int(np.argmax(x))
+    if x[end] - x[0] < min_range:
         return float("nan")
-    mid = (x[start] + x[end]) / 2.0
+    mid = (x[0] + x[end]) / 2.0
     seg_t, seg_x = t[: end + 1], x[: end + 1]
-    crossed = np.flatnonzero((seg_x <= mid) if falling else (seg_x >= mid))
+    crossed = np.flatnonzero(seg_x >= mid)
     if len(crossed) == 0:
         return float("nan")
     i = int(crossed[0])
@@ -149,15 +171,21 @@ def score_stroke(sig: FrontSignals, catch: float, finish: float, th: Thresholds)
         # A NaN value is a measurement that could not be made: `_result` turns that into "not judged".
         return Check(name, value if math.isfinite(value) else float("nan"), target, ok if math.isfinite(value) else True)
 
-    knee_gap = _half_time(t, sig.knee["left"][inside], False, th.lr_min_range_deg) - \
-        _half_time(t, sig.knee["right"][inside], False, th.lr_min_range_deg)
-    elbow_gap = _half_time(t, sig.elbow["left"][inside], True, th.lr_min_range_deg) - \
-        _half_time(t, sig.elbow["right"][inside], True, th.lr_min_range_deg)
-    target = f"within +-{th.lr_timing_s:g} s"
+    def lead(x: dict[str, np.ndarray], min_range: float) -> float:
+        """How much later the left one is half way than the right one, in percent of the drive."""
+        late = _half_time(t, x["left"][inside], min_range) - _half_time(t, x["right"][inside], min_range)
+        return round(100.0 * late / (finish - catch), 1)
+
+    def unplaced(number: int) -> RuleResult:
+        _, key, title = FRONT_RULES[number - 8]
+        return RuleResult(number, key, title, "skip", [], "front view: not known yet where the cameras stand")
+
+    knee_gap, hand_gap = lead(sig.knee, th.lr_min_range_deg), lead(sig.hand_back, th.lr_min_travel_m)
+    target = f"within +-{th.lr_timing_pct:g}%"
     timing = _result(8, [
-        check("knee timing, left minus right (s)", knee_gap, target, abs(knee_gap) <= th.lr_timing_s),
-        check("elbow timing, left minus right (s)", elbow_gap, target, abs(elbow_gap) <= th.lr_timing_s),
-    ])
+        check("left knee late (% of drive)", knee_gap, target, abs(knee_gap) <= th.lr_timing_pct),
+        check("left hand late (% of drive)", hand_gap, target, abs(hand_gap) <= th.lr_timing_pct),
+    ]) if sig.placed else unplaced(8)
 
     feet, ratio = span(sig.foot_spread), span(sig.knee_spread)
     usable = np.isfinite(ratio) & np.isfinite(feet) & (feet >= th.knee_line_min_foot_spread)
@@ -169,7 +197,7 @@ def score_stroke(sig: FrontSignals, catch: float, finish: float, th: Thresholds)
     gap = gap[np.isfinite(gap)]
     rng = float(np.subtract(*np.percentile(gap, [90.0, 10.0]))) if len(gap) >= 3 else float("nan")
     hands = _result(10, [check("hand height difference range (torso lengths)", rng, f"<= {th.hands_level_range:g}",
-                               rng <= th.hands_level_range)])
+                               rng <= th.hands_level_range)]) if sig.placed else unplaced(10)
     for rule in (timing, knees, hands):
         for c in rule.checks:
             if c.value is not None:

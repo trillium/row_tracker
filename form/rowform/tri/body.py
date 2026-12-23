@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..join.offsets import absolute_times
-from ..track import JOINT_NAMES, PoseTrack
+from ..track import JOINT_NAMES, PoseTrack, in_sight
 
 # Half the distance between the left and right joint in metres (adults: Drillis and Contini's breadths, and the
 # hands on a rowing machine's handle), and how far it strays from the rower's own during a stroke: the elbows flare.
@@ -27,8 +27,6 @@ WIDTHS = {"shoulder": (0.19, 0.03), "elbow": (0.25, 0.12), "wrist": (0.21, 0.03)
           "knee": (0.12, 0.04), "ankle": (0.10, 0.03), "ear": (0.075, 0.02), "heel": (0.10, 0.03),
           "foot_index": (0.11, 0.03)}
 MIDDLE_SPREAD_M = 0.02  # how far a pair's middle strays from over the rail
-MIN_VISIBILITY = 0.3  # a pose model surer than this of a joint is listened to, by the square of how sure it is
-EDGE_SHARE = 0.02  # a joint this near the picture's edge, as a share of its size, may be a guess at one past it
 SOFT_PX = 8.0  # a sighting off by more than this counts ever less (Cauchy)
 MAX_BRACKET_S = 0.1  # a joint is read between two of the other camera's pictures no farther apart than this
 _SPAN_M = 1.5  # about how far the cameras stand off: only the first round's guess at what a pixel is worth
@@ -50,12 +48,9 @@ def at_times(track: PoseTrack, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def trust(xy: np.ndarray, vis: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """How much each sighting counts before the fit has had its say; 0 where there is none to use."""
-    w, h = size
-    with np.errstate(invalid="ignore"):
-        ok = (vis >= MIN_VISIBILITY) & (xy[..., 0] > EDGE_SHARE * w) & (xy[..., 0] < (1 - EDGE_SHARE) * w) \
-            & (xy[..., 1] > EDGE_SHARE * h) & (xy[..., 1] < (1 - EDGE_SHARE) * h)
-    return np.where(ok, vis, 0.0) ** 2
+    """How much each sighting counts before the fit has had its say, by the square of the model's score; 0 where
+    there is none to use."""
+    return np.where(in_sight(xy, vis, size), vis, 0.0) ** 2
 
 
 @dataclass

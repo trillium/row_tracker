@@ -16,8 +16,8 @@ from ..join.offsets import absolute_times
 from ..kinematics import Kinematics
 from ..rules import Check, RuleResult, Thresholds
 from ..strokes import Stroke
-from ..track import JOINT_NAMES, PoseTrack
-from .body import MAX_BRACKET_S, MIN_VISIBILITY
+from ..track import JOINT_NAMES, MIN_VISIBILITY, PoseTrack
+from .body import MAX_BRACKET_S
 from .calibrate import Rig, check_sizes
 
 THREE_D_RULES = [(11, "hip_hinge", "Hip hinge (3D)")]

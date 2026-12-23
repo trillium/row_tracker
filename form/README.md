@@ -103,7 +103,13 @@ camera's knee estimate is good to.
 
 A rule whose body part could not be seen (the rower left the frame or was
 hidden for over half a drive or recovery) is shown as `-`, not judged, rather
-than failed.
+than failed. A pose model puts every joint somewhere, also one the picture does
+not show: feet below its edge land beside the hips, and a hand past it stays at
+the edge. So a knee, shin or elbow angle and the wrist's height are read only
+where the picture shows the whole limb for most of the half second around: each
+joint scored 0.3 or more and farther than 2% of the picture from its edge. When
+the legs were out of the picture for most of a row the report says so; rules
+1-4 and 7 then show `-`.
 
 ## Posture
 
@@ -176,7 +182,7 @@ track` keep their track's neck, and the live views show none.
 One camera sees the body flat: angles are best when the camera is square to
 the rower's side, and the hand on the far side is a guess. Strokes and
 centimetres need the hands, shoulders and hips in the picture, not the feet; the
-knee and shin angles do need the feet, and are guesses without them. Centimetres
+knee and shin angles do need the feet, and are not read without them. Centimetres
 assume a rower about 168 cm tall: one 10 cm taller reads about 6% short. The
 stroke during which the camera is moved is lost. The thresholds are
 common coaching targets, not lab standards. With two cameras neither has to be
@@ -483,10 +489,16 @@ replaces a session joined from that stretch alone.
   report lists those under "Left out and not judged" with their time, rate and length, the session
   keeps them in `camera_only`, and the `row` line says how many were left out. A row with no PM5
   strokes, or too few pairs to join, counts every camera stroke.
-- **Front-left checks** (numbers in `Thresholds`, starting points that no recording of the
-  captain's own rowing has yet tuned): 8 left and right knees and elbows reach half their drive
-  range within 0.08 s of each other; 9 knee spread over foot spread stays 0.8-1.25; 10 the wrists'
-  height difference moves no more than 0.12 torso lengths in the drive.
+- **Front-left checks** (numbers in `Thresholds`): 8 the left and right knees reach half their drive range,
+  and the left and right hands half their travel, within 8% of the drive's time of each other; 9 knee
+  spread over foot spread stays 0.8-1.25; 10 the hands' height difference moves no more than 0.12 torso
+  lengths in the drive. From 45° the near hand is larger and lower in the picture than the far one, so a level
+  handle looks tilted and arms that move as one seem to move one after the other. Rules 8 and 10 therefore
+  read each hand where its line of sight meets the upright plane it moves in (`rowform.tri.oneview`), and show
+  `-` until it is known where the cameras stand. On the first real two-camera row (440 strokes, the handle
+  square and level by eye) rule 8 passes 430 strokes and rule 10 434; read off the picture, as they first were,
+  they failed 420 and 171. The 8% is tuned on that row: the pose model's own error puts the two sides up to 6% apart in
+  19 strokes of 20. Rule 9's and rule 10's numbers are still starting points.
 - **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
   each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
   bridge, one body per view: the side body when the stroke pairs, the front-left body once that

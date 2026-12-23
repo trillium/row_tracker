@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
+from ..join.offsets import absolute_times
 from ..kinematics import SMOOTH_SECONDS, Kinematics, _angle, _fill_gaps, compute, smooth
 from ..rules import StrokeResult
 from ..session import SIDE_ON_WARN, TURNED
@@ -33,6 +34,7 @@ class Reading:
     info: dict = field(default_factory=dict)  # what the joined session keeps about it
     notes: list[str] = field(default_factory=list)  # warnings for the row
     built: Kinematics | None = None  # beside a square side camera's own reading: what the built view says
+    rigs: list[tuple[float, Rig]] = field(default_factory=list)  # a whole row's: where the cameras stood from each time on
 
 
 def is_square(flat: Kinematics, rig: Rig | None) -> bool:
@@ -111,19 +113,20 @@ def read_row(side: PoseTrack, front: PoseTrack | None, rig: Rig | None = None) -
     found = [i for i, r in enumerate(rigs) if r is not None]
     if not found and rig is None:
         return read(side, why=why)
-    parts = []
+    parts, stood = [], []
     for i, block in enumerate(blocks):
         its = rigs[min(found, key=lambda j: abs(j - i))] if found else rig
         parts.append(read(block, front, its, its.lag_s))
+        stood.append((float(absolute_times(block)[0]), its))
     sources = {p.source for p in parts}
     if sources == {SIDE_CAMERA} and all(p.built is not None for p in parts):
         # The side camera's own reading is made of the whole row at once, exactly as with one camera.
         built = _joined([p.built for p in parts])
-        return Reading(replace(compute(side), hip=built.hip), SIDE_CAMERA, parts[-1].info, built=built)
+        return Reading(replace(compute(side), hip=built.hip), SIDE_CAMERA, parts[-1].info, built=built, rigs=stood)
     last = next((p for p in reversed(parts) if p.source == BOTH_CAMERAS), parts[-1])
     joined = _joined([p.kinematics if p.kinematics.hip is not None
                       else replace(p.kinematics, hip=np.full(len(p.kinematics), np.nan)) for p in parts])
-    return Reading(joined, last.source, last.info, list(dict.fromkeys(n for p in parts for n in p.notes)))
+    return Reading(joined, last.source, last.info, list(dict.fromkeys(n for p in parts for n in p.notes)), rigs=stood)
 
 
 def compare(own: list[StrokeResult], built: list[StrokeResult]) -> dict:

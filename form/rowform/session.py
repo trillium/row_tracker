@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
+
 from .kinematics import Kinematics
 from .rules import RULES, StrokeResult, Thresholds
 
@@ -83,6 +85,10 @@ def view_warnings(k: Kinematics, strokes: int, one_camera: bool = True) -> list[
                    "level with the seat and square to the rower's side.")
     if float(k.visibility.mean()) < VISIBILITY_WARN:
         out.append("Joints were often hard to see; check the lighting and that the whole body is in frame.")
+    torso = np.isfinite(k.lean) & np.isfinite(k.handle_cm)
+    if torso.any() and np.isfinite(k.knee[torso]).mean() < 0.5:
+        out.append("The rower's legs were out of the picture for most of the row, so the checks that read the knees "
+                   "and shins are not judged: show the feet by tilting the camera down or moving it back.")
     if strokes == 0:
         out.append("No complete strokes found: a stroke counts once the handle has gone "
                    "catch, finish and back to the next catch.")

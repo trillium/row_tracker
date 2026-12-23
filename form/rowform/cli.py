@@ -315,7 +315,8 @@ def annotate(video: str, track: PoseTrack, session: Session, out: str, start: fl
             fps = session.camera["fps"] or 30.0
             writer = cv2.VideoWriter(out, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
         draw_pose(frame, side_points(track.xy[i], JOINT_NAMES, k.side))
-        lines = [(f"knee {k.knee[i]:.0f}  torso {k.lean[i]:+.0f}  elbow {k.elbow[i]:.0f}", YELLOW)]
+        angles = (("knee", k.knee[i], ".0f"), ("torso", k.lean[i], "+.0f"), ("elbow", k.elbow[i], ".0f"))
+        lines = [("  ".join(f"{n} {format(x, f) if np.isfinite(x) else '-'}" for n, x, f in angles), YELLOW)]
         done = [s for s in strokes if s.t_next_catch <= track.t[i]]
         current = next((s for s in strokes if s.t_catch <= track.t[i] < s.t_next_catch), None)
         if current is not None:

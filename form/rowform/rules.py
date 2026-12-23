@@ -78,10 +78,14 @@ class Thresholds:
     # estimates of a knee are good to roughly +-5 deg, so "about" allows that.
     about_tolerance: float = 5.0
     # Front-left 45 degree view, starter checks 8-10 (rowform.join.front).
-    # Left and right legs and arms move together: the time each reaches half
-    # its drive range may differ by this much (a few frames at 30 fps).
-    lr_timing_s: float = 0.08
-    lr_min_range_deg: float = 40.0  # a limb that moves less than this has no half-way point to time
+    # Left and right move together: the moments each knee reaches half its drive
+    # range, and each hand half its travel, may lie this far apart. A share of
+    # the drive, since one lead of a hand takes longer to make up at a slower
+    # pull. Tuned on a 440-stroke row whose video shows the handle square: the
+    # model's points alone put knees and hands up to 6% apart in 19 of 20.
+    lr_timing_pct: float = 8.0
+    lr_min_range_deg: float = 40.0  # a knee that moves less than this has no half-way point to time
+    lr_min_travel_m: float = 0.4  # nor has a hand that travels less than this
     # The knees stay over the feet: knee spread over foot spread in the image
     # (both shrink together as the camera foreshortens, so the ratio stays near 1).
     knee_line_ratio_min: float = 0.8
@@ -303,9 +307,10 @@ def rule_handle_path(k: Kinematics, s: Stroke, th: Thresholds) -> RuleResult:
     c, f = s.catch, s.finish
     trim = int(round((f - c) * th.handle_path_trim))
     h = k.wrist_cm[c + trim : f - trim + 1]
-    h = h[np.isfinite(h)]
-    if len(h) < 2:
+    seen = np.isfinite(h)
+    if np.count_nonzero(seen) < max(2, 0.5 * len(h)):
         return _skip(6, "not visible: wrist during the drive")
+    h = h[seen]
     lo, hi = np.percentile(h, [th.handle_path_percentile, 100.0 - th.handle_path_percentile])
     spread = float(hi - lo)
     return _result(6, [
