@@ -28,7 +28,7 @@ class WebSocket {
   drop() { if (this.readyState < 3) { this.readyState = 3; this.onclose({}); } }
 }
 const worker = vm.createContext({
-  WebSocket, performance: { timeOrigin: 0, now: () => now }, setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+  WebSocket, TextEncoder, performance: { timeOrigin: 0, now: () => now }, setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
   postMessage: (m) => { if (m.type === 'reload') reloads.push(now / 1000); },
 });
 vm.runInContext(script, worker);
@@ -62,6 +62,52 @@ setTimeout(() => process.stdout.write(JSON.stringify(held)), 50);
 """
 
 
+# The page's worker in a browser with no WebSocket left to give, against a hub that answers posts. `joined` is when each
+# link opened, `pings` how long each ping waited for its post (ms), `frames` the frames that reached the hub.
+FULL_BROWSER = r"""
+const vm = require('vm');
+const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+let now = 0, sockets = 0;
+const jobs = [], out = { joined: [], pings: [], frames: 0, waiting: 0 };
+const later = (f, ms, every) => { const job = { at: now + (ms || 0), f, every }; jobs.push(job); return job; };
+class WebSocket { constructor() { this.readyState = 0; out.waiting++; } close() { this.readyState = 3; out.waiting--; } }
+async function fetch(url, { body }) {
+  const view = new DataView(await body.arrayBuffer()), messages = [];
+  if (url.includes('open=1')) { out.joined.push(now); messages.push({ type: 'capture', on: true }); }
+  for (let at = 0; at < view.byteLength;) {
+    const n = view.getUint32(at + 1, true), bytes = new Uint8Array(view.buffer, at + 5, n);
+    if (view.getUint8(at)) out.frames++;
+    else {
+      const m = JSON.parse(new TextDecoder().decode(bytes));
+      if (m.type === 'ping') { out.pings.push(now - m.c0); messages.push({ type: 'pong', c0: m.c0, s: now }); }
+      if (m.type === 'sample') messages.push({ type: 'clock' });
+    }
+    at += 5 + n;
+  }
+  return { ok: true, json: async () => ({ messages: messages.map((m) => JSON.stringify(m)), closed: null }) };
+}
+const worker = vm.createContext({
+  WebSocket, fetch, Blob, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, postMessage() {},
+  AbortSignal: { timeout: () => undefined }, clearTimeout: (job) => { if (job && jobs.includes(job)) jobs.splice(jobs.indexOf(job), 1); },
+  setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+});
+vm.runInContext(script, worker);
+worker.onmessage({ data: { type: 'init', url: 'wss://hub/ws?view=side', origin: 0 } });
+later(() => vm.runInContext('for (let i = 0; i < 30; i++) send(epoch(), pack(KEY, epoch(), new Uint8Array(100)))', worker), 5000);
+(async () => {
+  while (now < 20000) {
+    jobs.sort((a, b) => a.at - b.at);
+    const job = jobs.shift();
+    now = job.at;
+    if (job.every) later(job.f, job.every, job.every);
+    job.f();
+    for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
 def run(program, tag, **given):
     html = server.PAGE.read_text().replace("__HUB_MODEL__", "rtmpose-m")
     given["script"] = html.split(tag, 1)[1].split("</script>", 1)[0]
@@ -88,3 +134,12 @@ def test_a_page_never_reloads_into_the_restart_that_follows_a_new_version(down, 
 
 def test_an_open_page_keeps_the_lock_that_stops_chrome_freezing_it():
     assert run(PAGE, "\n<script>\n") is True
+
+
+def test_a_page_with_no_websocket_to_be_had_films_over_plain_requests():
+    """Chrome gives no error past its limit: the attempt waits for another tab's socket to close."""
+    seen = run(FULL_BROWSER, '<script id="worker-source" type="text/js-worker">')
+    assert seen["joined"] == [3000]
+    assert seen["waiting"] == 0  # the attempt that got no answer is given up, not left in Chrome's queue
+    assert seen["frames"] == 30
+    assert len(seen["pings"]) >= 6 and max(seen["pings"]) == 0

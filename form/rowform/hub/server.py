@@ -32,6 +32,7 @@ from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
 from .clock import ClockSync
 from .export import start_export, unexported
+from .link import MAX_POST_BYTES, PostLink, messages
 from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, ready,
                    start_keep, to_keep)
 from .gate import BridgeWatcher, CaptureGate
@@ -85,7 +86,7 @@ def page_version() -> str:
 @dataclass
 class Client:
     view: str
-    ws: web.WebSocketResponse
+    ws: web.WebSocketResponse | PostLink
     clock: ClockSync = field(default_factory=ClockSync)
     hello: dict = field(default_factory=dict)
     arrivals: deque = field(default_factory=lambda: deque(maxlen=300))
@@ -121,6 +122,7 @@ class Hub:
         self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
         self._keeper, self.floor_bytes = keeper, floor_bytes
         self.clients: dict[str, Client] = {}
+        self._links: dict[str, PostLink] = {}  # by the id each page gave its own
         self.recordings: dict[str, Recording] = {}
         # Where each live pose also goes, beside its own camera page: serve() points it at the
         # bridge feed, whose /strokes page draws the poses as stick figures.
@@ -185,7 +187,8 @@ class Hub:
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
-                       asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop())]
+                       asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop()),
+                       asyncio.create_task(self._link_loop())]
 
     async def stop(self) -> None:
         """Leaves a row being filmed for the next hub to film on, and closes the pages' sockets so they hold
@@ -705,15 +708,18 @@ class Hub:
         path, content_type = found
         return web.FileResponse(path, headers={"Content-Type": content_type, "Cache-Control": "max-age=604800"})
 
-    async def socket(self, request: web.Request) -> web.StreamResponse:
+    @staticmethod
+    def _view_of_own_page(request: web.Request) -> str:
         view = request.query.get("view")
         if view not in VIEWS:
             raise web.HTTPBadRequest(text="unknown view")
         origin = request.headers.get("Origin")
         if origin and urlsplit(origin).netloc != request.headers.get("Host"):
             raise web.HTTPForbidden(text="cross-site connection refused")
-        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 * 1024 * 1024)
-        await ws.prepare(request)
+        return view
+
+    async def _join(self, view: str, ws: web.WebSocketResponse | PostLink) -> Client:
+        """A page is here: it takes its view from any page before it, and hears where things stand."""
         client = Client(view, ws)
         previous = self.clients.get(view)
         self.clients[view] = client
@@ -725,6 +731,17 @@ class Hub:
         if waiting["waiting"]:  # a new page shows no back-check link until told to
             await ws.send_json(waiting)
         await ws.send_json(self.rig_message())
+        return client
+
+    def _leave(self, client: Client) -> None:
+        if self.clients.get(client.view) is client:
+            del self.clients[client.view]
+
+    async def socket(self, request: web.Request) -> web.StreamResponse:
+        view = self._view_of_own_page(request)
+        ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 * 1024 * 1024)
+        await ws.prepare(request)
+        client = await self._join(view, ws)
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -732,9 +749,40 @@ class Hub:
                 elif msg.type == WSMsgType.TEXT:
                     await self._text(client, msg.data)
         finally:
-            if self.clients.get(view) is client:
-                del self.clients[view]
+            self._leave(client)
         return ws
+
+    async def link(self, request: web.Request) -> web.Response:
+        """One post of a page that talks over plain requests (rowform.hub.link)."""
+        view, key = self._view_of_own_page(request), request.query.get("id", "")
+        body = await request.read()
+        link = self._links.get(key)
+        if link is None:
+            if self.stopping or not key or "open" not in request.query:
+                raise web.HTTPGone(text="no such link; open a new one")  # this hub started after the page's last post
+            link = self._links[key] = PostLink()
+            link.client = await self._join(view, link)
+        link.heard = time.monotonic()
+        try:
+            for binary, data in messages(body):
+                if binary:
+                    self.accept_frame(link.client, data)
+                else:
+                    await self._text(link.client, data.decode())
+        except (ProtocolError, UnicodeDecodeError) as exc:
+            log.warning("%s sent a bad post: %s", view, exc)
+        if link.closed is not None:
+            self._drop_link(key)
+        return web.json_response(link.answer())
+
+    def _drop_link(self, key: str) -> None:
+        self._leave(self._links.pop(key).client)
+
+    async def _link_loop(self) -> None:
+        while True:
+            await asyncio.sleep(1.0)
+            for key in [k for k, link in self._links.items() if link.client is not None and link.silent()]:
+                self._drop_link(key)
 
     async def _text(self, client: Client, raw: str) -> None:
         try:
@@ -784,6 +832,7 @@ class Hub:
             c, rec = self.clients.get(view), self.recordings.get(view)
             views[view] = {
                 "connected": c is not None,
+                "link": None if c is None else "requests" if isinstance(c.ws, PostLink) else "websocket",
                 "clock_offset_ms": round(c.clock.offset_ms, 2) if c and c.clock.ready else None,
                 "clock_rtt_ms": round(c.clock.rtt_ms, 2) if c and c.clock.ready else None,
                 "clock_jitter_ms": round(c.clock.jitter_ms, 2) if c and c.clock.ready else None,
@@ -852,9 +901,10 @@ class Hub:
         return web.json_response({"answer": moment.answer, "answered_at": moment.answered_at})
 
     def app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(client_max_size=MAX_POST_BYTES)
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
+        app.router.add_post("/link", self.link)
         app.router.add_get("/api/status", self.status)
         app.router.add_get("/pose/{version}/{name}", self.pose_asset)
         app.router.add_get("/back", self.back_page)

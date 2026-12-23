@@ -134,9 +134,52 @@ setInterval(() => {
   say(poseStats() || { type: 'posestats' });
 }, 1000);
 
-function connect() {
+// Chrome limits the WebSockets open across all its tabs, at a number it varies from about 255 up. Past it a new one
+// waits, with no error, for others to close, which can take minutes, so an attempt still waiting after OPEN_MS gives way
+// to a PostLink. Chrome counts plain requests apart.
+const OPEN_MS = 3000, POST_FILMING_MS = 100, POST_IDLE_MS = 500, POST_TIMEOUT_MS = 15000;
+const utf8 = new TextEncoder();
+// A WebSocket's face on plain requests, one at a time; the format is in rowform/hub/link.py.
+class PostLink {
+  constructor() {
+    this.url = url.replace(/^ws(s?:.*)\/ws\?/, 'http$1/link?') + '&id=' + crypto.randomUUID();
+    this.readyState = 0; this.bufferedAmount = 0; this.out = []; this.posting = false; this.hurry = false;
+    this.timer = setTimeout(() => this.post('&open=1'), 0);
+  }
+  send(data) {
+    const text = typeof data === 'string', bytes = text ? utf8.encode(data) : data, head = new DataView(new ArrayBuffer(5));
+    head.setUint8(0, text ? 0 : 1); head.setUint32(1, bytes.byteLength, true);
+    this.out.push(head, bytes); this.bufferedAmount += 5 + bytes.byteLength;
+    if (!text) return;  // a frame can wait for the next post; a ping that waited would skew the clock
+    if (this.posting) this.hurry = true; else this.post();
+  }
+  async post(open = '') {
+    clearTimeout(this.timer);
+    const body = new Blob(this.out), size = this.bufferedAmount;
+    this.out = []; this.posting = true; this.hurry = false;
+    let answer;
+    try {
+      const r = await fetch(this.url + open, { method: 'POST', body, signal: AbortSignal.timeout(POST_TIMEOUT_MS) });
+      if (!r.ok) throw new Error('the hub answered ' + r.status);
+      answer = await r.json();
+    } catch (e) { this.end(''); return; }
+    this.bufferedAmount -= size; this.posting = false;
+    if (this.readyState === 0) { this.readyState = 1; this.onopen(); }
+    for (const data of answer.messages) this.onmessage({ data });
+    if (answer.closed !== null) this.end(answer.closed);
+    else if (!this.posting) this.timer = setTimeout(() => this.post(), this.hurry ? 0 : capturing ? POST_FILMING_MS : POST_IDLE_MS);
+  }
+  end(reason) { this.readyState = 3; clearTimeout(this.timer); this.onclose({ reason }); }
+}
+
+function connect(overRequests = false) {
   clockReady = false;
-  ws = new WebSocket(url);
+  const link = ws = overRequests ? new PostLink() : new WebSocket(url);
+  if (!overRequests) setTimeout(() => {
+    if (link.readyState !== 0) return;
+    link.onclose = null; link.close();
+    connect(true);
+  }, OPEN_MS);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     retryMs = RETRY_MS;
@@ -169,7 +212,7 @@ function connect() {
     // the held stretch can be read even if the last frames sent were lost with the socket.
     clockReady = false; needKey = true;
     if (/another page/.test(e.reason || '')) { capturing = false; stopReader(); held = []; return; }
-    setTimeout(connect, retryMs);
+    setTimeout(() => connect(), retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   };
 }
@@ -342,8 +385,8 @@ const $ = (id) => document.getElementById(id);
 const state = (text, cls) => { $('state').textContent = text; $('state').className = cls; };
 $('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'right-hand view' : view === 'front45' ? 'front-left view (45°)' : view);
 
-// Chrome freezes a background tab that is not filming, and a frozen page hears neither the row start nor the
-// hub come back, for minutes. It never freezes a page that holds a lock.
+// Chrome can freeze a background tab that is not filming, and a frozen page hears neither the row start nor the
+// hub come back. It never freezes a page that holds a lock.
 if (navigator.locks) navigator.locks.request('camera-page', { mode: 'shared' }, () => new Promise(() => {}));
 
 const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served

@@ -1,4 +1,4 @@
-"""The binary frame message a camera page sends over its WebSocket.
+"""The binary frame message a camera page sends, over its WebSocket or in a post (link.py).
 
 Layout (little endian): kind u8, reserved u8, the page's stamp for the frame
 f64 in the page's own clock (milliseconds since the epoch), then the encoded
