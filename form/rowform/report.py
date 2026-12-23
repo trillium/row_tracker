@@ -215,6 +215,7 @@ def _left_out(n: int) -> str:
 def render_joined(session: dict, detail: bool = False, color: bool = False) -> str:
     """Text report for a `rowform-session/2` row: the PM5 stroke and both views' verdicts per stroke."""
     from .join.front import FRONT_RULES
+    from .tri.angles import THREE_D_RULES
 
     c = _colors(color)
     strokes, summary, sync = session["strokes"], session["summary"], session["sync"]
@@ -242,6 +243,12 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
                      f"{sync['paired_frames']} frames paired within {sync['pair_tolerance_s'] * 1000:g} ms")
     else:
         lines.append("Front-left camera: not judged")
+    angles = session["views"]["side"].get("angles") or {}
+    if angles.get("angles") == "3d":
+        lines.append(f"Angles: true 3D from both cameras (rig made {angles['rig_created'][:16].replace('T', ' ')}, "
+                     f"views agree to {angles['drift_px']:g} px)")
+    elif angles.get("reason") and angles["reason"] != "no calibration":
+        lines.append(f"Angles: flat, from the side camera alone ({angles['reason']})")
     if "lag_catch_s" in pm5:
         lines.append(f"PM5 lag: {pm5['lag_catch_s']:+.2f} s from the catch, {pm5['lag_finish_s']:+.2f} s from the "
                      f"finish (stroke pairing followed the {pm5['anchor']}, spread {pm5['spread_s']:g} s)")
@@ -277,9 +284,11 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
     lines.append(f"{summary['passed']} of {summary['strokes']} strokes passed every judged rule in every view.")
     lines.append("")
     lines.append("By rule (strokes passed of strokes judged):")
-    for number, key, title in RULES + FRONT_RULES:
+    for number, key, title in RULES + FRONT_RULES + THREE_D_RULES:
         r = summary["rules"][key]
         judged = r["pass"] + r["fail"]
+        if judged == 0 and (number, key, title) in THREE_D_RULES:
+            continue  # rule 11 exists only with a calibrated rig
         if judged == 0:
             lines.append(f"  {number:<2} {title:<18} not judged")
             continue

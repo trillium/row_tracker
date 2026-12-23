@@ -25,6 +25,9 @@ from .front import FrontStroke, score_stroke, signals, skipped
 from .match import CameraStroke, match_strokes
 from .offsets import absolute_times, learn_offset, pair_frames
 from .pm5 import PM5Stroke, hub_times
+from ..tri.angles import rule_hip
+from ..tri.calibrate import Rig
+from ..tri.judge import judge_3d
 
 # The bridge's field limits (pm5_camera.MAX_FLAGS, MAX_TITLE, MAX_NOTE): a longer value is refused, not cut.
 MAX_FLAGS, MAX_TITLE, MAX_NOTE = 6, 24, 50
@@ -59,9 +62,18 @@ class _Camera:
     front_sent: bool = False
 
 
+# The flag a stroke carries while its angles are judged flat because a camera has moved; its sizes fit the
+# bridge's limits above.
+RECALIBRATE_FLAG = {"id": "recalibrate", "title": "Recalibrate cameras", "note": "A camera moved: hold the board up"}
+
+
 class LiveJoin:
-    def __init__(self, th: Thresholds | None = None):
+    def __init__(self, th: Thresholds | None = None, rig: Rig | None = None,
+                 view_shift: dict[str, dict] | None = None):
         self.th = th or Thresholds()
+        self.rig = rig
+        self.view_shift = {} if view_shift is None else view_shift  # shared with the hub, which fills it as the row's room checks finish
+        self.recalibrate = False  # the latest window was judged flat because a camera moved
         self._lock = threading.Lock()
         self._pm5: list[PM5Stroke] = []
         self._cams: list[_Camera] = []
@@ -96,9 +108,15 @@ class LiveJoin:
             return
         t0 = float(side.meta.get("t0", 0.0))
         segments = segment(k.handle_cm)
-        results = score(k, segments, self.th)
-        sig = None
         offset = self.offset_s
+        three = judge_3d(self.rig, k, side, front, offset, self.th, self.view_shift)
+        self.recalibrate = bool(three.info.get("recalibrate"))
+        scored = three.kinematics if three.kinematics is not None else k
+        results = score(scored, segments, self.th)
+        if scored.hip is not None:
+            for seg, res in zip(segments, results):
+                res.rules.append(rule_hip(scored, seg, self.th))
+        sig = None
         if front is not None and offset is not None:
             pairs = pair_frames(absolute_times(front) - offset, absolute_times(side))
             paired = np.zeros(len(front), dtype=bool)
@@ -144,7 +162,10 @@ class LiveJoin:
             base = {"stroke": pm5[j].stroke, "session": pm5[j].session}
             if not cam.side_sent:
                 cam.side_sent = True
-                out.append({"view": "side", **base, "flags": flags_for(cam.side.rules)})
+                flags = flags_for(cam.side.rules)
+                if self.recalibrate:
+                    flags = [RECALIBRATE_FLAG] + flags[: MAX_FLAGS - 1]
+                out.append({"view": "side", **base, "flags": flags})
             # The front view's pose can run behind (the hub's own model queues): judge a drive only once
             # its frames have all arrived, or its verdict is made on part of them and never revised.
             if not cam.front_sent and self._front_until is not None and self._front_until >= cam.stroke.finish:

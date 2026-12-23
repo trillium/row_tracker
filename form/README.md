@@ -179,8 +179,9 @@ centimetres need the hands, shoulders and hips in the picture, not the feet; the
 knee and shin angles do need the feet, and are guesses without them. Centimetres
 assume a rower about 168 cm tall: one 10 cm taller reads about 6% short. The
 stroke during which the camera is moved is lost. The thresholds are
-common coaching targets, not lab standards. Later options: multi-camera 3D
-(OpenCap or Pose2Sim), foot force plates, a load cell on the handle (S-type
+common coaching targets, not lab standards. With both cameras calibrated, the
+knee, hip and elbow angles are true 3D (see Calibrated 3D angles below).
+Later options: foot force plates, a load cell on the handle (S-type
 cell and HX711), or Open Rowing Monitor for the flywheel.
 
 ## Camera hub (`row form hub`)
@@ -411,6 +412,52 @@ track where there is one.
   the hub carries on. `--no-verdicts` turns it off. The bridge keeps them in memory only.
 - **Limits.** The strokes come from the side view; a row with no side track is not joined. A hub
   restart mid-row leaves the row's tracks and strokes for `row form join`.
+
+## Calibrated 3D angles (`row form board`, the camera pages' Calibrate button)
+
+With both cameras calibrated from one printed board, the side view's knee and elbow rules read true 3D
+angles in place of the flat ones, and rule 11 judges the hip. Strokes, lean, shin and centimetres still
+come from the side picture alone: they need an up direction, which the board does not give.
+
+```
+row form board               # writes calibration/charuco-board-letter.png (committed; print it)
+```
+
+1. **Print** `form/calibration/charuco-board-letter.png` on Letter paper at 100% ("Actual size", not "Fit
+   to page"), and check the bar on it measures 100 mm. Glue it flat on stiff card. The squares are 40 mm: the
+   rig's distances are metres only if they really are.
+2. **Calibrate.** With both camera pages open and no row being filmed, press *Calibrate both cameras* on
+   either page. Both pages turn their cameras on and show a 30 s countdown with what each camera sees and how
+   many moments both saw the board held still (6 are needed). Hold the board where the cameras converge, an arm's
+   length from the rower's seat, with its squares toward the point between the two laptops; tilt it slowly and
+   pause a second at each tilt. The cameras are about 135 degrees apart round the rower, so the board is seen
+   at a steep angle by each: hold it close, since a square 2 m away is too few pixels to read at that angle.
+   Rendered tests at 1.4 m find the board in every picture up to about 110 degrees apart and in half of them
+   at 135; the first real run on m1studio1 shows what the real cameras do. A refusal says what to change.
+   `POST /api/calibration` (or `curl -X POST .../api/calibration`) does the same without a page.
+3. **Again after a laptop moves.** The hub keeps a picture of each camera's room from the calibration and
+   compares the first keyframe of every row with it (`rowform.tri.viewcheck`; a pan, tilt or twist of
+   6 px or more at 1280 wide counts). It also watches the two views' joints: after the rig's geometry, a pair of
+   joints should lie on each other's epipolar line, and a median miss over 6 px marks a camera moved out of the
+   line (`rig_drift_px`). Either one logs, shows on both pages as a yellow line, adds a warning to the joined
+   row, puts a *Recalibrate cameras* flag first on each live side verdict on `/strokes`, and judges that row
+   flat until the board is held up again.
+
+The rig is `sessions/rig-calibration.json` (focal lengths, lens distortion, the second camera's rotation and
+translation in metres, the board's fit in pixels) and the room pictures `sessions/rig-reference.npz` (feature
+points and descriptors, not pictures). Both are git-ignored with the rest of `sessions/`. Calibration video is
+decoded in memory and never saved. `row form join --rig FILE` uses another rig.
+
+How the angles come out (`rowform.tri`): each camera's intrinsics from its own board pictures (square pixels
+and a centred optical centre assumed, since half a minute of board tilts cannot pin those down); the second
+camera's pose from the moments both saw the board held still (`cv2.stereoCalibrate`, intrinsics fixed). A joint
+both views see (confidence 0.3 or more) is triangulated into the side camera's frame; one whose two rays
+miss by over 12 px is dropped. The facing side's knee (hip-knee-ankle), hip (shoulder-hip-knee) and elbow
+(shoulder-elbow-wrist) are angles between 3D segments, so no floor or up direction is needed. Each of the three
+is taken in 3D only when at least half the frames have it, and the others stay flat with a note; with none the row
+is judged flat and says why. Rule 11 (hip angle
+at most 70 degrees at the catch and at least 100 at the finish) is a starting point, like rules 8-10.
+`views.side.angles` in the joined session says `3d` or `flat` and why.
 
 ## Tests
 
