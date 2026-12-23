@@ -442,6 +442,18 @@ posture (Posture above) and the front-left view's three verdicts, and the bridge
 `row form join` does the same by hand from saved tracks, taking the posture kept beside the side
 track where there is one.
 
+A row whose views were filmed in several stretches, as a hub restart left one before it filmed on in
+the same files, joins as one: name every stretch's track and every stroke log.
+
+```
+row form join SIDE1.pose.csv SIDE2.pose.csv --front FRONT1.pose.csv FRONT2.pose.csv --pm5 LOG1.strokes.jsonl LOG2.strokes.jsonl
+```
+
+Each view's stretches are laid end to end by hub time, each with the posture kept beside it, and a
+stroke in two logs counts once. Stretches of one view that overlap in time, or were filmed at
+different picture sizes, are refused. The session takes its name from the first stretch, so it
+replaces a session joined from that stretch alone.
+
 - **Capture offset.** Each camera keeps a fixed error of its own (encoder, network, which
   clock its stamps follow) that the page's pings cannot see. `rowform.join.offsets` lines up the
   same joints' motion in both views (position against the hip, in torso lengths; the median

@@ -190,15 +190,12 @@ def cmd_today(args: argparse.Namespace) -> None:
 
 
 def cmd_join(args: argparse.Namespace) -> None:
-    from .join.pm5 import read_strokes
-    from .join.session import join_row, read_posture, save as save_joined
+    from .hub.rowjoin import join_stretches
+    from .join.session import save as save_joined
 
-    side = read_csv(args.side)
-    front = read_csv(args.front) if args.front else None
-    pm5 = read_strokes(args.pm5) if args.pm5 else []
     try:
-        session = join_row(side, front, pm5, args.rows_file, side_name=Path(args.side).name,
-                           front_name=Path(args.front).name if args.front else "", posture=read_posture(args.side))
+        session = join_stretches([Path(p) for p in args.side], [Path(p) for p in args.front],
+                                 [Path(p) for p in args.pm5], args.rows_file)
     except ValueError as exc:
         raise SystemExit(str(exc))
     data = session.to_dict()
@@ -380,9 +377,10 @@ def build_parser() -> argparse.ArgumentParser:
     rp.set_defaults(func=cmd_report)
 
     jn = sub.add_parser("join", help="join a row's side and front-left pose tracks with the PM5's strokes")
-    jn.add_argument("side", help="the side view's .pose.csv from the hub")
-    jn.add_argument("--front", help="the front-left view's .pose.csv from the hub")
-    jn.add_argument("--pm5", help="the row's stroke messages (.strokes.jsonl, saved by the hub)")
+    jn.add_argument("side", nargs="+", help="the side view's .pose.csv from the hub, one per stretch of the row")
+    jn.add_argument("--front", nargs="+", default=[], help="the front-left view's .pose.csv, one per stretch")
+    jn.add_argument("--pm5", nargs="+", default=[],
+                    help="the row's stroke messages (.strokes.jsonl, saved by the hub), one or more logs")
     jn.add_argument("--json", action="store_true", help="print the session as JSON instead of the report")
     jn.add_argument("--detail", action="store_true")
     jn.add_argument("--no-save", action="store_true", help="do not save the session")
