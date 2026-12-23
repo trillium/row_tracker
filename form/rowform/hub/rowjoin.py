@@ -43,8 +43,7 @@ class JoinJob:
     sessions_dir: Path
     metas: dict[str, Path] = field(default_factory=dict)  # view -> the stream's meta file
     strokes: Path | None = None
-    view_checks: dict[str, dict] = field(default_factory=dict)  # the row's room check per view
-    rig: Rig | None = None  # the rig the row's live verdicts used, kept so a recalibration after the row cannot change it
+    rig: Rig | None = None  # where the row's live verdicts had the cameras: the join's search starts there
 
 
 def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
@@ -61,7 +60,7 @@ def run_join(job: JoinJob, rows_file: Path | None = ROWS_FILE) -> Path | None:
     front = tracks.get("front45")
     session = join_row(tracks["side"][1], front[1] if front else None, pm5, rows_file,
                        side_name=tracks["side"][0].name, front_name=front[0].name if front else "",
-                       posture=read_posture(tracks["side"][0]), rig=job.rig, view_shift=job.view_checks or None)
+                       posture=read_posture(tracks["side"][0]), rig=job.rig)
     path = save(session, job.sessions_dir)
     summary = session.summary()
     log.info("joined row saved: %s (%d strokes, %d matched to the PM5, %d camera strokes the PM5 did not count "

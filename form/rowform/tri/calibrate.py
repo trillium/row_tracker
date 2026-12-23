@@ -18,15 +18,16 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from ..join.offsets import absolute_times
-from ..kinematics import TORSO_CM
+from ..join.offsets import absolute_times, learn_offset
+from ..kinematics import TORSO_CM, compute
+from ..strokes import segment
 from ..track import JOINT_NAMES, PoseTrack
 from .body import SOFT_PX, WIDTHS, Sightings, at_times, places, rays, trust
 
@@ -57,7 +58,9 @@ PRIOR_PX = 0.5
 STARTS = ((0.0, -135.0), (-45.0, -135.0))
 START_M = 1.4
 MAX_MISS_PX = 15.0  # a fit whose sightings miss by more than this, at the median, is refused
+MAX_WIDTH_OFF_M = 0.075  # joints this much nearer together or farther apart than an adult's: not a person
 MIN_TURN_DEG = 35.0  # cameras closer in direction than this, or to facing each other, cannot tell near from far
+MIN_ROWING_S = 15.0  # at 30 pictures a second: half a dozen strokes
 MIN_TRAVEL_M = 0.4  # the hands' travel over the stretch: less is not rowing
 
 
@@ -124,6 +127,17 @@ class Rig:
         if not path.exists():
             return None
         return cls.from_dict(json.loads(path.read_text()))
+
+
+class RigMismatch(ValueError):
+    """The rig was fitted on pictures of another size than the tracks."""
+
+
+def check_sizes(rig: Rig, side: PoseTrack, front: PoseTrack) -> None:
+    for view, track in zip(VIEWS, (side, front)):
+        if (track.width, track.height) != tuple(rig.size[view]):
+            raise RigMismatch(f"the {view} view's pictures are {track.width}x{track.height} but the rig was "
+                              f"fitted at {rig.size[view][0]}x{rig.size[view][1]}")
 
 
 def _axes(R: np.ndarray, facing: float) -> np.ndarray:
@@ -291,7 +305,33 @@ def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None 
         raise CalibrationError("the hands hardly moved: this is not rowing")
     if not rig.miss_px <= MAX_MISS_PX:
         raise CalibrationError(f"the two views do not fit one body (a joint misses by {rig.miss_px:.0f} px)")
+    odd = [j for j in FITTED if abs(rig.half_m[j] - WIDTHS[j][0]) > MAX_WIDTH_OFF_M]
+    if odd:
+        raise CalibrationError(f"the body that fits both views has no person's {' and '.join(odd)}s")
     apart = float(np.degrees(np.arccos(np.clip(rig.R[2, 2], -1, 1))))
     if not MIN_TURN_DEG <= apart <= 180 - MIN_TURN_DEG / 2:
         raise CalibrationError(f"the cameras face {apart:.0f} degrees apart, which cannot tell near from far")
     return rig
+
+
+def _rowing(side: PoseTrack) -> np.ndarray:
+    """Which of the side view's pictures lie inside a stroke. A rower who gets off and walks about is no longer
+    over the rail, and would bend the fit."""
+    k = compute(side)
+    inside = np.zeros(len(side), dtype=bool)
+    for s in segment(k.handle_cm):
+        inside[s.catch : s.next_catch + 1] = True
+    return inside
+
+
+def place(side: PoseTrack, front: PoseTrack, near: Rig | None = None) -> Rig:
+    """The rig, from any stretch of a row: its strokes are found and the clocks' lag learned first."""
+    inside = _rowing(side) if len(side) >= 2 else np.zeros(len(side), dtype=bool)
+    if np.count_nonzero(inside) < MIN_ROWING_S * 30:
+        raise CalibrationError(f"less than {MIN_ROWING_S:g} seconds of rowing to tell from")
+    lag = learn_offset(side, front)
+    if lag is None:
+        raise CalibrationError("the two views could not be lined up in time: too little shared motion")
+    rowed = replace(side, t=side.t[inside], xy=side.xy[inside], vis=side.vis[inside], world=side.world[inside],
+                    back=side.back[inside])
+    return calibrate(rowed, front, lag.offset_s, near)

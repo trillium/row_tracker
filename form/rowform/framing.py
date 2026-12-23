@@ -1,7 +1,7 @@
 """Short repositioning hints for a camera whose picture cannot show what its checks need.
 
-The side view needs the whole body side-on, the back included (its outline
-is read for the back's curve); the front-left view needs the whole body.
+Both views need the whole body. Neither has to stand at any exact angle: where
+the cameras are is worked out from the rowing (rowform.tri).
 From the live pose of each picture this names the one change that would help
 most, worded for the person moving the camera, and None when the view is good:
 
@@ -9,7 +9,6 @@ most, worded for the person moving the camera, and None when the view is good:
   the body runs off an edge        "Turn the camera left" / "right", "Tilt the camera up" / "down"
   it runs off opposite edges       "Move the camera back"
   it fills under SMALL of the picture  "Move the camera closer"
-  side view, body turned to it     "Turn the camera square to your side"
 
 Left and right are as the picture shows them, which is the camera's own left
 and right for a picture that is not mirrored (the camera page shows it so).
@@ -33,21 +32,27 @@ NEEDS = {
 EDGE = 0.02
 # The body (its joints' box) taller and wider than this share of the picture is close enough.
 SMALL = 0.4
-# Shoulder width over the hip-to-shoulder line's length; the same limit the
-# side view's session warning uses (session.SIDE_ON_WARN).
-SIDE_ON = 0.35
 HOLD_S = 1.0
 
 NOBODY = "No one in view"
 LEFT, RIGHT = "Turn the camera left", "Turn the camera right"
 UP, DOWN = "Tilt the camera up", "Tilt the camera down"
 BACK, CLOSER = "Move the camera back", "Move the camera closer"
-SQUARE = "Turn the camera square to your side"
 
 
 def _joints(view: str) -> list[int]:
     names = [n for j in NEEDS[view] for n in (f"left_{j}", f"right_{j}")]
     return [JOINT_NAMES.index(n) for n in names]
+
+
+def shoulder_share(landmarks: np.ndarray) -> float:
+    """How far apart the shoulders look in one picture, over the hip-to-shoulder line's length: near 0 from
+    square to the rower's side, over session.TURNED from farther round. NaN where they are not seen."""
+    j = JOINT_NAMES.index
+    sh = landmarks[[j("left_shoulder"), j("right_shoulder")], 0:2]
+    hip = landmarks[[j("left_hip"), j("right_hip")], 0:2]
+    torso = np.linalg.norm(sh.mean(axis=0) - hip.mean(axis=0))
+    return float(np.linalg.norm(sh[0] - sh[1]) / torso) if torso > 0 else float("nan")
 
 
 def hint(view: str, landmarks: np.ndarray | None, shape: tuple) -> str | None:
@@ -68,13 +73,6 @@ def hint(view: str, landmarks: np.ndarray | None, shape: tuple) -> str | None:
     span = pts.max(axis=0) - pts.min(axis=0)
     if span[0] < SMALL and span[1] < SMALL:
         return CLOSER
-    if view == "side":
-        j = JOINT_NAMES.index
-        sh = landmarks[[j("left_shoulder"), j("right_shoulder")], 0:2]
-        hip = landmarks[[j("left_hip"), j("right_hip")], 0:2]
-        torso = np.linalg.norm(sh.mean(axis=0) - hip.mean(axis=0))
-        if torso > 0 and np.linalg.norm(sh[0] - sh[1]) / torso > SIDE_ON:
-            return SQUARE
     return None
 
 

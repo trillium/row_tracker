@@ -244,11 +244,11 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
     else:
         lines.append("Front-left camera: not judged")
     angles = session["views"]["side"].get("angles") or {}
-    if angles.get("angles") == "3d":
-        lines.append(f"Angles: true 3D from both cameras (rig made {angles['rig_created'][:16].replace('T', ' ')}, "
-                     f"views agree to {angles['drift_px']:g} px)")
-    elif angles.get("reason") and angles["reason"] != "no calibration":
-        lines.append(f"Angles: flat, from the side camera alone ({angles['reason']})")
+    if angles.get("angles") == "both cameras":
+        lines.append(f"Angles: from the side view built out of both cameras (they face {angles['side_deg']:g} and "
+                     f"{angles['front45_deg']:g} deg from square to the rower's right)")
+    elif angles.get("angles") == "side camera" and "side_deg" in angles:
+        lines.append(f"Angles: from the side camera, {abs(angles['side_deg']):g} deg from square")
     if "lag_catch_s" in pm5:
         lines.append(f"PM5 lag: {pm5['lag_catch_s']:+.2f} s from the catch, {pm5['lag_finish_s']:+.2f} s from the "
                      f"finish (stroke pairing followed the {pm5['anchor']}, spread {pm5['spread_s']:g} s)")
@@ -288,7 +288,7 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
         r = summary["rules"][key]
         judged = r["pass"] + r["fail"]
         if judged == 0 and (number, key, title) in THREE_D_RULES:
-            continue  # rule 11 exists only with a calibrated rig
+            continue  # rule 11 exists only where both cameras were placed
         if judged == 0:
             lines.append(f"  {number:<2} {title:<18} not judged")
             continue

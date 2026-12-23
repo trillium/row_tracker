@@ -1,10 +1,9 @@
 """One camera's pose pipeline: live while the rower rows, then re-scored from the whole film.
 
-Live, a view's landmarks come from one of two places. The 45-degree view's camera
-page runs the pose model in its own browser and sends the landmarks with each
-frame's stamp (`Recording.add_pose`). The side view's are read by the hub, with a
-model that keeps the rower there (`HUB_MODELS`), and so are those of any page
-whose browser cannot read them. The hub gives each camera it reads its own
+Live, the hub reads both views' landmarks, with a model that keeps the rower in
+them (`HUB_MODELS`). A view left out of there is read by its camera page's own
+browser, which sends the landmarks with each frame's stamp (`Recording.add_pose`),
+or by the hub where that browser cannot. The hub gives each camera it reads its own
 process (MediaPipe holds a core while it works, and a crash there must not stop
 the other camera or the clock), started on the first frame it is given.
 Either way the parent keeps the one live track of the view, and spools every
@@ -35,9 +34,10 @@ from pathlib import Path
 import numpy as np
 
 from .. import head, moments
-from ..framing import Framing
+from ..framing import Framing, shoulder_share
 from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
+from ..session import TURNED
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, read_spool, write_meta
@@ -51,8 +51,9 @@ STATS_EVERY_S = 2.0
 LIVE_MODEL, RESCORE_MODEL = "full", "heavy"
 # The views the hub always reads itself, with this one model both live and after the row. From the side
 # MediaPipe's full model finds the rower in under half the pictures while they row, and its heavy model
-# puts the body in the wrong place at the finish (rowform.rtmpose).
-HUB_MODELS = {"side": RTMPOSE}
+# puts the body in the wrong place at the finish (rowform.rtmpose). From the front left MediaPipe leans the
+# torso about 10 degrees too little at the catch, which the side view built out of both cameras would inherit.
+HUB_MODELS = {"side": RTMPOSE, "front45": RTMPOSE}
 
 
 def open_reader(model: str, outline: bool = False):
@@ -304,6 +305,7 @@ class Recording:
         # How many pictures named each side the nearer: the live hinge reads the side most have named, as one
         # picture alone can name the far side (RTMPose, with no depth, in 4-19% of the Navy video's pictures).
         self._near = {"left": 0, "right": 0}
+        self._shoulders: deque[float] = deque(maxlen=150)  # how wide apart they looked, over the last few seconds
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None
         self._spool = SpoolWriter(self.paths)
@@ -351,7 +353,12 @@ class Recording:
         if self.view == "side":
             if landmarks is not None:
                 self._near[near_side(landmarks)] += 1
-            look["posture"] = frame_posture(landmarks, max(self._near, key=self._near.get))
+                share = shoulder_share(landmarks)
+                if np.isfinite(share):
+                    self._shoulders.append(share)
+            # A camera that is not square to the rower sees the hinge foreshortened: better none than a wrong one.
+            if np.median(self._shoulders or [0.0]) <= TURNED:
+                look["posture"] = frame_posture(landmarks, max(self._near, key=self._near.get))
         self.look = look
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
 
@@ -448,14 +455,14 @@ def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarr
 def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
     """Each stroke's posture, its neck read again by RTMPose whole-body from the film (rowform.head), kept
     beside the track for the row's joined session (rowform.join.session.read_posture). None when the row had
-    no stroke the video could see."""
+    no stroke the video could see, or the camera did not stand square to the rower."""
     from ..join.session import save_posture
     from ..kinematics import compute
     from ..rules import score
     from ..strokes import segment
 
     k = compute(track)
-    if not np.isfinite(k.cm_per_px):
+    if not np.isfinite(k.cm_per_px) or k.side_on_ratio > TURNED:
         return None
     strokes = segment(k.handle_cm)
     results = score(k, strokes)

@@ -19,12 +19,7 @@
   #back[hidden] { display: none; }
   #rig { margin: 6px 0; font-size: 14px; color: #bbb; }
   #rig.due { color: #ffd54f; }
-  #rig button, #calib button { font: inherit; padding: 6px 12px; margin-left: 8px; }
-  #calib { display: none; margin: 10px 0; padding: 14px 16px; border: 2px solid #6fdc8c; border-radius: 8px; background: #172117; }
-  #calib.failed { border-color: #ff8a80; background: #271717; }
-  #calib h2 { margin: 0 0 6px; font-size: 22px; }
-  #calib .count { font-size: 40px; font-weight: 600; }
-  #calib ul { margin: 8px 0 0; padding-left: 20px; }
+  #rig:empty { display: none; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; font: 13px ui-monospace, monospace; color: #bbb; }
 </style>
 </head>
@@ -33,8 +28,7 @@
   <h1 id="title">Rowing camera</h1>
   <div id="state" class="off">Connecting to the camera hub…</div>
   <a id="back" href="/back" hidden></a>
-  <div id="calib" role="status" aria-live="polite"></div>
-  <div id="rig"><span id="rigtext"></span><button id="calibrate" type="button">Calibrate both cameras</button></div>
+  <div id="rig" role="status" aria-live="polite"></div>
   <div id="stage"><video id="preview" muted playsinline></video><canvas id="overlay"></canvas><div id="hint" role="status" hidden></div></div>
   <dl>
     <dt>clock</dt><dd id="clock">-</dd>
@@ -130,7 +124,7 @@ function connect() {
     } else if (m.type === 'pose') {
       if (typeof m.t === 'number') noteDrawn('hub', epoch() - m.t);
       say(m);
-    } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'calibration' || m.type === 'rig') say(m);
+    } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'rig') say(m);
   };
   ws.onclose = (e) => {
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
@@ -248,7 +242,6 @@ onmessage = (e) => {
   }
   else if (m.type === 'readable') { basis = null; pump(m.readable); }
   else if (m.type === 'posefail') poseFailed(m.reason);
-  else if (m.type === 'calibrate' && ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'calibrate' }));
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
 </script>
@@ -306,7 +299,7 @@ onmessage = async (e) => {
 const view = new URLSearchParams(location.search).get('view');
 const $ = (id) => document.getElementById(id);
 const state = (text, cls) => { $('state').textContent = text; $('state').className = cls; };
-$('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'side view (90° right)' : view === 'front45' ? 'front-left view (45°)' : view);
+$('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'right-hand view' : view === 'front45' ? 'front-left view (45°)' : view);
 
 const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served
 const POSE_BASE = new URL('__POSE_BASE__', location.href).href;
@@ -400,43 +393,10 @@ function showPosture(p) {
   $('posture').textContent = p && p.hinge != null
     ? `${Math.abs(Math.round(p.hinge))}° ${p.hinge >= 0 ? 'forward' : 'back'}` : '-';
 }
-// The board prompt. Both laptops show it at once, so whoever holds the board sees it on whichever screen faces them.
-const CAMERA = { side: 'Side camera (right)', front45: 'Front-left camera' };
-let calibrating = false;
-function showRig(m) {
-  $('rigtext').textContent = m.recalibrate ? m.text
-    : m.created ? 'Calibrated ' + m.created.slice(0, 16).replace('T', ' ') + '.' : m.text;
-  $('rig').className = m.recalibrate || !m.created ? 'due' : '';
-  $('calibrate').style.display = calibrating ? 'none' : '';
-}
-function showCalibration(m) {
-  const box = $('calib');
-  calibrating = m.state === 'running' || m.state === 'solving';
-  $('calibrate').style.display = calibrating ? 'none' : '';
-  if (m.state === 'refused') { box.style.display = 'block'; box.className = 'failed'; box.innerHTML = '<h2>Cannot calibrate yet</h2>'; box.append(m.message); return; }
-  box.style.display = 'block';
-  box.className = m.state === 'failed' ? 'failed' : '';
-  if (m.state === 'running') {
-    const rows = Object.entries(m.views).map(([v, s]) =>
-      `<li>${CAMERA[v]}: ${s.seeing ? 'sees the board' : 'does not see the board'}</li>`).join('');
-    box.innerHTML = `<h2>Hold the board up to both cameras</h2>
-      <div class="count">${Math.ceil(m.seconds_left)} s</div>
-      <div>Face the squares toward the point between the two laptops, about an arm's length from the rower's seat.
-        Tilt it slowly, and pause for a second at each tilt.</div>
-      <ul>${rows}<li>Both cameras saw it held still: ${m.shared} of ${m.need_pairs} needed</li></ul>`;
-  } else if (m.state === 'solving') {
-    box.innerHTML = '<h2>Working out where the cameras are…</h2>';
-  } else if (m.state === 'done') {
-    box.innerHTML = '<h2>Calibrated</h2>'; box.append(m.message);
-    setTimeout(() => { if (!calibrating) box.style.display = 'none'; }, 15000);
-  } else {
-    box.innerHTML = '<h2>Calibration failed</h2>'; box.append(m.message);
-  }
-}
-$('calibrate').onclick = () => worker.postMessage({ type: 'calibrate' });
+// Whose view is judged, once the side camera no longer stands square; nothing to do about it either way.
+function showRig(m) { $('rig').textContent = m.text; $('rig').className = m.ready ? '' : 'due'; }
 function paint() {
   if (!up) return state('Cannot reach the camera hub; trying again…', 'bad');
-  if (capturing && stream && calibrating) return state('Camera on for the calibration.', 'on');
   if (capturing && stream) return state('Filming: the PM5 is connected.', 'on');
   if (capturing) return state('Starting the camera…', 'off');
   state('Camera off. It turns on when the PM5 connects and stays on 60 s after it drops.', 'off');
@@ -477,7 +437,6 @@ worker.onmessage = (e) => {
     $('back').hidden = !m.waiting;
     $('back').textContent = `Back check: ${m.waiting} moment${m.waiting === 1 ? '' : 's'} from your row to look at`;
   }
-  else if (m.type === 'calibration') showCalibration(m);
   else if (m.type === 'rig') showRig(m);
   else if (m.type === 'codec') $('codec').textContent = `${m.codec} ${m.width}x${m.height}`;
   else if (m.type === 'rtt') $('clock').textContent = `round trip ${m.rtt.toFixed(1)} ms`;

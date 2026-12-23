@@ -16,29 +16,21 @@ import numpy as np
 from ..join.offsets import absolute_times
 from ..track import JOINT_NAMES, PoseTrack
 from .body import WIDTHS, Sightings, at_times, places, rays, trust
-from .calibrate import VIEWS, Rig
+from .calibrate import VIEWS, Rig, check_sizes
 
 PX_PER_M = 500.0  # the built picture's scale: a torso is 240 px, about what the side camera's shows
 MIN_COUNTED = 0.05  # a sighting that counted for less than this in the fit was as good as left out
 MIN_SIGHTINGS = 2  # of a pair's four: one alone would only repeat that camera's guess
 
 
-class RigMismatch(ValueError):
-    """The rig was fitted on pictures of another size than the tracks."""
-
-
-def check_sizes(rig: Rig, side: PoseTrack, front: PoseTrack) -> None:
-    for view, track in zip(VIEWS, (side, front)):
-        if (track.width, track.height) != tuple(rig.size[view]):
-            raise RigMismatch(f"the {view} view's pictures are {track.width}x{track.height} but the rig was "
-                              f"fitted at {rig.size[view][0]}x{rig.size[view][1]}")
-
-
 def build_side_view(rig: Rig, side: PoseTrack, front: PoseTrack, lag_s: float) -> PoseTrack:
     """The square side view on the side track's own frames, the feet to the right. A pair of joints too few
-    sightings agree on is NaN with no confidence, as an unseen joint is in any track."""
+    sightings agree on is NaN with no confidence, as an unseen joint is in any track, and so is everything in a
+    moment only one of the cameras saw the rower in: one camera alone reads the stroke's timing up to half a second
+    off."""
     check_sizes(rig, side, front)
     front_xy, front_vis = at_times(front, absolute_times(side) + lag_s)
+    both = (front_vis > 0).any(1)
     seen = {"side": (rays(side.xy, rig.K["side"]), trust(side.xy, side.vis, rig.size["side"])),
             "front45": (rays(front_xy, rig.K["front45"], rig.R), trust(front_xy, front_vis, rig.size["front45"]))}
     centre = np.stack([np.zeros(3)] * 2 + [-rig.R.T @ rig.T.reshape(3)] * 2)
@@ -50,7 +42,7 @@ def build_side_view(rig: Rig, side: PoseTrack, front: PoseTrack, lag_s: float) -
                       np.stack([seen[v][1][:, i] for v in VIEWS for i in pair]))
         at, _, counted = places(s, rig.axes, rig.middle_m, np.full(len(side), rig.half_m[joint]),
                                 np.full(len(side), spread))
-        ok = (counted > MIN_COUNTED).sum(0) >= MIN_SIGHTINGS
+        ok = both & ((counted > MIN_COUNTED).sum(0) >= MIN_SIGHTINGS)
         flat = np.where(ok[:, None], np.stack([at[:, 0], -at[:, 1]], 1) * PX_PER_M, np.nan)
         for i in pair:
             xy[:, i], vis[:, i] = flat, np.where(ok, np.sqrt(counted.max(0)), 0.0)
