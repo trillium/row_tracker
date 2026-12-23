@@ -137,3 +137,18 @@ async def test_a_pages_newer_attempt_replaces_its_older_one_without_calling_it_a
         pass
     assert msg.type.name == "CLOSE" and "another page" not in (msg.extra or "")
     assert (await post(client, "a", attempt=2))[1] is None
+
+
+async def test_held_frames_wait_for_the_best_of_the_opening_pings(rowing):
+    """The first pings to reach a hub that is still starting are answered late; frames released on them would be
+    stamped hundreds of ms off."""
+    hub, client = rowing
+    await post(client, "a", opening=True)
+    heard = []
+    for late in (640.0, 420.0, 200.0, 60.0, 10.0, 10.0):  # ms the hub took to read each ping
+        c0 = page_now()
+        answer, _ = await post(client, "a", {"type": "sample", "c0": c0, "s": c0 - AHEAD_MS + late, "c1": c0 + late + 5.0})
+        heard.append([m["type"] for m in answer])
+        released_ms = hub.clients["side"].clock.offset_ms
+    assert heard == [[], [], [], [], [], ["clock"]]
+    assert released_ms == pytest.approx(-AHEAD_MS, abs=5)

@@ -53,6 +53,9 @@ GIF_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.moment-\d{2}\.gif$")
 TLS_RETRY_S = 60.0
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
+# A page opens with this many pings and holds its frames until told its clock is set. The first ones to reach a hub
+# that is still starting can be answered late and put the clock hundreds of ms off, so all of them are compared first.
+OPENING_PINGS = 6
 VERDICT_EVERY_S = 1.0
 LIVE_WINDOW_S = 25.0  # how much of each track the live verdicts read: a few slow strokes
 DRAIN_S = 0.02  # how often the live processes' poses are read: at most this much is added to the overlay's lag
@@ -90,6 +93,8 @@ class Client:
     page: str = ""  # the page's own id, and the number of this attempt of its to reach the hub
     attempt: int = 0
     clock: ClockSync = field(default_factory=ClockSync)
+    samples: int = 0  # round trips reported
+    placed: bool = False  # told that its clock is set
     hello: dict = field(default_factory=dict)
     arrivals: deque = field(default_factory=lambda: deque(maxlen=300))
     transit_ms: deque = field(default_factory=lambda: deque(maxlen=150))  # page stamp to the hub, per frame
@@ -806,9 +811,10 @@ class Hub:
             if kind == "ping":
                 await client.ws.send_json({"type": "pong", "c0": float(data["c0"]), "s": time.time() * 1000.0})
             elif kind == "sample":
-                was_ready = client.clock.ready
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
-                if client.clock.ready and not was_ready:  # the page holds its frames until they can be placed
+                client.samples += 1
+                if client.clock.ready and client.samples >= OPENING_PINGS and not client.placed:
+                    client.placed = True
                     await client.ws.send_json({"type": "clock"})
             elif kind == "kp":
                 self.accept_landmarks(client, data)
