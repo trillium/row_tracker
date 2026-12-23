@@ -1,7 +1,7 @@
 """The three slow pose models that re-read a kept row: RTMPose-x, RTMW-x and ViTPose-L.
 
-None runs live: on m1studio1 the two RTM models take 22 to 37 ms a picture on the GPU, which the hub's live model needs
-while it films, and ViTPose-L 0.9 to 1.6 s on the processor, against the hub's 12. Each is wrapped in
+None runs live: on m1studio1's GPU, which the hub's live model needs while it films, the two RTM models take 22 to 37 ms
+a picture and ViTPose-L about 47, against the hub's 12. Each is wrapped in
 `rowform.rtmpose.RTMPoseExtractor`, so a body is followed through the pictures and its points come out in our
 joint order and track format exactly as the live reader's do.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..rtmpose import HALPE26, RTMPoseExtractor, _load, model_file
+from ..rtmpose import HALPE26, RTMPoseExtractor, _load, coreml_session, model_file
 
 OPENMMLAB = "https://download.openmmlab.com/mmpose/v1/projects"
 
@@ -43,9 +43,8 @@ class Teacher:
     sha256: str  # of the file the url serves: another is refused before it is opened
     input_size: tuple[int, int]  # width, height
     index: dict[str, int]
-    # Core ML compute units. On the GPU the two RTM models give the processor's own points, at a quarter of the Neural
-    # Engine setting's time. ViTPose-L's Neural Engine result was 3.6 px off, and Core ML had not loaded it for the GPU
-    # after 100 s, so it stays on the CPU.
+    # Core ML compute units. On the GPU all three give the processor's own points. The Neural Engine took four times as
+    # long over the RTM models and put ViTPose-L's points 3.6 px off.
     units: str
     zipped: bool = True
 
@@ -57,7 +56,7 @@ TEACHERS: dict[str, Teacher] = {t.name: t for t in (
     Teacher("rtmw-x", f"{OPENMMLAB}/rtmw/onnx_sdk/rtmw-dw-x-l_simcc-cocktail14_270e-384x288_20231122.zip",
             "a87e1af41a0a067776dba7d46e1c21c8f6e9f18e247e0e606718dd1f31e96ffd", (288, 384), WHOLEBODY, "CPUAndGPU"),
     Teacher("vitpose-l", "https://huggingface.co/JunkyByte/easy_ViTPose/resolve/main/onnx/coco/vitpose-l-coco.onnx",
-            "c5bba9bd10c083d149062f3ce6d0bec90b8fa2c548a4396a66409d684a1c45a8", (192, 256), COCO, "CPUOnly",
+            "c5bba9bd10c083d149062f3ce6d0bec90b8fa2c548a4396a66409d684a1c45a8", (192, 256), COCO, "CPUAndGPU",
             zipped=False),
 )}
 
@@ -145,10 +144,57 @@ class RescaledRead:
         return points, scores / self._divisor
 
 
+def without_scalar_gathers(model):
+    """The ONNX model with each scalar Gather from a five-dimensional tensor made a Gather of one and a Squeeze, which
+    give the same numbers. ONNX Runtime's Core ML path (1.32) leaves such a Gather to the processor; ViTPose-L has three in
+    each of its 24 attention blocks, so the model was cut into 25 pieces and took over three times as long."""
+    from onnx import helper, numpy_helper
+
+    graph = model.graph
+    scalars = {n.output[0]: value for n in graph.node if n.op_type == "Constant" and n.attribute[0].name == "value"
+               and (value := numpy_helper.to_array(n.attribute[0].t)).ndim == 0}
+    five = {n.output[0] for n in graph.node if n.op_type == "Transpose" and len(n.attribute[0].ints) == 5}
+    nodes = []
+    for n in graph.node:
+        if n.op_type != "Gather" or n.input[0] not in five or n.input[1] not in scalars:
+            nodes.append(n)
+            continue
+        axis = next((a.i for a in n.attribute if a.name == "axis"), 0)
+        index, kept = f"{n.output[0]}/index", f"{n.output[0]}/kept"
+        nodes += [helper.make_node("Constant", [], [index],
+                                   value=numpy_helper.from_array(scalars[n.input[1]].reshape(1))),
+                  helper.make_node("Gather", [n.input[0], index], [kept], axis=axis),
+                  helper.make_node("Squeeze", [kept], [n.output[0]], axes=[axis])]
+    del graph.node[:]
+    graph.node.extend(nodes)
+    return model
+
+
+def coreml_file(path: Path) -> Path:
+    """ViTPose-L's file as Core ML takes it whole, written beside the published one the first time. A change to
+    `without_scalar_gathers` needs another name here, or a computer keeps the file it has."""
+    out = path.with_suffix(".gather1.onnx")
+    if out.exists():
+        return out
+    import onnx
+
+    part = out.with_suffix(f".{os.getpid()}.part")
+    try:
+        onnx.save(without_scalar_gathers(onnx.load(path)), part)
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    return out
+
+
 def _vitpose_session(path: Path, units: str):
     import onnxruntime as ort
 
-    return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    if "CoreMLExecutionProvider" not in ort.get_available_providers():
+        return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    # MatMulAddFusion makes ONNX Runtime write the weights into Core ML's program as text, over a gigabyte of it, which
+    # had not loaded after 100 s (microsoft/onnxruntime#32212).
+    return coreml_session(coreml_file(path), units, "batch_size", without=("MatMulAddFusion",))
 
 
 def open_teacher(name: str) -> RTMPoseExtractor:

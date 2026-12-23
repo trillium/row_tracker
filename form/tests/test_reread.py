@@ -15,6 +15,8 @@ from pathlib import Path
 
 import av
 import numpy as np
+import onnx
+import onnxruntime as ort
 import pytest
 
 from conftest import FIXTURES
@@ -25,7 +27,7 @@ from rowform.kinematics import compute
 from rowform.reread import job, median
 from rowform.reread.checks import check_row, stroke_check
 from rowform.reread.job import Busy, Quiet, one_job
-from rowform.reread.readers import ViTPoseRead, crop_for
+from rowform.reread.readers import ViTPoseRead, coreml_file, crop_for, without_scalar_gathers
 from rowform.rtmpose import RTMPoseExtractor
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, PoseTrack, read_csv
@@ -156,6 +158,66 @@ def test_a_heatmap_peak_is_put_back_in_the_pictures_own_pixels():
     points, scores = ViTPoseRead(StubSession((24, 32)))(np.zeros((H, W, 3), np.uint8), [[400.0, 100.0, 600.0, 500.0]])
     assert points[0, 0].tolist() == pytest.approx([500.0, 300.0], abs=1.0)
     assert scores[0, 0] == pytest.approx(0.9)
+
+
+def attention_block(path: Path) -> Path:
+    """One attention block written the way ViTPose-L's file writes its own: q, k and v each picked by a scalar Gather from
+    one five-dimensional tensor."""
+    rng = np.random.default_rng(3)
+    node, array = onnx.helper.make_node, onnx.numpy_helper.from_array
+    ints = {"heads": [1, 12, 3, 2, 4], "flat": [1, 12, 8]}
+    nodes = [node("Constant", [], [f"i{i}"], value=array(np.array(i, np.int64))) for i in range(3)] + [
+        node("MatMul", ["x", "w"], ["m"]), node("Add", ["b", "m"], ["qkv"]), node("Reshape", ["qkv", "heads"], ["r"]),
+        node("Transpose", ["r"], ["five"], perm=[2, 0, 3, 1, 4]),
+        *(node("Gather", ["five", f"i{i}"], [name], axis=0) for i, name in enumerate("qkv")),
+        node("Transpose", ["k"], ["kt"], perm=[0, 1, 3, 2]), node("MatMul", ["q", "kt"], ["a"]),
+        node("Softmax", ["a"], ["s"], axis=3), node("MatMul", ["s", "v"], ["o"]),
+        node("Transpose", ["o"], ["ot"], perm=[0, 2, 1, 3]), node("Reshape", ["ot", "flat"], ["y"])]
+    weights = [array(rng.normal(size=(8, 24)).astype(np.float32), "w"), array(rng.normal(size=24).astype(np.float32), "b"),
+               *(array(np.array(v, np.int64), k) for k, v in ints.items())]
+    value = lambda name, shape: onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, shape)
+    graph = onnx.helper.make_graph(nodes, "block", [value("x", ["batch_size", 12, 8])], [value("y", [1, 12, 8])], weights)
+    onnx.save(onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 11)], ir_version=6), path)
+    return path
+
+
+X = np.random.default_rng(4).normal(size=(1, 12, 8)).astype(np.float32)
+
+
+def test_the_file_made_for_core_ml_gives_the_published_files_own_numbers(tmp_path):
+    published = attention_block(tmp_path / "vit.onnx")
+    made = coreml_file(published)
+    own, other = (ort.InferenceSession(str(p), providers=["CPUExecutionProvider"]).run(None, {"x": X})[0]
+                  for p in (published, made))
+    assert made != published and np.array_equal(own, other)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([published.name, made.name])
+
+
+@pytest.mark.skipif("CoreMLExecutionProvider" not in ort.get_available_providers(), reason="Core ML is on a Mac only")
+def test_core_ml_takes_every_step_of_the_file_made_for_it_and_not_of_the_published_one(tmp_path):
+    published = attention_block(tmp_path / "vit.onnx")
+
+    def whole(path: Path) -> ort.InferenceSession:
+        options = ort.SessionOptions()
+        options.add_free_dimension_override_by_name("batch_size", 1)
+        options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")  # a step left to the processor raises
+        return ort.InferenceSession(str(path), options, providers=[
+            ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"})])
+
+    with pytest.raises(Exception, match="fallback"):
+        whole(published)
+    made = whole(coreml_file(published)).run(None, {"x": X})[0]
+    own = ort.InferenceSession(str(published), providers=["CPUExecutionProvider"]).run(None, {"x": X})[0]
+    assert made == pytest.approx(own, abs=1e-4)
+
+
+def test_a_gather_that_core_ml_takes_as_it_is_stays(tmp_path):
+    """Only a scalar Gather from a five-dimensional tensor is rewritten: the shape sums of a published file have others."""
+    model = onnx.load(attention_block(tmp_path / "vit.onnx"))
+    model.graph.node.append(onnx.helper.make_node("Gather", ["ot", "i0"], ["first"], axis=1))
+    after = without_scalar_gathers(model).graph.node
+    assert [list(n.input) for n in after if n.output[0] == "first"] == [["ot", "i0"]]
+    assert sum(n.op_type == "Squeeze" for n in after) == 3
 
 
 # -- the job ----------------------------------------------------------------------------------------

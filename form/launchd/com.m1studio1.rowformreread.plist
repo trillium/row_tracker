@@ -8,8 +8,6 @@
          re-read is running; a row being filmed makes it wait, so it can run all day. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/sbin/taskpolicy</string>
-        <string>-b</string>
         <string>/usr/bin/nice</string>
         <string>-n</string>
         <string>20</string>
@@ -36,8 +34,10 @@
     </dict>
     <key>StartInterval</key>
     <integer>1800</integer>
+    <!-- nice 20 alone keeps it behind everything else. Without Interactive launchd throttles it as well: beside a phone
+         check on m1studio1, RTMPose-x then took 40 ms a picture instead of 27, and 70 in the background band. -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
     <key>LowPriorityIO</key>
     <true/>
     <key>StandardOutPath</key>

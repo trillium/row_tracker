@@ -10,6 +10,7 @@ dependencies = [
     "aiohttp>=3.9",
     "av>=12",
     "rtmlib>=0.0.16",
+    "onnx>=1.17",
 ]
 
 [tool.uv]
