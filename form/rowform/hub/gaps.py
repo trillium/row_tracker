@@ -1,0 +1,193 @@
+"""Keeps a row's PM5 strokes whole on the hub: which strokes the bridge feed skipped, what to ask the bridge
+for again, and why a stroke the hub could not get is lost.
+
+The bridge sends each socket its messages through a short queue that drops the oldest message when full
+(`pm5_obs._offer`), so a stroke message can be pushed out by the status messages behind it when the bridge
+handles a backlog of PM5 frames in one go. It keeps its open piece's newest stroke messages and sends those
+numbered above N to a feed that opens with `?strokes_after=N`. So a stroke is missing when a later stroke of
+the same piece comes first, or when the PM5's own count, which the bridge's status messages carry, had run
+past the newest logged stroke by the time the PM5 left the piece. The hub then opens the feed again, asking
+from the first missing stroke. Strokes 1 and 2, which the bridge may never read at a row's start, are not
+counted: a piece's numbers run from the first stroke the hub logs.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from ..join.pm5 import PM5Stroke
+
+log = logging.getLogger("rowform.hub.gaps")
+
+BRIDGE_KEEPS = 30  # pm5_obs.STROKE_REPLAY: how many of its open piece's newest stroke messages the bridge sends again
+# Asks for one stroke before it counts as lost. The second covers a replay the bridge's queue pushed out too.
+ASKS = 2
+
+REFUSED = "the bridge did not send it again when asked: it never had the stroke, or no longer kept it"
+GONE = f"the bridge keeps only its piece's newest {BRIDGE_KEEPS} strokes to send again"
+NEXT_PIECE = "the bridge began the next piece before sending it again"
+ROW_ENDED = "the row ended before the hub could ask the bridge for it"
+
+
+def spans(numbers) -> str:
+    """Stroke numbers as runs: 165, 166, 167, 341 reads "165-167, 341"."""
+    runs: list[list[int]] = []
+    for n in sorted(numbers):
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    return ", ".join(str(r[0]) if len(r) == 1 else f"{r[0]}-{r[-1]}" for r in runs)
+
+
+def named(numbers) -> str:
+    """"stroke 341" or "strokes 165-167, 341"."""
+    numbers = list(numbers)
+    return ("stroke " if len(numbers) == 1 else "strokes ") + spans(numbers)
+
+
+class StrokeGaps:
+    """The newest piece's stroke numbers as one stroke log has them. `took` and `heard` follow the stroke
+    messages, `counted` the PM5's count, `params` is what a new feed connection asks the bridge for, and
+    `wants_replay` says once when the feed should open again for it."""
+
+    def __init__(self, name: str):
+        self.name = name  # the stroke log's file, for the hub's log lines
+        self.session: int | None = None  # the bridge's id of the newest piece, once a message has carried it
+        self.newest: int | None = None  # the highest stroke of that piece logged
+        self.missing: dict[int, int] = {}  # stroke -> times a replay has come without it
+        self.lost: dict[int, str] = {}  # stroke of this piece -> why the hub could not get it
+        self.recovered: list[int] = []
+        self._ended: list[tuple[list[int], str]] = []  # earlier pieces' lost strokes, for the row's summary
+        self._pm5_count: int | None = None
+        # The last ask: the highest stroke it is answered by (the newest logged then, or a later one it asked for), and
+        # the strokes it asked for.
+        self._asked: tuple[int, frozenset[int]] | None = None
+        self._ever_asked: set[int] = set()
+        self._want = False
+
+    def took(self, stroke: PM5Stroke, quiet: bool = False) -> None:
+        """A stroke message the log has just kept: each stroke once. `quiet` for a reopened log's own lines."""
+        n = stroke.stroke
+        if self.newest is None or self._new_piece(stroke):
+            self._end_piece()
+            self.session, self.newest = stroke.session, n
+            return
+        if stroke.session is not None:
+            self.session = stroke.session
+        if n in self.missing or n in self.lost:
+            self.missing.pop(n, None)
+            self.lost.pop(n, None)
+            self.recovered.append(n)
+            if not quiet:
+                log.info("%s: stroke %d came when the bridge was asked again", self.name, n)
+        elif skipped := [k for k in range(self.newest + 1, n) if k not in self.missing and k not in self.lost]:
+            for k in skipped:
+                self.missing[k] = 0
+            self._want = True
+            if not quiet:
+                log.warning("%s: %s did not come on the bridge feed (stroke %d came next); asking the bridge to "
+                            "send again", self.name, named(skipped), n)
+        self.newest = max(self.newest, n)
+
+    def heard(self, stroke: PM5Stroke) -> None:
+        """Any stroke message, kept or already logged. The bridge sends a replay oldest first and ahead of its live
+        messages, so one numbered at or past both the newest stroke logged at the last ask and every stroke it asked
+        for comes after all that replay held."""
+        if self._asked is None or not self._same_piece(stroke) or stroke.stroke < self._asked[0]:
+            return
+        asked, self._asked = self._asked[1], None
+        for k in asked & self.missing.keys():
+            self.missing[k] += 1
+        self._prune()
+        if self.missing:
+            self._want = True
+
+    def counted(self, count: int | None) -> None:
+        """The PM5's own count as the bridge's status messages carry it; None once the PM5 has left the piece."""
+        if self.newest is None:
+            return
+        if count is not None and count >= self.newest:
+            self._pm5_count = count
+            return
+        # The PM5 let go, or its count started over for a new piece: every stroke it counted is sent by now.
+        pm5, self._pm5_count = self._pm5_count, None
+        if pm5 is None or pm5 <= self.newest:
+            return
+        due = [k for k in range(self.newest + 1, pm5 + 1) if k not in self.missing and k not in self.lost]
+        if due:
+            for k in due:
+                self.missing[k] = 0
+            self._want = True
+            log.warning("%s: the PM5 counted to stroke %d, but the bridge feed brought them only to %d; asking the "
+                        "bridge for %s", self.name, pm5, self.newest, named(due))
+
+    def params(self) -> dict:
+        """What a new feed connection asks the bridge for: from the first missing stroke, else after the newest."""
+        if self.newest is None:
+            return {}
+        self._want = False  # this connection asks for every stroke still missing
+        self._prune()
+        if not self.missing:
+            self._asked = None
+            return {"strokes_after": str(self.newest)}
+        self._asked = (max(self.newest, *self.missing), frozenset(self.missing))
+        self._ever_asked.update(self.missing)
+        return {"strokes_after": str(min(self.missing) - 1)}
+
+    def wants_replay(self) -> bool:
+        """True once each time the feed should open again for strokes still missing and still kept by the bridge."""
+        want, self._want = self._want, False
+        if want:
+            self._prune()
+        return want and bool(self.missing)
+
+    def close(self) -> None:
+        """The row is over: logs every stroke it never got, with the reason, and the ones asking brought."""
+        for k in list(self.missing):
+            self._lose([k], REFUSED if k in self._ever_asked else ROW_ENDED, quiet=True)
+        lost = self._ended + self._by_reason()
+        if self.recovered:
+            log.info("%s: %d strokes the feed skipped came when the bridge was asked again (%s)", self.name,
+                     len(self.recovered), spans(self.recovered))
+        if lost:
+            log.warning("%s misses %d of the PM5's strokes: %s", self.name, sum(len(s) for s, _ in lost),
+                        "; ".join(f"{spans(s)}: {reason}" for s, reason in lost))
+
+    def _same_piece(self, stroke: PM5Stroke) -> bool:
+        return stroke.session is None or self.session is None or stroke.session == self.session
+
+    def _new_piece(self, stroke: PM5Stroke) -> bool:
+        if stroke.session is not None and self.session is not None:
+            return stroke.session != self.session
+        # The first messages of a piece can come before the bridge has its id: a count that starts over tells.
+        return stroke.stroke <= self.newest and stroke.stroke not in self.missing and stroke.stroke not in self.lost
+
+    def _prune(self) -> None:
+        refused = [k for k, asks in self.missing.items() if asks >= ASKS]
+        gone = [k for k in self.missing if k not in refused and self.newest - k >= BRIDGE_KEEPS]
+        self._lose(refused, REFUSED)
+        self._lose(gone, GONE)
+
+    def _lose(self, strokes: list[int], reason: str, quiet: bool = False) -> None:
+        if not strokes:
+            return
+        for k in strokes:
+            self.missing.pop(k, None)
+            self.lost[k] = reason
+        if not quiet:
+            log.warning("%s: %s %s lost: %s", self.name, named(strokes), "is" if len(strokes) == 1 else "are", reason)
+
+    def _end_piece(self) -> None:
+        if self.newest is not None:
+            tail = range(self.newest + 1, self._pm5_count + 1) if self._pm5_count is not None else range(0)
+            self._lose(sorted(set(self.missing) | {k for k in tail if k not in self.lost}), NEXT_PIECE)
+            self._ended += self._by_reason()
+        self.missing, self.lost, self._asked, self._pm5_count = {}, {}, None, None
+        self._ever_asked = set()
+
+    def _by_reason(self) -> list[tuple[list[int], str]]:
+        reasons: dict[str, list[int]] = {}
+        for k, reason in sorted(self.lost.items()):
+            reasons.setdefault(reason, []).append(k)
+        return [(strokes, reason) for reason, strokes in reasons.items()]

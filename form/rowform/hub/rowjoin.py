@@ -15,6 +15,7 @@ from ..join.pm5 import PM5Stroke, read_strokes
 from ..join.session import JoinedSession, join_row, read_posture, save
 from ..track import PoseTrack, read_csv
 from ..tri.calibrate import Rig
+from .gaps import StrokeGaps, named
 from .spool import Paths, stamp
 
 log = logging.getLogger("rowform.hub.rowjoin")
@@ -24,22 +25,30 @@ ROWS_FILE = Path(__file__).resolve().parents[3] / "rows.txt"
 
 class StrokeLog:
     """The bridge's stroke messages of one row, one JSON line each, beside the row's pose tracks. A restarted
-    hub opens the same file again, and each stroke stays in it once."""
+    hub opens the same file again, and each stroke stays in it once. A stroke the bridge sends again after the
+    feed skipped it is added when it comes, so the lines are in the order they came, not by stroke."""
 
     def __init__(self, sessions_dir: Path, started_ms: float):
         self.path = sessions_dir / f"{stamp(started_ms)}-hub-pm5.strokes.jsonl"
         logged = read_strokes(self.path) if self.path.exists() else []
         self._seen = {(s.session, s.stroke) for s in logged}
         self._count = len(logged)
-        self.last_stroke = logged[-1].stroke if logged else None
+        self.gaps = StrokeGaps(self.path.name)
+        for stroke in logged:
+            self.gaps.took(stroke, quiet=True)
+        if self.gaps.missing:
+            log.info("%s: the reopened log misses %s; asking the bridge for them", self.path.name,
+                     named(self.gaps.missing))
+
+    @property
+    def last_stroke(self) -> int | None:
+        return self.gaps.newest
 
     def add(self, msg: dict) -> None:
         stroke = PM5Stroke.from_message(msg)
-        if stroke is not None:
-            if (stroke.session, stroke.stroke) in self._seen:
-                return
-            self._seen.add((stroke.session, stroke.stroke))
-            self.last_stroke = stroke.stroke
+        if stroke is not None and (stroke.session, stroke.stroke) in self._seen:
+            self.gaps.heard(stroke)
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a+b") as f:
             # A stop can leave half a line; the next message starts on a line of its own.
@@ -47,6 +56,14 @@ class StrokeLog:
                 f.write(b"\n")
             f.write((json.dumps(msg) + "\n").encode())
         self._count += 1
+        if stroke is not None:
+            self._seen.add((stroke.session, stroke.stroke))
+            self.gaps.took(stroke)
+            self.gaps.heard(stroke)
+
+    def close(self) -> None:
+        """The row is over: its log names in the hub's log every stroke it misses, and why."""
+        self.gaps.close()
 
     def messages(self) -> list[dict]:
         out = []

@@ -250,8 +250,11 @@ class Hub:
 
     def feed_params(self) -> dict:
         """What the hub asks of the bridge's feed: the strokes of this row it has not logged."""
-        last = self._stroke_log.last_stroke if self._stroke_log is not None else None
-        return {} if last is None else {"strokes_after": str(last)}
+        return self._stroke_log.gaps.params() if self._stroke_log is not None else {}
+
+    def wants_replay(self) -> bool:
+        """Whether the bridge feed should open again now, to ask for strokes of this row it skipped."""
+        return self._stroke_log is not None and self._stroke_log.gaps.wants_replay()
 
     def _queue_join(self, job: JoinJob) -> None:
         for meta_path in job.metas.values():  # noted on disk, so a restart before the join still joins the row
@@ -265,11 +268,18 @@ class Hub:
             self._stroke_log.add(msg)
         self.live.add_stroke(msg)
 
+    def on_count(self, count: int | None) -> None:
+        """The PM5's own stroke count, from the bridge's status messages: what the row's stroke log should reach."""
+        if self._stroke_log is not None:
+            self._stroke_log.gaps.counted(count)
+
     async def close_recordings(self) -> None:
         recs, self.recordings = list(self.recordings.values()), {}
         # Taken with the recordings, before any await: a PM5 that reconnects while a recording finishes
         # opens the next row's log, which this row must not clear.
         stroke_log, self._stroke_log = self._stroke_log, None
+        if stroke_log is not None:
+            stroke_log.close()
         loop = asyncio.get_running_loop()
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
                       rig=self.live.rig)
@@ -962,6 +972,14 @@ def renew_cert(dns_name: str) -> None:
     os.chmod(key, 0o600)
 
 
+def watch_bridge(hub: Hub, bridge_url: str) -> BridgeWatcher:
+    """The hub's bridge feed as serve() runs it: the PM5's link, strokes and count in, live poses out."""
+    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate, on_stroke=hub.on_stroke, on_count=hub.on_count,
+                            params=hub.feed_params, replay=hub.wants_replay, shown=hub.rowing())
+    hub.pose_out = watcher.send_latest
+    return watcher
+
+
 async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only: bool) -> None:
     stop = asyncio.Event()  # launchd stops the hub with SIGTERM, mid-row included
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
@@ -999,9 +1017,7 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
             log.error("cannot fetch the side view's pose model: %s", exc)
 
     asyncio.get_running_loop().run_in_executor(None, fetch_models)
-    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate, on_stroke=hub.on_stroke, params=hub.feed_params,
-                            shown=hub.rowing())
-    hub.pose_out = watcher.send_latest
+    watcher = watch_bridge(hub, bridge_url)
     await watcher.start()
     reloaded = time.monotonic()
     try:
