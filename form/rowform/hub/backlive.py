@@ -1,13 +1,13 @@
 """The back's curve live, from both cameras, in a process of its own beside the hub's pose reader.
 
-Neither live pose model gives the spine: the side view's RTMPose stops at the hips and shoulders, and the
-45-degree view's page reads MediaPipe. So this process decodes both views' pictures again and, BACK_HZ times
-a second, reads SpinePose (rowform.spine) on the newest side picture and the 45-degree picture taken at the
-same instant, then hands both pictures' points to the hub. The hub lays the pairs into 3D through the row's
-rig (rowform.tri.angles.triangulate_points), reads the back's bend (rowform.spine.back_bend_3d), finds each
-catch from the hands' travel, and asks rowform.backwatch whether the reading is trusted and the catch rounded.
-Without a rig there is no 3D, so no picture is sent here and nothing is read: one camera's picture from 45
-degrees shortens the back's side plane and would read a bend that is not there.
+Neither live pose model gives the spine: both views' RTMPose stops at the hips and shoulders. So this process
+decodes both views' pictures again and, BACK_HZ times a second, reads SpinePose (rowform.spine) on the newest
+side picture and the 45-degree picture taken at the same instant, then hands both pictures' points to the hub.
+The hub lays the pairs into 3D through the row's rig (rowform.tri.angles.triangulate_points), reads the back's
+bend (rowform.spine.back_bend_3d), finds each catch from the hands' travel, and asks rowform.backwatch whether
+the reading is trusted and the catch rounded.
+Until the hub has placed the cameras (LiveJoin.rig) there is no 3D, so no picture is sent here and nothing is
+read: one camera's picture from 45 degrees shortens the back's side plane and reads its bend several degrees off.
 
 The hub's own pose reading must not slow down for this (`row form hub`'s live side view). Here every
 picture is decoded, as H.264 needs, but SpinePose reads at most BACK_HZ pairs a second, newest first,
@@ -36,7 +36,8 @@ import numpy as np
 from .. import spine
 from ..backwatch import STEADY, BackWatch, CatchCheck
 from ..strokes import MIN_DRIVE_CM, REVERSAL_CM, turning_points
-from ..tri.angles import MAX_EPI_PX, triangulate_points
+from ..tri.angles import triangulate_points
+from ..tri.calibrate import MAX_MISS_PX
 from .protocol import H264_DELTA, Frame
 from .video import FrameDecoder
 
@@ -110,7 +111,8 @@ def back_worker(inq, outq, gpu: bool = GPU, threads: int = 2) -> None:
         read_at = time.monotonic()
         (ts, side_img), (tf, front_img) = pair
         last_side = ts
-        side_pts, front_pts = readers["side"].process(ts / 1000.0, side_img), readers["front45"].process(tf / 1000.0, front_img)
+        side_pts = readers["side"].process(ts / 1000.0, side_img)
+        front_pts = readers["front45"].process(tf / 1000.0, front_img)
         ms = (time.monotonic() - read_at) * 1000.0
         if side_pts is None or front_pts is None:
             outq.put(("unseen", ts, ms))
@@ -120,14 +122,16 @@ def back_worker(inq, outq, gpu: bool = GPU, threads: int = 2) -> None:
 
 def points_3d(rig, side_xy: np.ndarray, side_score: np.ndarray, front_xy: np.ndarray,
               front_score: np.ndarray) -> dict[str, np.ndarray]:
-    """The points both views read surely (spine.MIN_SCORE) and whose rays meet (MAX_EPI_PX), by name, (3,) in
+    """The points both views read surely (spine.MIN_SCORE) and whose lines of sight meet, by name, (3,) in
     the side camera's frame."""
     sure = (side_score >= spine.MIN_SCORE) & (front_score >= spine.MIN_SCORE)
     a = np.where(sure[:, None], side_xy, np.nan)
     b = np.where(sure[:, None], front_xy, np.nan)
     xyz, miss = triangulate_points(rig, a, b)
     with np.errstate(invalid="ignore"):
-        good = np.isfinite(xyz).all(1) & (miss <= MAX_EPI_PX)
+        # A point missing by more than the worst placing of the cameras the hub keeps misses at its median is a
+        # wrong sighting in one view, not the rig's own error.
+        good = np.isfinite(xyz).all(1) & (miss <= MAX_MISS_PX)
     return {name: xyz[i] for i, name in enumerate(spine.POINT_NAMES) if good[i]}
 
 
@@ -135,9 +139,9 @@ class CatchFinder:
     """The catches in a live run of readings, with the back's reading at each.
 
     As rowform.kinematics measures the handle from the side view: how far the hands are from the feet along
-    the rail, least at the catch and most at the finish. A rig has no floor, so the rail is the line the pelvis
-    slides along (the main direction of its last SIGNAL_S), and the feet, which stay on the footplate, are one
-    place: their median. A catch is a turning point of that travel nearest the feet
+    the rail, least at the catch and most at the finish. The rail is the line the pelvis slides along (the main
+    direction of its last SIGNAL_S), read from the points alone, and the feet, which stay on the footplate, are
+    one place: their median. A catch is a turning point of that travel nearest the feet
     (rowform.strokes.turning_points), counted once the drive after it has gone MIN_DRIVE_CM, in centimetres of
     the rig's own scale (the rower's torso as the ruler, near enough for those thresholds). Its reading is the
     median of the back's within CATCH_WINDOW_S of it, or None where none was read."""

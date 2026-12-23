@@ -14,17 +14,16 @@ import pytest
 from conftest import FIXTURES
 from rowform import spine
 from rowform.backwatch import LEARNING
-from rowform.hub.backlive import FRESH_S, PAIR_MS, BackLive, CatchFinder, newest_pair
+from rowform.hub.backlive import FRESH_S, PAIR_MS, BackLive, CatchFinder, newest_pair, points_3d
+from rowform.hub.body3d import live_body
 from rowform.hub.protocol import H264_DELTA, H264_KEY, Frame
 from rowform.kinematics import compute
 from rowform.strokes import segment
-from rowform.hub.body3d import live_body
 from rowform.track import JOINT_NAMES, read_csv
-from rowfixtures import T0 as T0_NAVY, navy_row
-from spinefixtures import navy_in_3d
+from spinefixtures import bends, navy_in_3d, navy_on_the_rail
 from test_hub_body3d import filming_hub, last_seconds, stop
 from test_hub_server import until
-from tririg import body_tracks, make_rig
+from tririg import FRONT_LEFT, FRONT_RIGHT, H, SQUARE, W, film, middle_of, rower, true_rig
 
 T0 = 1_766_000_000.0  # the hub's clock, epoch seconds, where the clip starts
 
@@ -102,20 +101,27 @@ def test_no_reading_process_starts_without_a_rig_or_before_a_keyframe(tmp_path, 
 async def test_the_3d_body_carries_the_spine_of_its_own_moment_and_the_back_now(tmp_path):
     # The captain: "I want that monitoring to render in the 3D render thing". The body the hub sends up its bridge
     # feed (rowform.hub.body3d) carries the back reading of the same moment as nine points in the body's own axes,
-    # so the page draws the back's line over the body, and the back's bend now beside it.
-    navy = navy_row()
-    side, front, truth = body_tracks(navy, 135.0, noise_px=1.0)
-    rig = make_rig(135.0)
-    body = live_body(rig, last_seconds(side), last_seconds(front), 0.0)
-    moment = truth[np.searchsorted(side.t, body.t - T0_NAVY)]
-    joint = {n: moment[JOINT_NAMES.index(n)] for n in spine.POINT_NAMES if n in JOINT_NAMES}
+    # so the page draws the back's line over the body, and the back's bend now beside it. The body and both
+    # laptops are tririg's, filmed as test_hub_body3d's hub films them.
+    body = rower()
+    rig = true_rig(body, FRONT_RIGHT, FRONT_LEFT)
+    side = film(body, FRONT_RIGHT, "side", noise_px=1.0)
+    drawn = live_body(rig, last_seconds(side), last_seconds(film(body, FRONT_LEFT, "front45", noise_px=1.0, seed=2)),
+                      0.0)
+    moment = body[int(np.searchsorted(side.t, drawn.t - float(side.meta["t0"])))]
+    R, C = FRONT_RIGHT.pose(middle_of(body))  # the back reading's points are in the side camera's frame
+    joint = {n: (moment[JOINT_NAMES.index(n)] - C) @ R.T for n in spine.POINT_NAMES
+             if n in JOINT_NAMES and np.isfinite(moment[JOINT_NAMES.index(n)]).all()}
     pelvis = (joint["left_hip"] + joint["right_hip"]) / 2
     neck = (joint["left_shoulder"] + joint["right_shoulder"]) / 2
-    # The spine as a straight line from the body's own pelvis to its neck, and on toward the nose.
-    chain = [pelvis + (neck - pelvis) * k / 6 for k in range(7)] + [neck + (joint["nose"] - neck) * k / 3 for k in (1, 2)]
-    hub, bridge, watcher, got, _ = await filming_hub(tmp_path, navy, rig)
-    hub.back = BackLive(tmp_path, body.t * 1000.0, worker=None, clock=lambda: body.t)
-    hub.back.add(body.t, {**joint, **dict(zip(spine.SPINE_NAMES, chain))})
+    # The spine as a straight line from the body's own pelvis to its neck, and on above it to the top of the neck.
+    chain = [pelvis + (neck - pelvis) * k / 6 for k in range(len(spine.SPINE_NAMES))]
+    reading = {**joint, **dict(zip(spine.SPINE_NAMES, chain))}
+    hub, bridge, watcher, got, _ = await filming_hub(tmp_path, body, rig)
+    # The body is drawn a few tenths of a second late: the back has been read since, 0.3 s on and 20 cm away.
+    hub.back = BackLive(tmp_path, drawn.t * 1000.0, worker=None, clock=lambda: drawn.t + 0.3)
+    hub.back.add(drawn.t, reading)
+    hub.back.add(drawn.t + 0.3, {n: p + [0.0, 0.2, 0.0] for n, p in reading.items()})
     await until(lambda: any("spine" in m for m in got if m["type"] == "body3d"))
     msg = next(m for m in got if m["type"] == "body3d" and "spine" in m)
     pts = msg["pts"]
@@ -126,3 +132,31 @@ async def test_the_3d_body_carries_the_spine_of_its_own_moment_and_the_back_now(
     assert np.linalg.norm(np.asarray(msg["spine"][6]) - shoulders) < 0.03
     assert msg["back"] == hub.back.now() and set(msg["back"]) == {"deg", "trusted", "warn"}
     await stop(hub, bridge, watcher)
+
+
+def filmed(points: np.ndarray, laptop, noise_px: float, seed: int) -> np.ndarray:
+    """(N, P, 2) pixels: where the laptop's camera sees each point, as tririg's laptops film a rower."""
+    R, C = laptop.pose(middle_of(points))
+    p = (points - C) @ R.T
+    xy = p[..., :2] / p[..., 2:] * laptop.K[0, 0] + [W / 2, H / 2]
+    return xy + np.random.default_rng(seed).normal(0, noise_px, xy.shape)
+
+
+@pytest.mark.parametrize("side_camera", [SQUARE, FRONT_RIGHT], ids=["square-and-front-left", "both-at-45-degrees"])
+def test_two_angled_cameras_read_the_back_a_square_side_camera_reads(side_camera):
+    # The brief: "Both cameras may move to 45 degrees (row_tracker-66), and the current method needs a square side
+    # view." The Navy demonstration stroke's real SpinePose points stand in space as the rower's side plane; two of
+    # tririg's laptops film them, the rig's triangulation lays them back into 3D, and each picture's bend must be
+    # the one the square side picture itself reads (spinefixtures.bends).
+    clip = navy_on_the_rail("navy-demo-stroke")
+    _, square = bends("navy-spinepose.json", "navy-demo-stroke")
+    points = np.array([[pts.get(n, np.full(3, np.nan)) for n in spine.POINT_NAMES] for _, pts in clip])
+    rig = true_rig(points, side_camera, FRONT_LEFT)
+    side_xy, front_xy = filmed(points, side_camera, 0.5, 1), filmed(points, FRONT_LEFT, 0.5, 2)
+    sure = np.full(len(spine.POINT_NAMES), 0.9)
+    got = np.array([np.nan if (b := spine.back_bend_3d(points_3d(rig, s, sure, f, sure))) is None else b
+                    for s, f in zip(side_xy, front_xy)])
+    read = np.isfinite(square)
+    assert read.mean() > 0.9 and np.array_equal(np.isfinite(got), read)
+    assert np.median(np.abs(got[read] - square[read])) < 1.0  # degrees
+    assert np.max(np.abs(got[read] - square[read])) < 3.0

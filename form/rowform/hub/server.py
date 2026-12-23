@@ -746,7 +746,9 @@ class Hub:
         self._pose_out_at[view] = now
         message = {"type": "pose", "view": view, "w": width, "h": height, "pts": pts}
         if look and "posture" in look:
-            message["posture"] = {**look["posture"], "back": self.back.now() if self.back is not None else None}
+            # A side camera turned from square sends no hinge (Recording.look), but the back is read from both.
+            message["posture"] = {**(look["posture"] or {"hinge": None}),
+                                  "back": self.back.now() if self.back is not None else None}
         self.pose_out(view, message)
 
     def accept_frame(self, client: Client, data: bytes) -> None:

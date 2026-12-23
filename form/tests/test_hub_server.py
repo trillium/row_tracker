@@ -486,7 +486,10 @@ async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub
     await bridge.close()
 
 
-async def test_the_side_poses_posture_carries_the_live_back_reading_up_the_bridge_feed(client, hub):
+# The side camera square to the rower, and turned 45 degrees, where the flat hinge is left out (Recording.look) but the
+# back, read from both cameras, still holds.
+@pytest.mark.parametrize("posture, hinge", [({"hinge": 31.0}, 31.0), (None, None)], ids=["square", "turned"])
+async def test_the_side_poses_posture_carries_the_live_back_reading_up_the_bridge_feed(client, hub, posture, hinge):
     """The captain: "I want that reading and I want that monitoring to render". While a row is filmed the side
     view's posture on the bridge feed carries the back's curve now, and whether it is trusted and warning
     (rowform.hub.backlive), beside the hinge; /api/status shows how the back is read."""
@@ -504,10 +507,10 @@ async def test_the_side_poses_posture_carries_the_live_back_reading_up_the_bridg
     for t, pts in clip:  # a stroke's readings, the last of them just now
         hub.back.add(now - clip[-1][0] + t, pts)
     (rec,) = FakeRecording.made
-    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, {"hint": None, "posture": {"hinge": 31.0}})
+    rec.on_pose({"nose": [0.5, 0.25]}, rec.fed[0].capture_ms, {"hint": None, "posture": posture})
     await until(lambda: got)
     back = got[0]["posture"]["back"]
-    assert got[0]["posture"]["hinge"] == 31.0 and set(back) == {"deg", "trusted", "warn"}
+    assert got[0]["posture"]["hinge"] == hinge and set(back) == {"deg", "trusted", "warn"}
     assert isinstance(back["deg"], float) and back["trusted"] is False and back["warn"] is False
     status = (await (await client.get("/api/status")).json())["back"]
     assert status["rig"] is False and status["running"] is False and status["now"] == back

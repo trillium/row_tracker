@@ -29,19 +29,25 @@ def bends(fixture: str, clip: str) -> tuple[np.ndarray, np.ndarray]:
     return seconds, np.array([np.nan if (b := spine.back_bend_2d(p)) is None else b for p in sure])
 
 
-def navy_in_3d(clip: str) -> list[tuple[float, dict[str, np.ndarray]]]:
-    """A Navy clip's side-camera readings as points in space, as two cameras through a rig would give them: the
-    picture is the rower's side plane, the left and right points stand HALF_WIDTH_M either side of it, all in
-    metres with the torso as the ruler, then turned and moved as a rig's first camera might see them."""
+def navy_on_the_rail(clip: str) -> list[tuple[float, dict[str, np.ndarray]]]:
+    """A Navy clip's side-camera readings as points in space, the picture taken as the rower's side plane: metres
+    (the torso as the ruler, as a rig worked out from the body has) forward along the picture, up, and to one side,
+    the left and right points HALF_WIDTH_M either side of the plane."""
     seconds, _, sure = pictures("navy-spinepose.json", clip)
     first = next(p for p in sure if "hip" in p and "neck" in p)
     scale = TORSO_M / float(np.linalg.norm(first["neck"] - first["hip"]))
-    turned, _ = np.linalg.qr(np.random.default_rng(11).normal(size=(3, 3)))
     out = []
     for t, pts in zip(seconds, sure):
         space = {}
         for name, (x, y) in pts.items():
             depth = HALF_WIDTH_M if name.startswith("left_") else -HALF_WIDTH_M if name.startswith("right_") else 0.0
-            space[name] = turned @ np.array([x * scale, y * scale, depth]) + [0.4, -0.2, 2.5]
+            space[name] = np.array([x * scale, -y * scale, depth])
         out.append((float(t), space))
     return out
+
+
+def navy_in_3d(clip: str) -> list[tuple[float, dict[str, np.ndarray]]]:
+    """The same points as two cameras through a rig would give them: turned and moved as the rig's side camera
+    might see them."""
+    turned, _ = np.linalg.qr(np.random.default_rng(11).normal(size=(3, 3)))
+    return [(t, {n: turned @ p + [0.4, -0.2, 2.5] for n, p in pts.items()}) for t, pts in navy_on_the_rail(clip)]

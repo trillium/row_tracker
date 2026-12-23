@@ -432,8 +432,9 @@ row form reread              # read kept rows again with the slow models (overni
   live model's head points can put it up to 12° elsewhere at a catch; and no
   flat back curve, which needs MediaPipe's body mask, read only in the re-score
   (the live back curve below is read in 3D instead).
-- **Live back curve.** While a rig fits the two cameras, the hub reads the
-  back's curve from both views in 3D and warns when the back rounds at the catch
+- **Live back curve.** Once the hub has placed the two cameras (The side view
+  from two cameras below), it reads the back's curve from both views in 3D,
+  wherever the laptops stand, and warns when the back rounds at the catch
   (`rowform.hub.backlive`, `rowform.spine`, `rowform.backwatch`). Neither live
   pose model gives the spine, so a process of its own decodes both views' frames
   again and, at most 10 times a second (`BACK_HZ`), reads
@@ -443,15 +444,19 @@ row form reread              # read kept rows again with the slow models (overni
   and nine along the spine and neck. Its weights are published under CC BY-NC
   4.0 (non-commercial use only), fetched once into the model cache and checked
   against a pinned SHA-256.
-  - *Measure.* The hub lays both pictures' points into 3D through the rig,
-    leaving out a point either view scores under 0.3 or whose two rays miss by
-    over 12 px. The bend is the angle between straight lines through the lower
+  - *Measure.* The hub lays both pictures' points into 3D through the placing
+    (`rowform.tri.angles.triangulate_points`), leaving out a point either view
+    scores under 0.3 or whose two lines of sight miss by more than a placing may
+    miss by at its median (15 px). The bend is the angle between straight lines through the lower
     four and the upper four of the back's seven points (pelvis to the base of
     the neck), seen along the line between the hips and shoulders: + rounded,
-    - arched, 0 flat. An angle needs no scale, so a rig learned from the
-    rower's joints serves as well as a measured one. Without a rig there is no
-    reading and no process: one camera 45 degrees off the rower's side
-    foreshortens the back and reads a bend that is not there.
+    - arched, 0 flat. An angle needs no scale, so the placing's own ruler, the
+    rower's torso, serves. Until the cameras are placed there is no reading and
+    no process: a picture from 45 degrees foreshortens the back. With the Navy
+    stroke's SpinePose points filmed by two virtual laptops at 45 degrees, the
+    bend through both came within 0.5 degrees of the square side picture's at
+    the median and 2.4 at most; the one 45-degree picture alone read it up to 7
+    degrees off.
   - *Catches.* The hands' distance from the feet along the line the pelvis
     slides on, with the strokes' own 30 cm turn and 65 cm drive (How it works
     below). A catch's reading is the median within 0.15 s of it.
@@ -471,10 +476,10 @@ row form reread              # read kept rows again with the slow models (overni
     stroke. A catch that never reads steady never warns; the record below
     holds what a real row reads, for setting these.
   - *Pose rate.* The process runs at a lower priority (nice 10) on the GPU
-    through Core ML, about 20 ms a pair. On an 8-core Apple M2 fed the Navy video
-    at 1280x720 and 30 fps, the side view's RTMPose read 30.0 pictures a second
-    in about 10 ms with it and without it, and 29.5-30.0 with it beside eight
-    busy processes (29.9 without); the back read 8-8.5 pairs a second.
+    through Core ML, about 21 ms a pair. On an 8-core Apple M2 fed the Navy video
+    at 1280x720 and 30 fps, both views' RTMPose read 30.0 pictures a second in
+    about 10 ms with it and without it, and 29.9-30.0 in 10-11 ms beside four
+    busy processes, with it or without it; the back read 8-8.5 pairs a second.
   - *Status and record.* `/api/status` has `back`: whether there is a rig and a
     process, pairs read a second, `unseen` (pairs where a view found nobody),
     `model_ms`, `dropped` frames, any `error`, the reading `now` and the last
@@ -751,8 +756,9 @@ How it works, and what it leans on:
   why). `/api/status` has the same under `rig`.
 - **Rule 11, the hip** (shoulder-hip-knee, at most 70 degrees at the catch and at least 100 at the finish), is judged
   wherever the cameras were placed. Its numbers are a starting point, like those of rules 8-10.
-- **What a turned side camera cannot give:** the back's curve, the neck and the back check's moments are read from the
-  side picture's own outline and need it square.
+- **What a turned side camera cannot give:** each stroke's back curve, the neck and the back check's moments are read
+  from the side picture's own outline and need it square. The live back curve (Camera hub above) is read from both
+  cameras and holds at any angle.
 
 On a simulated rower filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
 come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
