@@ -197,7 +197,7 @@ each frame on the same clock, so the two line up without an offset.
 row form hub                 # run the hub (launchd keeps it running)
 row form hub cert            # renew the tailnet certificate (a weekly launchd job)
 row form hub rescore FILE    # re-score one stream by hand (the hub does this itself)
-row form export TARGET       # copy a stream into an MP4 by hand (the hub does this itself, unless --keep compressed)
+row form export TARGET       # copy a stream into an MP4 by hand (the hub does this itself)
 row form keep TARGET         # copy a stream into a small checked HEVC MP4 by hand, leaving the spool
 ```
 
@@ -365,28 +365,31 @@ row form keep TARGET         # copy a stream into a small checked HEVC MP4 by ha
     camera, the kept copy about 1.8 (side) and 4.6 (front-left) at the same 1280x720 and pace. After a
     row's re-score and join the hub starts one `row form hub keep` process per view, one at a time,
     under `taskpolicy -b` and `nice -n 20`; it waits while any `.spool/*.json` reads `recording`
-    (and pauses mid-copy if a row starts). It decodes on VideoToolbox (the software decoder if that
+    (and stops to wait again, at least every 100 pictures of each pass, if a row starts). It decodes on VideoToolbox (the software decoder if that
     fails), encodes `hevc_videotoolbox` at constant quality 55 (`hvc1`, a keyframe every 10 s;
     PyAV applies the quality only through the QSCALE flag and `global_quality`, never `q:v`), then
     decodes the copy: its picture count, every stamp and each picture's moment must be the spool's.
     Only then are `.mp4` and stamps renamed into place, the stream's meta (state `kept`, bytes,
     settings) moved beside them as `<name>.json` and the spool deleted. A copy that fails leaves the
     spool and meta, with `keep_error` in the meta; the next hub start tries again, and a restart
-    mid-copy drops the `.part` files and copies it again. The kept copy is the row's video: the
-    hub makes no raw MP4 of its own in this mode. Footage that was already kept raw (`row form
-    export`) stays as it is.
+    mid-copy drops the `.part` files and copies it again. The hub still copies each stream into its
+    raw MP4 right after the row (the export below), so a video is there within a minute;
+    the keep job starts once that export is done and replaces the raw `<name>.mp4` and its stamps with
+    the checked small copy, so a raw export of the same name does not survive it.
   - **Reading it.** `rowform.hub.video.pictures(path)` gives `(hub ms, BGR picture)` from a spool or
     a kept video (its stamps file gives the times), so `row form hub rescore sessions/video/<name>.json`
     re-scores a kept row with a newer model, and the posture and moments steps read it too.
     `row form keep TARGET [--out DIR]` copies a spool, its `.json` or a folder of them by hand and
     leaves them; it is how rows held outside the hub (Dec 21 and 22) join the archive.
   - **Free space.** Below 50 GB free the hub deletes kept videos, the oldest row first (their
-    meta then says `video_deleted`), before and after each copy. It never deletes a spool, track,
-    posture, moments or joined session, so an old row loses its pictures and keeps its numbers.
-    `/api/status` has a `video` block (kept rows and bytes, streams waiting, failed copies with
-    why, free and floor GB), and `row health`'s camera hub line names a failed copy or free space
-    under the floor with nothing left to delete.
-  - **`--keep none | week | all`.** The hub runs `row form export` itself once a row is
+    meta then says `video_deleted`), at start and before and after each copy. It never deletes a
+    spool, track, posture, moments or joined session, and never the newest row's videos, so an old
+    row loses its pictures and keeps its numbers. `/api/status` has a `video` block (kept rows,
+    bytes and the oldest, streams waiting, failed copies with why, videos deleted for space and
+    when, free and floor GB), and `row health`'s camera hub line names a failed copy, free space
+    under the floor (broken only when no older kept video is left to delete) and videos deleted
+    for space in the last week.
+  - **The export (every `--keep`).** The hub runs `row form export` itself once a row is
     over, before its re-scores: one job at a time (the export, re-scores and the join take turns),
     under `taskpolicy -b` and `nice -n 20`, and never while the cameras film. A row that starts
     mid-export stops it, and the export starts again once that row is over. The camera's pictures

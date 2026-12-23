@@ -684,21 +684,32 @@ def check_hub(r, names):
     return OK, f"up, {'filming' if status.get('capture') else 'waiting for the PM5'}, {pages} camera page{'s' if pages != 1 else ''} open"
 
 
-def _video_problem(video):
+def _video_problem(video, now=None):
     """The hub's kept-video archive (its /api/status video block, `--keep compressed`) when it needs a person: a
-    stream whose copy failed keeps its spool and is tried again at the next start; free space under the floor
-    has deleted every kept video it may, and spools are never deleted."""
+    stream whose copy failed keeps its spool and is tried again at the next hub start; free space under the
+    floor, which deletes the oldest kept videos at each copy and never the newest row's; and videos already
+    deleted for space in the last week."""
+    now = time.time() if now is None else now
     failed = video.get("failed") or []
+    parts, status = [], WARN
     if video.get("floor_breached"):
-        extra = f"; {len(failed)} copy failed too" if failed else ""
-        return FAIL, (f"up, but free space is {video.get('free_gb')} GB, under the {video.get('floor_gb')} GB floor "
-                      f"with no kept video left to delete: free some disk{extra}")
+        kept, free = video.get("deletable", 0), f"free space is {video.get('free_gb')} GB, under the {video.get('floor_gb')} GB floor"
+        if kept:
+            parts.append(f"{free}: the oldest of {kept} kept videos go at the next copy")
+        else:
+            status = FAIL
+            parts.append(f"{free} with no older kept video left to delete: free some disk")
     if failed:
-        first = failed[0]
         more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
-        return WARN, (f"up, but the video copy of {first.get('stream')} failed, its spool is kept and it is tried "
-                      f"again at the next hub start: {first.get('error')}{more}")
-    return None
+        parts.append(f"the video copy of {failed[0].get('stream')} failed, its spool is kept and it is tried again at "
+                     f"the next hub start: {failed[0].get('error')}{more}")
+    at = video.get("removed_for_disk_at")
+    if at and now - at < 7 * 86400:
+        n = video.get("removed_for_disk", 0)
+        parts.append(f"{n} row{'s' if n != 1 else ''}' video deleted for space, the latest "
+                     f"{datetime.datetime.fromtimestamp(at).strftime('%b %-d, %-I:%M %p')}; the oldest kept is "
+                     f"{video.get('oldest')}")
+    return (status, "up, but " + "; ".join(parts)) if parts else None
 
 
 def diagnose(r, names):

@@ -21,6 +21,7 @@ import pytest
 
 from rowform import cli
 from rowform.hub import keep
+from rowform.hub.export import export
 from rowform.hub.gate import CaptureGate
 from rowform.hub.pipeline import Recording, rescore, spool_pictures
 from rowform.hub.protocol import JPEG, Frame
@@ -49,7 +50,8 @@ def frames_of(units, stamps):
 
 def rescored(sessions, frames, view="side"):
     """A stream the hub has re-scored: its spool and meta in .spool, its track beside them."""
-    paths = spool_of(sessions, frames, view=view, state="rescored", rescored_at=time.time())
+    paths = spool_of(sessions, frames, view=view, state="rescored", rescored_at=time.time(),
+                     exported_at=time.time())
     paths.track.write_text("t,x\n")
     return paths
 
@@ -140,14 +142,22 @@ def test_a_keyframe_every_ten_seconds(tmp_path):
     assert keyframes == [0, 300, 600]
 
 
-def test_a_copy_looks_whether_a_row_started_every_hundred_pictures(tmp_path):
+def test_a_copy_looks_whether_a_row_started_before_its_passes_and_while_it_decodes_the_copy(tmp_path):
+    """It must not slow the live hub: the spool's reads, the encode and the check of the copy all stop for a row."""
     film = encode(250)
     paths = spool_of(tmp_path, [Frame(kind, T0_MS + i * 1000 / FPS, payload) for i, (kind, payload) in enumerate(film)])
-    looks = []
+    part, stamps_part = (tmp_path / "video" / f"{paths.spool.stem}.{ext}.part" for ext in ("mp4", "timestamps.txt"))
+    phase = []
 
-    keep.compress_spool(paths.spool, tmp_path / "video", pause=lambda: looks.append(1))
+    def look():
+        # The stamps file is written once the encode is done; the .part appears with its first picture.
+        phase.append("check" if stamps_part.exists() else "encode" if part.exists() else "before")
 
-    assert len(looks) == 2
+    keep.compress_spool(paths.spool, tmp_path / "video", pause=look)
+
+    assert phase.count("before") >= 3  # the spool's three reads, a look per hundred pictures each
+    assert phase.count("encode") == 2
+    assert phase.count("check") == 3  # a look per hundred pictures of the copy
 
 
 def test_a_copy_that_decodes_short_is_refused_and_leaves_nothing(tmp_path, units, monkeypatch):
@@ -297,6 +307,7 @@ def test_a_kept_row_can_be_rescored_again_by_row_form_hub_rescore(tmp_path):
     assert rec.paths.spool.exists()  # compressed deletes nothing itself
     from_spool = read_csv(rec.paths.track)
 
+    export(rec.paths.spool, tmp_path)  # the hub's first turn after the row
     kept = keep.keep_stream(rec.paths.meta, tmp_path)
     cli.main(["--sessions-dir", str(tmp_path), "hub", "rescore", str(kept.meta)])
 
@@ -313,10 +324,12 @@ def test_below_the_floor_the_oldest_kept_videos_go_and_nothing_else(tmp_path):
     video = tmp_path / "video"
     video.mkdir()
     names = ["20261201T060000-hub-side", "20261202T060000-hub-side", "20261203T060000-hub-side"]
+    names_started = {n: i * 86_400_000 for i, n in enumerate(names)}
     for name in names:
         (video / f"{name}.mp4").write_bytes(b"v" * 400_000)
         (video / f"{name}.timestamps.txt").write_text("1.0\n")
-        (video / f"{name}.json").write_text(json.dumps({"state": "kept", "kept_bytes": 400_000}))
+        started = 1_800_000_000_000 + names_started[name]
+        (video / f"{name}.json").write_text(json.dumps({"state": "kept", "kept_bytes": 400_000, "started_ms": started}))
     safe = [tmp_path / ".spool" / "20261204T060000-hub-side.spool", tmp_path / "20261201T060000-hub-side.pose.csv",
             tmp_path / "20261201T060000-hub-side.posture.json", tmp_path / "20261201T060000-hub-side.moments.json",
             tmp_path / "20261201T060000-joined.json"]
@@ -339,6 +352,27 @@ def test_below_the_floor_the_oldest_kept_videos_go_and_nothing_else(tmp_path):
     assert total - used() >= floor
 
 
+def test_the_newest_row_keeps_both_views_videos_whatever_the_floor_says(tmp_path):
+    """The captain's low-disk answer: recent rows stay, the earliest lose their pictures."""
+    video = tmp_path / "video"
+    video.mkdir()
+    rows = {"20261201T060000-hub-side": 0, "20261201T060001-hub-front45": 1_000,
+            "20261203T060000-hub-side": 172_800_000, "20261203T060001-hub-front45": 172_801_000}
+    for name, offset in rows.items():
+        (video / f"{name}.mp4").write_bytes(b"v" * 1000)
+        (video / f"{name}.json").write_text(json.dumps({"state": "kept", "started_ms": 1_800_000_000_000 + offset}))
+
+    removed = keep.enforce_floor(tmp_path, floor=10**12, free=lambda _: 0)  # nothing could ever lift it
+
+    assert {p.name for p in removed if p.suffix == ".mp4"} == {"20261201T060000-hub-side.mp4",
+                                                              "20261201T060001-hub-front45.mp4"}
+    assert (video / "20261203T060000-hub-side.mp4").exists() and (video / "20261203T060001-hub-front45.mp4").exists()
+    status = keep.archive_status(tmp_path, floor=10**12, free=lambda _: 0)
+    assert status["kept"] == 2 and status["deletable"] == 0 and status["floor_breached"] is True
+    assert status["removed_for_disk"] == 2 and status["removed_for_disk_at"] > 0
+    assert status["oldest"] == "20261203T060000-hub-side"
+
+
 def test_a_disk_with_nothing_left_to_delete_stays_under_the_floor_and_says_so(tmp_path):
     (tmp_path / ".spool").mkdir()
     spool = tmp_path / ".spool" / "20261204T060000-hub-side.spool"
@@ -356,10 +390,11 @@ def test_the_floor_is_fifty_gigabytes():
 # -- the hub ---------------------------------------------------------------------------------------------------
 
 class Run:
-    """Stands in for a keep process: ends after `seconds`, nothing more."""
+    """Stands in for a keep, export or re-score process: ends after `seconds`, and leaves in the stream's meta
+    what the real one leaves there on success (`effect`)."""
 
-    def __init__(self, ran, meta, seconds=0.05, code=0):
-        self.ran, self.meta, self.code = ran, meta, code
+    def __init__(self, ran, meta, seconds=0.05, code=0, effect=None):
+        self.ran, self.meta, self.code, self.effect = ran, meta, code, effect
         self.started, self.seconds = time.monotonic(), seconds
         self.ended = None
         ran.append(self)
@@ -367,6 +402,8 @@ class Run:
     def poll(self):
         if self.ended is None and time.monotonic() - self.started >= self.seconds:
             self.ended = time.monotonic()
+            if self.effect and not self.code and self.meta.exists():
+                write_meta(Paths.from_meta(self.meta.parent.parent, self.meta), **self.effect)
         return self.code if self.ended is not None else None
 
     def wait(self):
@@ -378,31 +415,54 @@ class Run:
         self.ended = self.ended or time.monotonic()
 
 
-def keep_hub(tmp_path, ran, **kw):
+def keep_hub(tmp_path, ran, seconds=0.05, **kw):
+    """A hub keeping compressed, its three kinds of process stood in for; `ran` lists them in the order started."""
     FakeRecording.made.clear()
     hub = Hub(tmp_path, keep="compressed", gate=CaptureGate(grace_s=0.0), recording_factory=FakeRecording,
-              camera_url=None, keeper=lambda meta, _: Run(ran, meta),
-              rescorer=lambda meta, *_: Run([], meta, 0.02), **kw)
+              camera_url=None,
+              exporter=lambda meta, _: Run(ran, meta, seconds, effect={"exported_at": 1.0}),
+              rescorer=lambda meta, *_: Run(ran, meta, seconds, effect={"state": "rescored"}),
+              keeper=lambda meta, _: Run(ran, meta, seconds), **kw)
     hub.export_poll_s = 0.02
     return hub
 
 
-async def test_after_a_row_each_view_is_kept_once_the_rescores_and_the_join_are_done(tmp_path, units):
-    ran, order = [], []
+def kind_of(hub, run):
+    return "export" if run.effect == {"exported_at": 1.0} else "rescore" if run.effect else "keep"
+
+
+async def test_after_a_row_the_exports_come_first_then_the_rescores_and_each_view_is_kept_after_the_join(tmp_path):
+    ran = []
     hub = keep_hub(tmp_path, ran)
-    hub._rescorer = lambda meta, *_: (order.append(("rescore", meta.stem)), Run([], meta, 0.02))[1]
-    hub._keeper = lambda meta, _: (order.append(("keep", meta.stem)), Run(ran, meta))[1]
     hub.gate.update(True)
     await hub.start()
     hub.recordings = {view: FakeRecording(view, 0.0, tmp_path) for view in ("side", "front45")}
     for view in ("side", "front45"):  # the streams' metas, which the real recordings write
+        (tmp_path / ".spool").mkdir(exist_ok=True)
         (tmp_path / f"{view}.json").write_text(json.dumps({"state": "pending"}))
     hub.gate.update(False)
     await hub.on_gate(False)
 
-    await until(lambda: len(ran) == 2 and all(j.poll() is not None for j in ran))
-    assert order == [("rescore", "side"), ("rescore", "front45"), ("keep", "side"), ("keep", "front45")]
-    assert all(a.ended <= b.started for a, b in zip(ran, ran[1:]))  # one at a time
+    await until(lambda: len(ran) == 6 and all(j.poll() is not None for j in ran), 5.0)
+    assert [(kind_of(hub, j), j.meta.stem) for j in ran] == [
+        ("export", "side"), ("export", "front45"), ("rescore", "side"), ("rescore", "front45"),
+        ("keep", "side"), ("keep", "front45")]
+    first = ran[:4]
+    assert all(a.ended <= b.started for a, b in zip(first, first[1:]))  # exports and re-scores one at a time
+    await hub.stop()
+
+
+async def test_a_stream_is_kept_only_once_exported_so_the_two_never_write_one_video(tmp_path, units):
+    """A stream a restart finds re-scored but not exported is exported first and its copy follows."""
+    left = spool_of(tmp_path, frames_of(units, STAMPS["side-clock-moving"]), state="rescored",
+                    rescored_at=time.time())
+    ran = []
+    hub = keep_hub(tmp_path, ran, seconds=0.2)
+    await hub.start()
+
+    await until(lambda: len(ran) == 2 and ran[1].poll() is not None, 5.0)
+    assert [kind_of(hub, r) for r in ran] == ["export", "keep"]
+    assert ran[0].ended <= ran[1].started
     await hub.stop()
 
 
@@ -410,7 +470,6 @@ async def test_a_restart_drops_a_cut_short_copy_and_keeps_the_streams_still_not_
     done = rescored(tmp_path, frames_of(units, STAMPS["side-clock-moving"]))
     failed = rescored(tmp_path, frames_of(units[:30], STAMPS["front45-steady"]), view="front45")
     write_meta(failed, keep_error="KeepError: the last start's failure")
-    waiting_row = spool_of(tmp_path, frames_of(units[:30], STAMPS["front45-steady"]), view="side", state="recording")
     (tmp_path / "video").mkdir()
     cut = tmp_path / "video" / f"{done.spool.stem}.mp4.part"
     cut.write_bytes(b"half")
@@ -422,27 +481,41 @@ async def test_a_restart_drops_a_cut_short_copy_and_keeps_the_streams_still_not_
 
     await until(lambda: len(ran) == 2)
     assert not cut.exists()
-    assert {r.meta.stem for r in ran} == {done.meta.stem, failed.meta.stem}  # not the stream still recording
-    assert waiting_row.meta.exists()
+    assert {r.meta.stem for r in ran} == {done.meta.stem, failed.meta.stem}
     await hub.stop()
 
 
-async def test_a_stream_the_restart_re_scores_is_kept_after_its_rescore(tmp_path, units):
+async def test_a_stream_the_restart_re_scores_is_exported_and_kept_after_its_rescore(tmp_path, units):
     left = spool_of(tmp_path, frames_of(units, STAMPS["side-clock-moving"]), state="pending")
     ran = []
     hub = keep_hub(tmp_path, ran)
     await hub.start()
 
-    await until(lambda: len(ran) == 1)
-    assert ran[0].meta == left.meta
+    await until(lambda: len(ran) == 3 and ran[2].poll() is not None, 5.0)
+    assert sorted(kind_of(hub, r) for r in ran) == ["export", "keep", "rescore"]
+    assert ran[-1].meta == left.meta and kind_of(hub, ran[-1]) == "keep"
     await hub.stop()
 
 
-async def test_a_failed_copy_is_told_by_status_and_the_stream_waits_for_the_next_start(tmp_path, units):
+async def test_the_floor_is_read_at_start(tmp_path):
+    video = tmp_path / "video"
+    video.mkdir()
+    for name, at in (("20261201T060000-hub-side", 0), ("20261203T060000-hub-side", 172_800_000)):
+        (video / f"{name}.mp4").write_bytes(b"v" * 100)
+        (video / f"{name}.json").write_text(json.dumps({"state": "kept", "started_ms": 1_800_000_000_000 + at}))
+    hub = keep_hub(tmp_path, [], floor_bytes=10**15)  # a floor no disk clears
+
+    await hub.start()
+
+    assert not (video / "20261201T060000-hub-side.mp4").exists()
+    assert (video / "20261203T060000-hub-side.mp4").exists()
+    await hub.stop()
+
+
+async def test_status_names_a_stream_whose_copy_failed_as_waiting_with_why(tmp_path, units):
     paths = rescored(tmp_path, frames_of(units, STAMPS["side-clock-moving"]))
     write_meta(paths, keep_error="KeepError: the copy decodes to 59 pictures, the spool holds 60")
     hub = keep_hub(tmp_path, [], floor_bytes=10**9)
-    hub._keeper = lambda meta, _: Run([], meta, 0.0, code=1)
 
     video = hub.video_status()
 
@@ -451,31 +524,56 @@ async def test_a_failed_copy_is_told_by_status_and_the_stream_waits_for_the_next
     assert video["waiting"] == 1 and video["kept"] == 0 and video["floor_gb"] == 1.0
 
 
-async def test_status_has_a_video_block_only_when_keeping(tmp_path, units):
+async def test_status_has_a_video_block_only_when_keeping_compressed(tmp_path):
     from aiohttp.test_utils import TestClient, TestServer
 
     kept = tmp_path / "video"
     kept.mkdir()
     (kept / "20261201T060000-hub-side.json").write_text(json.dumps({"state": "kept", "kept_bytes": 12_345_678}))
-    hub = keep_hub(tmp_path, [])
-    async with TestClient(TestServer(hub.app())) as client:
-        body = await (await client.get("/api/status")).json()
-    assert body["keep"] == "compressed"
-    assert body["video"]["kept"] == 1 and body["video"]["kept_bytes"] == 12_345_678
-    assert body["video"]["failed"] == [] and body["video"]["floor_gb"] == 50.0
+    for mode, has in (("compressed", True), ("none", False)):
+        hub = Hub(tmp_path, keep=mode, camera_url=None)
+        async with TestClient(TestServer(hub.app())) as client:
+            body = await (await client.get("/api/status")).json()
+        assert body["keep"] == mode and ("video" in body) is has
+        if has:
+            assert body["video"]["kept"] == 1 and body["video"]["kept_bytes"] == 12_345_678
+            assert body["video"]["failed"] == [] and body["video"]["floor_gb"] == 50.0
+            assert body["video"]["oldest"] == "20261201T060000-hub-side"
 
 
 async def test_a_keep_job_in_the_hub_never_holds_the_rescore_queue(tmp_path, units):
-    """The cameras' next row starts re-scoring while an earlier keep still runs: they do not take turns."""
+    """The next row's re-score starts while an earlier keep still runs: they do not take turns."""
     ran = []
     hub = keep_hub(tmp_path, ran)
-    hub._keeper = lambda meta, _: Run(ran, meta, 5.0)
+    hub._keeper = lambda meta, _: Run(ran, meta, 30.0)
     paths = rescored(tmp_path, frames_of(units, STAMPS["side-clock-moving"]))
     await hub.start()
     await until(lambda: len(ran) == 1)
     assert hub.keep_running == paths.meta
     other = spool_of(tmp_path, frames_of(units[:30], STAMPS["front45-steady"]), view="front45", state="pending")
     hub._rescore_queue.put_nowait(other.meta)
-    await until(lambda: len(ran) == 1 and hub._rescore_queue.empty(), 1.0)
-    assert hub._rescore_queue.empty() and ran[0].ended is None
+
+    await until(lambda: len(ran) == 2 and ran[1].poll() is not None, 3.0)
+    assert kind_of(hub, ran[1]) == "rescore" and ran[0].ended is None  # the re-score ran and ended, the keep did not
     await hub.stop()
+
+
+def test_a_raw_export_of_the_same_name_is_replaced_by_the_smaller_checked_copy(tmp_path):
+    """The hub exports the raw MP4 right after the row; the keep job then replaces it ("compressed so that they
+    are not as large afterwards")."""
+    film = encode(60, noisy)
+    paths = rescored(tmp_path, frames_of(film, STAMPS["side-clock-moving"]))
+    raw = export(paths.spool, tmp_path)
+    raw_bytes = raw.video.stat().st_size
+
+    done = keep.keep_stream(paths.meta, tmp_path)
+
+    assert done.video == raw.video and done.video.stat().st_size < raw_bytes
+    assert done.timestamps.read_text() == raw.timestamps.read_text()
+
+
+def test_a_stream_not_exported_yet_is_not_kept(tmp_path, units):
+    paths = spool_of(tmp_path, frames_of(units, STAMPS["side-clock-moving"]), state="rescored")
+    with pytest.raises(keep.KeepError, match="no export yet"):
+        keep.keep_stream(paths.meta, tmp_path)
+    assert paths.spool.exists() and not (tmp_path / "video").exists()

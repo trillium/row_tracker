@@ -31,8 +31,8 @@ from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
 from .clock import ClockSync
 from .export import start_export, unexported
-from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, start_keep,
-                   to_keep)
+from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, ready,
+                   start_keep, to_keep)
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose
@@ -130,7 +130,8 @@ class Hub:
         self._awaiting_join: set[Path] = set()  # re-scores whose row's join is queued: the join queues their keep
         self.keep_running: Path | None = None
         self._video_read: tuple[float, dict] | None = None
-        # The jobs after a row take turns, so the computer runs one at a time: a re-score, a join or an export.
+        # Re-scores, joins and exports take turns, so the computer runs one of them at a time. The keep job
+        # runs beside them on purpose: it is its own background-band process and waits out any row itself.
         self._after_row = asyncio.Lock()
         self.export_poll_s = EXPORT_POLL_S
         self._tasks: list[asyncio.Task] = []
@@ -154,18 +155,18 @@ class Hub:
         for meta_path in pending(self.sessions_dir):
             write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
             self._rescore_queue.put_nowait(meta_path)
+        for meta_path in unexported(self.sessions_dir):
+            self._export_queue.put_nowait(meta_path)
         if self.keep == "compressed":
-            # The keep job is the export: it writes the same video/<name>.mp4 and stamps, small. A copy cut
-            # short by the last stop is dropped and its stream copied again.
+            # A copy cut short by the last stop is dropped and its stream copied again, once it is exported.
             for part in clear_parts(self.sessions_dir):
                 log.info("dropped %s, a copy a restart cut short", part.name)
             if not exclude_from_backup(self.sessions_dir):
                 log.warning("could not exclude %s from Time Machine", self.sessions_dir / "video")
+            for path in enforce_floor(self.sessions_dir, self.floor_bytes):
+                log.warning("free space was under the floor: deleted %s", path.name)
             for meta_path in to_keep(self.sessions_dir):
                 self._queue_keep(meta_path)
-        else:
-            for meta_path in unexported(self.sessions_dir):
-                self._export_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
@@ -219,10 +220,9 @@ class Hub:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
         # The exports first: queued ahead of the re-scores, they take the first turn after the row, so both of
         # its videos are there within a minute and not after the re-scores. Kept compressed, the keep job
-        # makes the video after the join instead.
-        if self.keep != "compressed":
-            for rec in finished:
-                self._export_queue.put_nowait(rec.paths.meta)
+        # replaces that MP4 with its small checked copy after the join.
+        for rec in finished:
+            self._export_queue.put_nowait(rec.paths.meta)
         for rec in finished:
             self._rescore_queue.put_nowait(rec.paths.meta)
             job.metas[rec.view] = rec.paths.meta
@@ -432,6 +432,8 @@ class Hub:
                         else:
                             # Retention waits for the export, so a stream the re-score left for it may go now.
                             apply_retention(self.sessions_dir, self.keep)
+                            if meta_path not in self._awaiting_join:  # re-scored already: its copy follows
+                                self._queue_keep(meta_path)
                         while not self._export_queue.empty():
                             waiting.append(self._export_queue.get_nowait())
 
@@ -455,8 +457,8 @@ class Hub:
         return code
 
     def _queue_keep(self, meta_path: Path) -> None:
-        """Queues a re-scored stream's keep job; only `--keep compressed` keeps."""
-        if self.keep != "compressed" or meta_path in self._keep_queued or not meta_path.exists():
+        """Queues a stream's keep job once it is re-scored and exported; only `--keep compressed` keeps."""
+        if self.keep != "compressed" or meta_path in self._keep_queued or not ready(meta_path):
             return
         self._keep_queued.add(meta_path)
         self._keep_queue.put_nowait(meta_path)

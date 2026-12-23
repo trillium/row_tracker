@@ -122,8 +122,16 @@ def _pictures(spool: Path, codec: str, shown: set[int], hardware: bool) -> Itera
         yield pending.pop(out.pts), out
 
 
-def _expected(spool: Path, codec: str, shown: set[int]) -> list[float]:
-    return [f.capture_ms for n, f in enumerate(read_spool(spool)) if n in shown and CODECS.get(f.kind) == codec]
+def _expected(spool: Path, codec: str, shown: set[int], pause: Callable[[], None]) -> tuple[list[float], int]:
+    """(the stamps of the pictures to copy, how many pictures of the spool are left out)."""
+    stamps, total = [], 0
+    for n, f in enumerate(read_spool(spool)):
+        if n % CHECK_EVERY == 0:
+            pause()
+        total += 1
+        if n in shown and CODECS.get(f.kind) == codec:
+            stamps.append(f.capture_ms)
+    return stamps, total - len(stamps)
 
 
 def _ticks(stamps: list[float]) -> list[int]:
@@ -204,7 +212,8 @@ def _encode(spool: Path, video_part: Path, stamps_part: Path, expected: list[flo
     return n, lumas
 
 
-def _verify(video_part: Path, stamps_part: Path, expected: list[float], lumas: list[float], hardware: bool) -> None:
+def _verify(video_part: Path, stamps_part: Path, expected: list[float], lumas: list[float], hardware: bool,
+            pause: Callable[[], None]) -> None:
     """Decodes the copy: its picture count, every stamp beside it and each picture's moment are the spool's."""
     if [float(x) for x in stamps_part.read_text().split()] != [round(ms, 3) for ms in expected]:
         raise KeepError("the stamps file does not hold the spool's stamps")
@@ -222,6 +231,8 @@ def _verify(video_part: Path, stamps_part: Path, expected: list[float], lumas: l
         if name != "hevc":
             raise KeepError(f"the copy is {name}, not HEVC")
         for frame in container.decode(video=0):
+            if count % CHECK_EVERY == 0:
+                pause()
             if count >= len(ticks):
                 raise KeepError(f"the copy holds more than the spool's {len(ticks)} pictures")
             if abs(round(frame.pts * frame.time_base / TIME_BASE) - ticks[count]) > STEP_TOLERANCE:
@@ -243,14 +254,14 @@ def compress_spool(spool: Path, out_dir: Path, pause: Callable[[], None] = lambd
     video_part, stamps_part = (p.with_name(p.name + ".part") for p in (video, stamps))
     first = _first(spool)
     codec = CODECS[first.kind]
-    shown = _playable(spool, codec)
-    expected = _expected(spool, codec, shown)
-    left_out = sum(1 for _ in read_spool(spool)) - len(expected)
+    pause()
+    shown = _playable(spool, codec, pause)
+    expected, left_out = _expected(spool, codec, shown, pause)
     try:
         for hardware in (True, False):
             try:
                 _, lumas = _encode(spool, video_part, stamps_part, expected, shown, codec, hardware and codec == "h264", pause)
-                _verify(video_part, stamps_part, expected, lumas, hardware)
+                _verify(video_part, stamps_part, expected, lumas, hardware, pause)
                 break
             except (av.error.FFmpegError, KeepError) as exc:
                 if not hardware:
@@ -291,6 +302,8 @@ def keep_stream(meta_path: Path, sessions_dir: Path, pause: Callable[[], None] |
             wait_for_quiet(sessions_dir, poll_s=2.0)
     wait_for_quiet(sessions_dir)
     meta = read_meta(meta_path)
+    if "exported_at" not in meta and meta.get("state") == "rescored":
+        raise KeepError(f"{meta_path.name} has no export yet: the export and this copy would write the same video")
     if meta.get("state") != "rescored":
         raise KeepError(f"{meta_path.name} is {meta.get('state')}, not re-scored: its spool is the only copy")
     try:
@@ -333,12 +346,18 @@ def start_keep(meta_path: Path, sessions_dir: Path) -> subprocess.Popen:
 
 
 def to_keep(sessions_dir: Path) -> list[Path]:
-    """The streams re-scored and not yet kept, a failed one among them: the next start tries it again."""
-    out = []
-    for meta_path in sorted((Path(sessions_dir) / ".spool").glob("*.json")):
-        if read_meta(meta_path).get("state") == "rescored":
-            out.append(meta_path)
-    return out
+    """The streams re-scored and exported and not yet kept, a failed one among them: the next start tries it
+    again. A stream not yet exported waits for its export, which the hub follows with this job, so the two
+    never write the same video/<name>.mp4.part."""
+    return [m for m in sorted((Path(sessions_dir) / ".spool").glob("*.json")) if ready(m)]
+
+
+def ready(meta_path: Path) -> bool:
+    try:
+        meta = read_meta(meta_path)
+    except (OSError, ValueError):
+        return False
+    return meta.get("state") == "rescored" and "exported_at" in meta
 
 
 def clear_parts(sessions_dir: Path) -> list[Path]:
@@ -376,13 +395,27 @@ def free_bytes(sessions_dir: Path) -> int:
     return shutil.disk_usage(sessions_dir).free
 
 
+ROW_SPAN_MS = 60_000  # a row's two views start within seconds of each other
+
+
+def deletable(sessions_dir: Path) -> list[Path]:
+    """The kept videos the floor may delete, oldest row first: never the newest row's (either view), since
+    the captain's low-disk answer is that recent rows stay and the earliest lose their pictures."""
+    metas = [(m, read_meta(m).get("started_ms", 0.0)) for m in kept_videos(sessions_dir)]
+    if not metas:
+        return []
+    newest = max(started for _, started in metas)
+    return [m for m, started in metas if started < newest - ROW_SPAN_MS]
+
+
 def enforce_floor(sessions_dir: Path, floor: int = FLOOR_BYTES,
                   free: Callable[[Path], int] = free_bytes) -> list[Path]:
-    """Below the floor, deletes kept videos, the oldest row first, until it is cleared or none is left. Only
-    a kept video and its stamps file go; a spool, track, posture, moments and joined session never do, so the
-    oldest rows lose their pictures and keep their numbers. The meta stays, now saying `video_deleted`."""
+    """Below the floor, deletes kept videos, the oldest row first, until it is cleared or none may go. Only
+    a kept video and its stamps file go; a spool, track, posture, moments and joined session never do, and
+    neither does the newest row's video, so the oldest rows lose their pictures and keep their numbers. The
+    meta stays, now saying `video_deleted`."""
     removed = []
-    for meta_path in kept_videos(sessions_dir):
+    for meta_path in deletable(sessions_dir):
         if free(Path(sessions_dir)) >= floor:
             break
         meta = read_meta(meta_path)
@@ -397,12 +430,23 @@ def enforce_floor(sessions_dir: Path, floor: int = FLOOR_BYTES,
 
 
 def archive_status(sessions_dir: Path, floor: int = FLOOR_BYTES, free: Callable[[Path], int] = free_bytes) -> dict:
-    """The /api/status video block: what is kept, what waits and what failed, and the free space."""
+    """The /api/status video block: rows kept, their bytes and the oldest, what waits and what failed, the
+    videos deleted for space, and the free space against the floor."""
     sessions_dir = Path(sessions_dir)
-    kept, size, failed, waiting = 0, 0, [], 0
+    kept, size, failed, waiting, oldest = 0, 0, [], 0, None
     for meta_path in kept_videos(sessions_dir):
         kept += 1
+        oldest = oldest or meta_path.stem
         size += read_meta(meta_path).get("kept_bytes", 0)
+    removed, removed_at = 0, None
+    for meta_path in video_dir(sessions_dir).glob("*.json"):
+        try:
+            meta = read_meta(meta_path)
+        except (OSError, ValueError):
+            continue
+        if meta.get("state") == "video_deleted":
+            removed += 1
+            removed_at = max(removed_at or 0.0, meta.get("video_deleted_at", 0.0))
     for meta_path in (sessions_dir / ".spool").glob("*.json"):
         try:
             meta = read_meta(meta_path)
@@ -413,5 +457,6 @@ def archive_status(sessions_dir: Path, floor: int = FLOOR_BYTES, free: Callable[
             if meta.get("keep_error"):
                 failed.append({"stream": meta_path.stem, "error": meta["keep_error"]})
     available = free(sessions_dir)
-    return {"kept": kept, "kept_bytes": size, "waiting": waiting, "failed": failed,
+    return {"kept": kept, "kept_bytes": size, "oldest": oldest, "waiting": waiting, "failed": failed,
+            "removed_for_disk": removed, "removed_for_disk_at": removed_at, "deletable": len(deletable(sessions_dir)),
             "free_gb": round(available / 1e9, 1), "floor_gb": round(floor / 1e9, 1), "floor_breached": available < floor}
