@@ -37,7 +37,8 @@ def summary_line(sessions_dir: str | Path, day: str) -> str:
         line = "Form: no complete strokes found"
     else:
         line = f"Form: {s['passed']}/{s['strokes']} strokes passed every rule"
-        judged = [r for r in s["rules"].values() if r["pass"] + r["fail"] > 0]
+        # A rule whose body part the camera hardly showed is judged on a stray stroke or two: no word on the row.
+        judged = [r for r in s["rules"].values() if 2 * (r["pass"] + r["fail"]) >= s["strokes"]]
         if judged:
             worst = min(judged, key=lambda r: (r["pass"] / (r["pass"] + r["fail"]), r["number"]))
             if worst["fail"]:

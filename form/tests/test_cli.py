@@ -67,6 +67,23 @@ def test_the_days_form_line_names_the_weakest_rule(tmp_path):
     assert daily.summary_line(sessions, "2026-12-12") == ""
 
 
+def test_the_weakest_rule_is_one_most_strokes_were_judged_on(tmp_path):
+    # The first two-camera row (2026-12-22), its feet out of the picture: one stray stroke of 440 was judged on the
+    # catch, and the line named the catch over the handle path, which 439 strokes had failed.
+    sessions = tmp_path / "sessions"
+    rowform("--sessions-dir", sessions, "track", TRACK, "--at", AT)
+    saved, = sessions.glob("*.json")
+    data = json.loads(saved.read_text())
+    counts = {"catch": (0, 1), "drive_order": (1, 0), "finish": (1, 4), "recovery_order": (0, 3), "rhythm": (59, 317),
+              "handle_path": (1, 439), "consistency": (0, 0)}
+    data["summary"]["strokes"] = 440
+    for key, (passed, failed) in counts.items():
+        data["summary"]["rules"][key].update({"pass": passed, "fail": failed, "skip": 440 - passed - failed})
+    saved.write_text(json.dumps(data))
+    line = "Form: 0/440 strokes passed every rule · weakest: handle path 1/440"
+    assert daily.summary_line(sessions, "2026-12-13") == line
+
+
 def test_the_row_report_shows_the_days_form_line(tmp_path):
     # A copy of the parts of the repository the report reads: row.sh, the log,
     # and form/ with the day's saved session.
