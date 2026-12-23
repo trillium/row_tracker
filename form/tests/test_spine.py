@@ -33,15 +33,22 @@ def test_a_back_bowed_out_behind_reads_rounded_and_one_bowed_in_reads_arched():
     assert spine.back_bend_2d(arc(TURN, rounded=False)) == pytest.approx(-TURN / 2)
 
 
-def test_two_cameras_read_the_same_bend_whichever_way_the_rig_lies_and_whatever_its_scale():
+@pytest.mark.parametrize("sideways", [0.0, 0.3])
+def test_two_cameras_read_the_same_bend_whichever_way_the_rig_lies_and_whatever_its_scale(sideways):
     # The captain: "I don't really want to have to deal with calibrating the camera". The rig is worked out from
     # the rowing, may have no real size, and stands wherever the laptops do: the bend must not depend on any.
+    # A back also leaning to one side (its top `sideways` of the arc's radius further left than the pelvis, its
+    # middle bowed that much again, as a rower reaching across) is no rounder for it: only the bend seen from the
+    # side counts.
     rng = np.random.default_rng(7)
     turned, _ = np.linalg.qr(rng.normal(size=(3, 3)))
     up, front, left = turned.T
+    along = np.linspace(0.0, 1.0, len(spine.BACK))
+    lean = dict(zip(spine.BACK, along + np.sin(np.pi * along)))
     for rounded, want in ((True, TURN / 2), (False, -TURN / 2)):
         flat = arc(TURN, rounded)
-        pts = {n: 0.37 * (p[0] * up + p[1] * front) + [3.0, -1.0, 4.0] for n, p in flat.items()}
+        pts = {n: 0.37 * (p[0] * up + p[1] * front + sideways * 0.5 * lean.get(n, 1.0) * left) + [3.0, -1.0, 4.0]
+               for n, p in flat.items()}
         for joint, at, half in (("hip", "hip", 0.15), ("shoulder", "spine_05", 0.18)):
             pts[f"left_{joint}"] = pts[at] + 0.37 * half * left
             pts[f"right_{joint}"] = pts[at] - 0.37 * half * left

@@ -5,7 +5,8 @@ triggers a warning"."""
 import numpy as np
 
 from conftest import FIXTURES
-from rowform.backwatch import LEARNING, ROUND_MARGIN_DEG, STEADY, STEADY_CATCHES, BackWatch
+from rowform.backwatch import (LEARNING, ROUND_MARGIN_DEG, STEADY, STEADY_CATCHES, STEADY_STEP_DEG, UNSTEADY,
+                                BackWatch)
 from rowform.hub.backlive import CATCH_WINDOW_S
 from rowform.kinematics import compute
 from rowform.strokes import segment
@@ -58,6 +59,27 @@ def test_a_back_whose_reading_jumps_is_never_trusted():
     checks = [watch.add(i, deg) for i, deg in enumerate(lifting_moments(31.5, 35.5))]
     assert len(checks) >= STEADY_CATCHES
     assert STEADY not in {c.state for c in checks} and watch.baseline is None
+
+
+def test_a_reading_that_stops_holding_steady_after_a_steady_start_is_no_longer_trusted():
+    # A knocked camera or a hidden body after the row's steady start: the instructor's first six catches, then the
+    # lifting video's flat stretch, whose reading jumps between pictures.
+    watch = BackWatch()
+    start = [watch.add(i, deg) for i, deg in enumerate(navy_catches()[:STEADY_CATCHES])]
+    assert start[-1].state == STEADY
+    later = [watch.add(STEADY_CATCHES + i, deg) for i, deg in enumerate(lifting_moments(31.5, 35.5))]
+    assert {c.state for c in later} == {UNSTEADY} and not any(c.warn for c in later)
+
+
+def test_a_start_that_changes_level_partway_sets_no_baseline():
+    # A back that rounds over the first strokes: each change between catches is small, but the start is no one
+    # level to compare later catches with. The instructor's first three catches, then the lifting video's first
+    # three rounded moments.
+    watch = BackWatch()
+    checks = [watch.add(i, deg) for i, deg in enumerate(navy_catches()[:3] + lifting_moments(36.5, 37.5))]
+    assert len(checks) == STEADY_CATCHES
+    assert checks[-1].step <= STEADY_STEP_DEG  # the change from catch to catch alone would trust it
+    assert checks[-1].state == UNSTEADY and watch.baseline is None
 
 
 def test_a_back_rounder_than_its_steady_start_warns_from_the_second_rounded_catch():
