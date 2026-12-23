@@ -67,6 +67,9 @@ class FakeRecording:
     def drain(self):
         pass
 
+    def suspend(self):
+        pass
+
     def finish(self):
         if self.fail_finish:
             raise RuntimeError("the pose process would not stop")
@@ -579,15 +582,14 @@ async def test_an_edit_to_the_camera_page_tells_each_open_page_its_new_version(h
         await ws.close()
 
 
-async def test_a_changed_page_waits_for_the_cameras_to_stop(hub, page_on_disk):
-    """A page reloading mid-row would lose that stretch of its view, so the hub tells it once the PM5 is gone."""
+async def test_a_changed_page_reaches_the_open_pages_mid_row(hub, page_on_disk):
+    """The captain's ask (Dec 22): "the times that I'm interested in seeing the new tech are when I'm rowing"."""
     page, c = page_on_disk
     ws = await c.ws_connect("/ws?view=side")
     old = (await next_of(ws, "page"))["version"]
     edit(page)
-    assert "page" not in await kinds_within(ws, 0.4)  # twenty reads of the changed page while the cameras film
-    hub.gate.update(False)
     assert (await next_of(ws, "page"))["version"] != old
+    assert hub.gate.on  # still filming
     await ws.close()
 
 

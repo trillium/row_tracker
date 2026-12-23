@@ -40,7 +40,8 @@ from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..session import TURNED
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
-from .spool import Paths, SpoolWriter, apply_retention, read_meta, write_meta
+from .resume import FILMING
+from .spool import Paths, SpoolWriter, apply_retention, read_meta, whole_frames, write_meta
 from .video import FrameDecoder, pictures
 
 log = logging.getLogger("rowform.hub.pipeline")
@@ -284,14 +285,17 @@ def live_worker(inq, outq, t0_ms: float, model: str) -> None:
 
 
 class Recording:
-    """One camera view, from its first frame in a PM5-connected stretch until the cameras go off."""
+    """One camera view, from its first frame in a PM5-connected stretch until the cameras go off. A restarted
+    hub makes it again with the same view and start, and it films on into the same spool."""
 
     def __init__(self, view: str, started_ms: float, sessions_dir: Path, model: str | None = None,
                  on_pose: Callable[[dict | None, float, dict], object] | None = None):
         model = model or HUB_MODELS.get(view, LIVE_MODEL)
         self.view, self.started_ms, self.model, self.on_pose = view, started_ms, model, on_pose
         self.paths = Paths.for_recording(sessions_dir, view, started_ms)
-        self.frames = 0
+        self.frames, self.last_ms, end = whole_frames(self.paths.spool)
+        if self.paths.spool.exists():
+            os.truncate(self.paths.spool, end)  # a frame the stop cut short would hide every frame after it
         self.dropped = 0
         self.live_error: str | None = None
         self.live_stats: dict | None = None
@@ -321,7 +325,7 @@ class Recording:
         """frame.capture_ms is hub time. The spool gets every frame; the hub's own model reads it only when
         `live` (the page is not reading the pose itself) and it can keep up."""
         self._spool.write(frame)
-        self.frames += 1
+        self.frames, self.last_ms = self.frames + 1, frame.capture_ms
         if not live:
             self._need_key = True  # whatever the hub's model reads next must start a new picture group
             return
@@ -391,6 +395,15 @@ class Recording:
         if newest is not None and forward and self.on_pose:
             _, when, shape, lm = newest
             self.on_pose(preview_pose(lm, shape), when, self.look)
+
+    def suspend(self) -> None:
+        """The hub stops mid-row: the spool ends on a whole frame and waits for the next hub. The live track
+        goes with this process; the re-score reads the whole spool."""
+        self._spool.close()
+        if self._proc is not None:
+            self._in.cancel_join_thread()
+            self._proc.terminate()
+        write_meta(self.paths, state="interrupted", last_frame_ms=self.last_ms, frames=self.frames)
 
     def finish(self, timeout: float = 120.0) -> bool:
         """Stops the hub's live process, if it ran, and writes the live track; the spool stays for the re-score."""
@@ -491,6 +504,6 @@ def pending(sessions_dir: Path) -> list[Path]:
     """Streams still waiting for a re-score, including a row cut short by a crash or restart."""
     out = []
     for meta_path in sorted((sessions_dir / ".spool").glob("*.json")):
-        if read_meta(meta_path).get("state") in ("recording", "pending"):
+        if read_meta(meta_path).get("state") in (*FILMING, "pending"):
             out.append(meta_path)
     return out

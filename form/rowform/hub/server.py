@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import signal
 import ssl
 import subprocess
 import time
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .. import moments
 from ..join.live import LiveJoin
@@ -38,6 +39,7 @@ from . import webpose
 from .. import rtmpose
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
+from .resume import Unfinished, unfinished
 from .rowjoin import JoinJob, StrokeLog, put_camera, run_join
 from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
 from .video import FrameDecoder
@@ -69,6 +71,7 @@ VIEW_CHECK_TRIES = 5  # keyframes of a row tried for each camera's room check be
 PLACE_WINDOW_S = 60.0
 PLACE_TRY_S = 10.0
 PLACE_AGAIN_S = 60.0
+CLOSE_S = 2.0  # how long a stopping hub waits for its pages to answer the close
 PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
 VIDEO_STATUS_S = 10.0  # how long /api/status reuses its read of the kept videos
 EXPORT_POLL_S = 1.0  # how often a waiting or running export looks whether a row has started
@@ -139,6 +142,8 @@ class Hub:
         self.camera_url = camera_url
         self.live = LiveJoin()
         self._stroke_log: StrokeLog | None = None  # the PM5's strokes of the row being filmed
+        self._row_ms: float | None = None  # when the cameras came on for that row: what its streams share
+        self.stopping = False
         self._http = None
         self.place_try_s = place_try_s
         self._placer = placer  # where the placing runs: a process of its own, so its arithmetic cannot delay a clock ping
@@ -152,11 +157,20 @@ class Hub:
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
+        left = unfinished(self.sessions_dir, time.time() * 1000.0, self.gate.grace_s)
+        if left.row_ms is not None:
+            self._resume(left)
+        filming = {stream.meta for stream in left.live}
         for meta_path in pending(self.sessions_dir):
-            write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
-            self._rescore_queue.put_nowait(meta_path)
+            if meta_path not in filming:
+                write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
+                self._rescore_queue.put_nowait(meta_path)
+        for row_ms, metas in left.ended.items():  # behind their re-scores
+            strokes = StrokeLog(self.sessions_dir, row_ms)
+            self._queue_join(JoinJob(self.sessions_dir, metas, strokes=strokes.path if len(strokes) else None))
         for meta_path in unexported(self.sessions_dir):
-            self._export_queue.put_nowait(meta_path)
+            if meta_path not in filming:
+                self._export_queue.put_nowait(meta_path)
         if self.keep == "compressed":
             # A copy cut short by the last stop is dropped and its stream copied again, once it is exported.
             for part in clear_parts(self.sessions_dir):
@@ -166,36 +180,74 @@ class Hub:
             for path in enforce_floor(self.sessions_dir, self.floor_bytes):
                 log.warning("free space was under the floor: deleted %s", path.name)
             for meta_path in to_keep(self.sessions_dir):
-                self._queue_keep(meta_path)
+                if meta_path not in self._awaiting_join:
+                    self._queue_keep(meta_path)
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop())]
 
     async def stop(self) -> None:
-        await self.close_recordings()
+        """Leaves a row being filmed for the next hub to film on, and closes the pages' sockets so they hold
+        their frames for it."""
+        self.stopping = True
+        for rec in self.recordings.values():
+            try:
+                rec.suspend()
+            except Exception:  # the other view must still be left whole
+                log.exception("could not suspend the %s recording", rec.view)
+        self.recordings = {}
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        closing = [asyncio.create_task(c.ws.close(code=WSCloseCode.SERVICE_RESTART)) for c in self.clients.values()]
+        if closing:
+            await asyncio.wait(closing, timeout=CLOSE_S)
         if self._http is not None:
             await self._http.close()
         if self._placer is not None:
             self._placer.shutdown(wait=False, cancel_futures=True)
 
+    def _resume(self, left: Unfinished) -> None:
+        """Films on the row the last hub was filming: the same spools, stroke log and live join."""
+        self._begin_row(left.row_ms)
+        for msg in self._stroke_log.messages():
+            self.live.add_stroke(msg)
+        for stream in left.live:
+            self.recordings[stream.view] = self._new_recording(stream.view, stream.started_ms)
+        self.gate.resume(left.age_s)
+        log.info("filming on the row that was running %.1f s ago: %s, %d strokes logged", left.age_s,
+                 ", ".join(self.recordings), len(self._stroke_log))
+
+    def _begin_row(self, row_ms: float) -> None:
+        self.view_checks, self._check_tries, self._new_room, self.place_error = {}, {}, None, None
+        self._room, self._saved_rig = self._load_room(), self._load_rig()
+        self.live = LiveJoin()
+        self._row_ms = row_ms
+        self._stroke_log = StrokeLog(self.sessions_dir, row_ms)
+
     async def on_gate(self, on: bool) -> None:
         log.info("cameras %s", "on" if on else "off")
         for client in self.clients.values():  # a new stretch of filming: each page's model gets its grace again
             client.pose_since, client.last_kp = time.monotonic(), None
-        await self._broadcast({"type": "capture", "on": on})
         if on:
-            self.view_checks, self._check_tries, self._new_room, self.place_error = {}, {}, None, None
-            self._room, self._saved_rig = self._load_room(), self._load_rig()
-            self.live = LiveJoin()
-            self._stroke_log = StrokeLog(self.sessions_dir, time.time() * 1000.0)
-        else:
+            self._begin_row(time.time() * 1000.0)  # before any await: a page's held frames can arrive during one
+        await self._broadcast({"type": "capture", "on": on})
+        if not on:
             await self.close_recordings()
         self._told_source = None
         await self._broadcast(self.rig_message())
+
+    def feed_params(self) -> dict:
+        """What the hub asks of the bridge's feed: the strokes of this row it has not logged."""
+        last = self._stroke_log.last_stroke if self._stroke_log is not None else None
+        return {} if last is None else {"strokes_after": str(last)}
+
+    def _queue_join(self, job: JoinJob) -> None:
+        for meta_path in job.metas.values():  # noted on disk, so a restart before the join still joins the row
+            write_meta(Paths.from_meta(self.sessions_dir, meta_path), join="waiting")
+        self._awaiting_join.update(job.metas.values())
+        self._rescore_queue.put_nowait(job)
 
     def on_stroke(self, msg: dict) -> None:
         """A stroke the bridge counted: kept for the row's join, and offered to the live verdicts."""
@@ -227,8 +279,7 @@ class Hub:
             self._rescore_queue.put_nowait(rec.paths.meta)
             job.metas[rec.view] = rec.paths.meta
         if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
-            self._awaiting_join.update(job.metas.values())
-            self._rescore_queue.put_nowait(job)
+            self._queue_join(job)
 
     # -- where the cameras stand ----------------------------------------------
     def _load_rig(self) -> Rig | None:
@@ -359,8 +410,7 @@ class Hub:
 
     async def _page_loop(self) -> None:
         """Tells every open page when the camera page changes on disk, as a pull onto new code does, so each
-        reloads to it without waiting for the hub to restart. While the cameras film it waits for them to stop:
-        a page reloading mid-row would lose that stretch of its view."""
+        reloads to it without waiting for the hub to restart, mid-row too."""
         loop = asyncio.get_running_loop()
         told = None
         while True:
@@ -369,12 +419,10 @@ class Hub:
             except OSError:  # a checkout can remove the file for a moment before writing it again
                 version = None
             if version is not None and version != told:
-                if told is None:
-                    told = version
-                elif not self.gate.on:
+                if told is not None:
                     log.info("the camera page changed to %s; telling the open pages to reload", version)
                     await self._broadcast({"type": "page", "version": version})
-                    told = version
+                told = version
             await asyncio.sleep(self.page_watch_s)
 
     async def _rescore_loop(self) -> None:
@@ -388,6 +436,8 @@ class Hub:
                     except Exception:
                         log.exception("could not join the row; `row form join` can do it from the saved tracks")
                     for kept in meta_path.metas.values():  # the row is joined: its video is the last step
+                        if kept.exists():
+                            write_meta(Paths.from_meta(self.sessions_dir, kept), join="done")
                         self._awaiting_join.discard(kept)
                         self._queue_keep(kept)
                     continue
@@ -553,25 +603,29 @@ class Hub:
     def _recording_for(self, client: Client, hub_ms: float) -> Recording:
         rec = self.recordings.get(client.view)
         if rec is None:
-            loop = asyncio.get_running_loop()
-
-            def on_pose(pose, when_ms, look=None, view=client.view):
-                target = self.clients.get(view)
-                if target is None or not target.clock.ready or self.pose_source(target) != "hub":
-                    return
-                # t: the frame's stamp back on the page's clock, so the page can time this pose itself.
-                # lag_ms: from that stamp to now, both on the hub's clock.
-                message = {"type": "pose", "pts": pose, "t": round(when_ms - target.clock.offset_ms, 1),
-                           "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
-                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
-                w, h = target.hello.get("width"), target.hello.get("height")
-                if isinstance(w, int) and isinstance(h, int):
-                    loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h, look)
-                loop.call_soon_threadsafe(self._send_look, target, look)
-
-            rec = self._recording_factory(client.view, hub_ms, self.sessions_dir, on_pose=on_pose)
-            self.recordings[client.view] = rec
+            rec = self.recordings[client.view] = self._new_recording(client.view, hub_ms)
+            if self._row_ms is not None:
+                write_meta(rec.paths, row_ms=self._row_ms)
         return rec
+
+    def _new_recording(self, view: str, started_ms: float) -> Recording:
+        loop = asyncio.get_running_loop()
+
+        def on_pose(pose, when_ms, look=None, view=view):
+            target = self.clients.get(view)
+            if target is None or not target.clock.ready or self.pose_source(target) != "hub":
+                return
+            # t: the frame's stamp back on the page's clock, so the page can time this pose itself.
+            # lag_ms: from that stamp to now, both on the hub's clock.
+            message = {"type": "pose", "pts": pose, "t": round(when_ms - target.clock.offset_ms, 1),
+                       "lag_ms": round(time.time() * 1000.0 - when_ms, 1)}
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(target.ws.send_json(message)))
+            w, h = target.hello.get("width"), target.hello.get("height")
+            if isinstance(w, int) and isinstance(h, int):
+                loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h, look)
+            loop.call_soon_threadsafe(self._send_look, target, look)
+
+        return self._recording_factory(view, started_ms, self.sessions_dir, on_pose=on_pose)
 
     def _to_bridge(self, view: str, pts: dict | None, width: int, height: int, look: dict | None = None) -> None:
         """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
@@ -593,7 +647,7 @@ class Hub:
             log.warning("%s sent a bad frame: %s", client.view, exc)
             client.ignored += 1
             return
-        if not self.gate.on or not client.clock.ready:
+        if self.stopping or not self.gate.on or not client.clock.ready:
             client.ignored += 1  # a late frame after "off", or one nobody can place in time yet
             return
         client.arrivals.append(time.monotonic())
@@ -612,7 +666,7 @@ class Hub:
     def accept_landmarks(self, client: Client, data: dict) -> None:
         """One frame's landmarks from the page's own pose model, stamped like its frame. Not taken for a
         view the hub reads itself: a page opened before that was so may still send them."""
-        if not self.gate.on or not client.clock.ready or client.view in HUB_MODELS:
+        if self.stopping or not self.gate.on or not client.clock.ready or client.view in HUB_MODELS:
             return
         width, height = int(data["w"]), int(data["h"])
         landmarks = page_landmarks(data["lm"], data.get("wl"), width, height)
@@ -689,7 +743,10 @@ class Hub:
             if kind == "ping":
                 await client.ws.send_json({"type": "pong", "c0": float(data["c0"]), "s": time.time() * 1000.0})
             elif kind == "sample":
+                was_ready = client.clock.ready
                 client.clock.add(float(data["c0"]), float(data["s"]), float(data["c1"]))
+                if client.clock.ready and not was_ready:  # the page holds its frames until they can be placed
+                    await client.ws.send_json({"type": "clock"})
             elif kind == "kp":
                 self.accept_landmarks(client, data)
             elif kind == "pose_source":
@@ -835,10 +892,10 @@ def renew_cert(dns_name: str) -> None:
 
 
 async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only: bool) -> None:
+    stop = asyncio.Event()  # launchd stops the hub with SIGTERM, mid-row included
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     runner = web.AppRunner(hub.app(), access_log=None)
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", port).start()
-    log.info("camera hub on http://127.0.0.1:%d", port)
     tls = {"ctx": None, "crt": None, "key": None}
 
     async def bind_tls() -> None:
@@ -855,7 +912,9 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
         except (OSError, ssl.SSLError, subprocess.CalledProcessError, SystemExit, StopIteration, KeyError, ValueError) as exc:
             log.error("no HTTPS port yet: %s. Run `row form hub cert` once; a page cannot use a camera over plain http.", exc)
 
-    await hub.start()
+    await hub.start()  # before any port opens: a page must find the row it was filming already resumed
+    await web.TCPSite(runner, "127.0.0.1", port).start()
+    log.info("camera hub on http://127.0.0.1:%d", port)
 
     def fetch_models() -> None:
         """Before the first row, so its first minute does not go to a download."""
@@ -869,15 +928,19 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
             log.error("cannot fetch the side view's pose model: %s", exc)
 
     asyncio.get_running_loop().run_in_executor(None, fetch_models)
-    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate, on_stroke=hub.on_stroke)
+    watcher = BridgeWatcher(hub.gate, bridge_url, hub.on_gate, on_stroke=hub.on_stroke, params=hub.feed_params,
+                            shown=hub.rowing())
     hub.pose_out = watcher.send_latest
     await watcher.start()
     reloaded = time.monotonic()
     try:
-        while True:
+        while not stop.is_set():
             if not local_only and tls["ctx"] is None:
                 await bind_tls()
-            await asyncio.sleep(TLS_RETRY_S)
+            try:
+                await asyncio.wait_for(stop.wait(), TLS_RETRY_S)
+            except asyncio.TimeoutError:  # its own class until Python 3.11
+                pass
             if tls["ctx"] is not None and time.monotonic() - reloaded > 3600:  # a renewed certificate, no restart
                 reloaded = time.monotonic()
                 try:
@@ -888,3 +951,7 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
         await watcher.stop()
         await hub.stop()
         await runner.cleanup()
+    # A join or a model download still running in a thread would hold the exit until launchd kills the hub.
+    # Both are done again by the next one.
+    logging.shutdown()
+    os._exit(0)

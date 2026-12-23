@@ -43,7 +43,7 @@
 // Runs off the page's main thread, so a background tab keeps reading, encoding and sending.
 const epoch = () => performance.timeOrigin + performance.now();
 const KEY = 0, DELTA = 1, JPEG = 2;
-let ws, url, capturing = false, stopped = false, forceJpeg = false;
+let ws, url, capturing = false, forceJpeg = false;
 let encoder = null, codec = null, reader = null, n = 0, sent = 0, lastSentAt = 0, needKey = true;
 const captured = new Map();
 
@@ -64,6 +64,34 @@ const POSE_STALL_MS = 5000;  // a frame unanswered this long means the model has
 let posePort = null, poseState = 'off', poseReason = '', poseDelegate = null, poseBusy = false, poseSentAt = 0;
 let seen = [], inferMs = [];  // [when drawn, ms after capture, source] for the poses of the last 5 s
 const poseDeclared = () => (poseState === 'loading' || poseState === 'ready') ? 'browser' : 'hub';
+
+// While the hub cannot be reached or cannot yet place this page's stamps in time (it is restarting), frames
+// and landmarks wait here, stamped as they were filmed, and go to it oldest first once it can.
+const HOLD_MS = 30000, RETRY_MS = 250, RETRY_MAX_MS = 2000;
+const BUFFER_MAX = 4_000_000;  // bytes waiting in the socket: past this the network is not keeping up
+let held = [], clockReady = false, reloadWanted = false, retryMs = RETRY_MS, size = { width: 0, height: 0 };
+const isOpen = () => !!ws && ws.readyState === 1;
+const canSend = () => isOpen() && clockReady;
+const startsPicture = (data) => typeof data !== 'string' && data[0] !== DELTA;
+function send(t, data) {
+  if (canSend() && !held.length) { ws.send(data); return; }
+  held.push({ t, data });
+  if (t - held[0].t <= HOLD_MS) return;
+  let i = 0;
+  while (i < held.length && t - held[i].t > HOLD_MS) i++;
+  // An H.264 delta whose keyframe went shows nothing: start the kept stretch at a picture that stands alone.
+  while (i < held.length && !startsPicture(held[i].data)) i++;
+  held.splice(0, i);
+}
+function drain() {
+  while (held.length && canSend() && ws.bufferedAmount < BUFFER_MAX) ws.send(held.shift().data);
+  // A new page version waits until the held frames are with the hub, or they would go with this page.
+  if (reloadWanted && !held.length && (!capturing || (isOpen() && ws.bufferedAmount === 0))) {
+    reloadWanted = false;
+    say({ type: 'reload' });
+  }
+}
+setInterval(drain, 50);
 function declarePose() {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'pose_source', source: poseDeclared(), reason: poseReason }));
   say({ type: 'posestate', state: poseState, delegate: poseDelegate, reason: poseReason });
@@ -94,7 +122,7 @@ function onPoseWorker(e) {
     if (poseState !== 'ready') return;
     noteDrawn('browser', epoch() - m.t);
     inferMs.push(m.ms); if (inferMs.length > 150) inferMs.shift();
-    if (ws && ws.readyState === 1 && capturing) ws.send(JSON.stringify({ type: 'kp', t: m.t, w: m.w, h: m.h, lm: m.lm, wl: m.wl }));
+    if (capturing) send(m.t, JSON.stringify({ type: 'kp', t: m.t, w: m.w, h: m.h, lm: m.lm, wl: m.wl }));
     say({ type: 'pose', lm: m.lm, local: true });
   }
 }
@@ -104,12 +132,14 @@ setInterval(() => {
 }, 1000);
 
 function connect() {
+  clockReady = false;
   ws = new WebSocket(url);
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
+    retryMs = RETRY_MS;
     say({ type: 'link', up: true });
     for (let i = 0; i < 6; i++) setTimeout(ping, i * 250);
-    ws.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', width: 0, height: 0 }));
+    ws.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', ...size }));
     declarePose();
   };
   ws.onmessage = (e) => {
@@ -117,9 +147,12 @@ function connect() {
     if (m.type === 'pong') {
       ws.send(JSON.stringify({ type: 'sample', c0: m.c0, s: m.s, c1: epoch() }));
       say({ type: 'rtt', rtt: epoch() - m.c0 });
+    } else if (m.type === 'clock') {
+      clockReady = true;
+      drain();
     } else if (m.type === 'capture') {
       capturing = m.on; needKey = true;
-      if (!m.on) stopReader();
+      if (!m.on) { stopReader(); held = []; }  // the row is over: nothing held belongs to the next one
       say({ type: 'capture', on: m.on });
     } else if (m.type === 'pose') {
       if (typeof m.t === 'number') noteDrawn('hub', epoch() - m.t);
@@ -128,10 +161,12 @@ function connect() {
   };
   ws.onclose = (e) => {
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
-    // Only the encoder goes: the camera reader keeps running (frames are dropped while the socket is
-    // down), so filming resumes by itself after the reconnect.
-    closeEncoder();
-    if (!stopped && !/another page/.test(e.reason || '')) setTimeout(connect, 2000);
+    // The camera and encoder keep running and their frames are held. The first held one is a keyframe, so
+    // the held stretch can be read even if the last frames sent were lost with the socket.
+    clockReady = false; needKey = true;
+    if (/another page/.test(e.reason || '')) { capturing = false; stopReader(); held = []; return; }
+    setTimeout(connect, retryMs);
+    retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   };
 }
 function ping() { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', c0: epoch() })); }
@@ -156,11 +191,11 @@ async function makeEncoder(w, h) {
         encoder = new VideoEncoder({
           output: (chunk) => {
             const c = captured.get(chunk.timestamp); captured.delete(chunk.timestamp);
-            if (c === undefined || ws.readyState !== 1) return;
+            if (c === undefined) return;
             const [t, encodeStart] = c;
             encodeSum += performance.now() - encodeStart; encodeN++;
             const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes);
-            ws.send(pack(chunk.type === 'key' ? KEY : DELTA, t, bytes)); sent++; lastSentAt = t;
+            send(t, pack(chunk.type === 'key' ? KEY : DELTA, t, bytes)); sent++; lastSentAt = t;
           },
           error: (e) => say({ type: 'error', text: 'encoder: ' + e.message }),
         });
@@ -202,10 +237,11 @@ async function handle(frame) {
     posePort.postMessage({ frame: copy, t }, [copy]);
   }
   try {
-    if (!capturing || ws.readyState !== 1 || ws.bufferedAmount > 4_000_000) { needKey = true; return; }
+    if (!capturing || (canSend() && !held.length && ws.bufferedAmount > BUFFER_MAX)) { needKey = true; return; }
     if (codec === null || (codec === 'h264' && !encoder)) {
       codec = await makeEncoder(frame.displayWidth, frame.displayHeight);
-      ws.send(JSON.stringify({ type: 'hello', codec, width: frame.displayWidth, height: frame.displayHeight }));
+      size = { width: frame.displayWidth, height: frame.displayHeight };
+      if (isOpen()) ws.send(JSON.stringify({ type: 'hello', codec, ...size }));
       say({ type: 'codec', codec, width: frame.displayWidth, height: frame.displayHeight });
     }
     if (codec === 'h264') {
@@ -219,7 +255,7 @@ async function handle(frame) {
       canvas.getContext('2d').drawImage(frame, 0, 0);
       const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
       encodeSum += performance.now() - encodeStart; encodeN++;
-      ws.send(pack(JPEG, t, new Uint8Array(await blob.arrayBuffer()))); sent++; lastSentAt = t;
+      send(t, pack(JPEG, t, new Uint8Array(await blob.arrayBuffer()))); sent++; lastSentAt = t;
     }
   } finally { frame.close(); }
   if (n % 30 === 0) say({ type: 'sent', sent });
@@ -242,6 +278,7 @@ onmessage = (e) => {
   }
   else if (m.type === 'readable') { basis = null; pump(m.readable); }
   else if (m.type === 'posefail') poseFailed(m.reason);
+  else if (m.type === 'reload') reloadWanted = true;
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
 </script>
@@ -354,8 +391,7 @@ function reloadForNewPage() {
   // page that comes within the minute waits it out, since the hub tells the open pages only once.
   const wait = 60000 - (Date.now() - Number(sessionStorage.getItem('reloaded-for-page') || 0));
   if (wait > 0) { if (!reloadLater) reloadLater = setTimeout(() => { reloadLater = 0; reloadForNewPage(); }, wait + 50); return; }
-  sessionStorage.setItem('reloaded-for-page', String(Date.now()));
-  location.reload();
+  worker.postMessage({ type: 'reload' });  // the worker answers once nothing it holds would be lost
 }
 const BONES = [['left_shoulder','right_shoulder'],['left_hip','right_hip'],['left_shoulder','left_hip'],['right_shoulder','right_hip'],
   ['left_shoulder','left_elbow'],['left_elbow','left_wrist'],['right_shoulder','right_elbow'],['right_elbow','right_wrist'],
@@ -432,6 +468,7 @@ worker.onmessage = (e) => {
   else if (m.type === 'posestate') { poseState = m; $('pose').textContent = poseLine(); }
   else if (m.type === 'posestats') $('pose').textContent = poseLine(m);
   else if (m.type === 'page') { if (m.version !== PAGE_VERSION) reloadForNewPage(); }
+  else if (m.type === 'reload') { sessionStorage.setItem('reloaded-for-page', String(Date.now())); location.reload(); }
   else if (m.type === 'look') { if (stream) { showHint(m.hint); showPosture(m.posture); } }
   else if (m.type === 'moments') {
     $('back').hidden = !m.waiting;

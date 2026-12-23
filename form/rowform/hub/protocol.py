@@ -34,6 +34,14 @@ def pack(kind: int, capture_ms: float, payload: bytes) -> bytes:
     return _HEADER.pack(kind, 0, capture_ms) + payload
 
 
+HEADER_BYTES = _HEADER.size
+
+
+def frame_ms(header: bytes) -> float:
+    """The capture time in a packed frame's first HEADER_BYTES."""
+    return _HEADER.unpack_from(header)[2]
+
+
 def unpack(data: bytes) -> Frame:
     if len(data) <= _HEADER.size:
         raise ProtocolError("frame shorter than its header")
