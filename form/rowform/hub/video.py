@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
+
 import numpy as np
 
 from .protocol import H264_DELTA, H264_KEY, JPEG
+from .spool import read_spool
 
 
 class FrameDecoder:
@@ -53,3 +57,28 @@ class FrameDecoder:
             if when is not None and keep:
                 out.append((when, frame.to_ndarray(format="bgr24")))
         return out
+
+
+def pictures(path: Path) -> Iterator[tuple[float, np.ndarray]]:
+    """(hub ms, BGR picture) of a stream's film, from its spool or from the kept video (`<name>.mp4` with
+    `<name>.timestamps.txt` beside it). A kept video's own clock can run behind the stamps, so each picture's
+    time is the stamps file's, never the MP4's."""
+    path = Path(path)
+    if path.suffix != ".mp4":
+        decoder = FrameDecoder()
+        for frame in read_spool(path):
+            yield from decoder.decode(frame.kind, frame.capture_ms, frame.payload)
+        return
+    import av
+
+    stamps = [float(x) for x in path.with_suffix(".timestamps.txt").read_text().split()]
+    n = 0
+    with av.open(str(path)) as video:
+        video.streams.video[0].thread_type = "AUTO"
+        for frame in video.decode(video=0):
+            if n >= len(stamps):
+                raise ValueError(f"{path.name} holds more pictures than its {len(stamps)} stamps")
+            yield stamps[n], frame.to_ndarray(format="bgr24")
+            n += 1
+    if n != len(stamps):
+        raise ValueError(f"{path.name} holds {n} pictures, its stamps file {len(stamps)}")

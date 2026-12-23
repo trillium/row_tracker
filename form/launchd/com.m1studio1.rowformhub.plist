@@ -19,7 +19,7 @@
         <string>hub</string>
         <string>run</string>
         <string>--keep</string>
-        <string>none</string>
+        <string>compressed</string>
         <string>--bridge</string>
         <string>ws://studio.hippo-tilapia.ts.net:8765/obs/ws</string>
     </array>

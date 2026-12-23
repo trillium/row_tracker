@@ -676,9 +676,29 @@ def check_hub(r, names):
         hint = f"; 127.0.0.1:{BRIDGE_PORT} is {lb.get('owner') or 'another program'}" if lb.get("bridge") is False else ""
         return FAIL, f"up, but it does not see the PM5 as connected, so it is not filming: check its --bridge feed{hint}"
     pages = sum(1 for v in (status.get("views") or {}).values() if v.get("connected"))
+    video = _video_problem(status.get("video") or {})
+    if video:
+        return video
     if pages == 0:
         return WARN, "up, but no camera page is open"
     return OK, f"up, {'filming' if status.get('capture') else 'waiting for the PM5'}, {pages} camera page{'s' if pages != 1 else ''} open"
+
+
+def _video_problem(video):
+    """The hub's kept-video archive (its /api/status video block, `--keep compressed`) when it needs a person: a
+    stream whose copy failed keeps its spool and is tried again at the next start; free space under the floor
+    has deleted every kept video it may, and spools are never deleted."""
+    failed = video.get("failed") or []
+    if video.get("floor_breached"):
+        extra = f"; {len(failed)} copy failed too" if failed else ""
+        return FAIL, (f"up, but free space is {video.get('free_gb')} GB, under the {video.get('floor_gb')} GB floor "
+                      f"with no kept video left to delete: free some disk{extra}")
+    if failed:
+        first = failed[0]
+        more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
+        return WARN, (f"up, but the video copy of {first.get('stream')} failed, its spool is kept and it is tried "
+                      f"again at the next hub start: {first.get('error')}{more}")
+    return None
 
 
 def diagnose(r, names):

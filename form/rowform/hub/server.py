@@ -31,6 +31,8 @@ from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
 from .clock import ClockSync
 from .export import start_export, unexported
+from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, start_keep,
+                   to_keep)
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose
@@ -68,6 +70,7 @@ PLACE_WINDOW_S = 60.0
 PLACE_TRY_S = 10.0
 PLACE_AGAIN_S = 60.0
 PAGE_WATCH_S = 1.0  # how often the hub reads the camera page on disk, to tell open pages when it changed
+VIDEO_STATUS_S = 10.0  # how long /api/status reuses its read of the kept videos
 EXPORT_POLL_S = 1.0  # how often a waiting or running export looks whether a row has started
 
 
@@ -106,12 +109,14 @@ def _median(values) -> float | None:
 class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
                  recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL,
-                 place_try_s: float = PLACE_TRY_S, placer: Executor | None = None, exporter=start_export):
+                 place_try_s: float = PLACE_TRY_S, placer: Executor | None = None, exporter=start_export, keeper=start_keep,
+                 floor_bytes: int = FLOOR_BYTES):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
         self.gate = gate or CaptureGate()
         self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
+        self._keeper, self.floor_bytes = keeper, floor_bytes
         self.clients: dict[str, Client] = {}
         self.recordings: dict[str, Recording] = {}
         # Where each live pose also goes, beside its own camera page: serve() points it at the
@@ -120,6 +125,11 @@ class Hub:
         self._pose_out_at: dict[str, float] = {}
         self._rescore_queue: asyncio.Queue[Path | JoinJob] = asyncio.Queue()
         self._export_queue: asyncio.Queue[Path] = asyncio.Queue()
+        self._keep_queue: asyncio.Queue[Path] = asyncio.Queue()
+        self._keep_queued: set[Path] = set()  # in the queue or running, so a stream is never kept twice at once
+        self._awaiting_join: set[Path] = set()  # re-scores whose row's join is queued: the join queues their keep
+        self.keep_running: Path | None = None
+        self._video_read: tuple[float, dict] | None = None
         # The jobs after a row take turns, so the computer runs one at a time: a re-score, a join or an export.
         self._after_row = asyncio.Lock()
         self.export_poll_s = EXPORT_POLL_S
@@ -144,11 +154,21 @@ class Hub:
         for meta_path in pending(self.sessions_dir):
             write_meta(Paths.from_meta(self.sessions_dir, meta_path), state="pending")
             self._rescore_queue.put_nowait(meta_path)
-        for meta_path in unexported(self.sessions_dir):
-            self._export_queue.put_nowait(meta_path)
+        if self.keep == "compressed":
+            # The keep job is the export: it writes the same video/<name>.mp4 and stamps, small. A copy cut
+            # short by the last stop is dropped and its stream copied again.
+            for part in clear_parts(self.sessions_dir):
+                log.info("dropped %s, a copy a restart cut short", part.name)
+            if not exclude_from_backup(self.sessions_dir):
+                log.warning("could not exclude %s from Time Machine", self.sessions_dir / "video")
+            for meta_path in to_keep(self.sessions_dir):
+                self._queue_keep(meta_path)
+        else:
+            for meta_path in unexported(self.sessions_dir):
+                self._export_queue.put_nowait(meta_path)
         apply_retention(self.sessions_dir, self.keep)
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
-                       asyncio.create_task(self._export_loop()), asyncio.create_task(self._page_loop()),
+                       asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop())]
 
     async def stop(self) -> None:
@@ -198,13 +218,16 @@ class Hub:
             except Exception:
                 log.exception("could not finish the %s recording; its stream stays for the next start", rec.view)
         # The exports first: queued ahead of the re-scores, they take the first turn after the row, so both of
-        # its videos are there within a minute and not after the re-scores.
-        for rec in finished:
-            self._export_queue.put_nowait(rec.paths.meta)
+        # its videos are there within a minute and not after the re-scores. Kept compressed, the keep job
+        # makes the video after the join instead.
+        if self.keep != "compressed":
+            for rec in finished:
+                self._export_queue.put_nowait(rec.paths.meta)
         for rec in finished:
             self._rescore_queue.put_nowait(rec.paths.meta)
             job.metas[rec.view] = rec.paths.meta
         if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
+            self._awaiting_join.update(job.metas.values())
             self._rescore_queue.put_nowait(job)
 
     # -- where the cameras stand ----------------------------------------------
@@ -364,6 +387,9 @@ class Hub:
                         await loop.run_in_executor(None, run_join, meta_path)
                     except Exception:
                         log.exception("could not join the row; `row form join` can do it from the saved tracks")
+                    for kept in meta_path.metas.values():  # the row is joined: its video is the last step
+                        self._awaiting_join.discard(kept)
+                        self._queue_keep(kept)
                     continue
                 try:
                     proc = self._rescorer(meta_path, self.sessions_dir, self.keep)
@@ -371,6 +397,8 @@ class Hub:
                     if code:
                         log.error("re-score of %s failed (exit %s); the live track and stream are kept",
                                   meta_path.name, code)
+                    elif meta_path not in self._awaiting_join:  # a stream a restart found: no join follows it
+                        self._queue_keep(meta_path)
                 except Exception:
                     log.exception("re-score of %s could not start", meta_path.name)
             # The re-score may have found moments to ask about; the open pages point to them.
@@ -425,6 +453,57 @@ class Hub:
             proc.terminate()
             raise
         return code
+
+    def _queue_keep(self, meta_path: Path) -> None:
+        """Queues a re-scored stream's keep job; only `--keep compressed` keeps."""
+        if self.keep != "compressed" or meta_path in self._keep_queued or not meta_path.exists():
+            return
+        self._keep_queued.add(meta_path)
+        self._keep_queue.put_nowait(meta_path)
+
+    async def _keep_loop(self) -> None:
+        """One keep job at a time, each its own background process (rowform.hub.keep). It waits for the cameras
+        by itself, so the hub's loop only starts and watches it; a failure is in the stream's meta and the
+        log, and the job is tried again at the next start."""
+        loop = asyncio.get_running_loop()
+        while True:
+            meta_path = await self._keep_queue.get()
+            self.keep_running = meta_path
+            try:
+                removed = await loop.run_in_executor(None, enforce_floor, self.sessions_dir, self.floor_bytes)
+                for path in removed:
+                    log.warning("free space was under the floor: deleted %s", path.name)
+                proc = self._keeper(meta_path, self.sessions_dir)
+                try:
+                    while (code := proc.poll()) is None:
+                        await asyncio.sleep(self.export_poll_s)
+                except asyncio.CancelledError:  # the hub stops: the restart drops its .part and starts it again
+                    proc.terminate()
+                    raise
+                if code:
+                    log.error("keeping %s failed (exit %s); its stream is left as it was and tried again at the next "
+                              "start", meta_path.name, code)
+                else:
+                    log.info("kept %s", meta_path.name)
+                await loop.run_in_executor(None, enforce_floor, self.sessions_dir, self.floor_bytes)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("keeping %s could not start", meta_path.name)
+            finally:
+                self.keep_running = None
+                self._keep_queued.discard(meta_path)
+                self._video_read = None
+
+    def video_status(self) -> dict:
+        """The /api/status video block, read from disk at most every few seconds."""
+        now = time.monotonic()
+        if self._video_read is None or now - self._video_read[0] > VIDEO_STATUS_S:
+            block = archive_status(self.sessions_dir, self.floor_bytes)
+            self._video_read = (now, block)
+        block = dict(self._video_read[1])
+        block["running"] = self.keep_running.stem if self.keep_running else None
+        return block
 
     def moments_message(self) -> dict:
         return {"type": "moments", "waiting": moments.waiting(self.sessions_dir)}
@@ -669,6 +748,7 @@ class Hub:
             }
         rig = self.live.rig
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
+                                  **({"video": self.video_status()} if self.keep == "compressed" else {}),
                                   "rig": {"judged_from": self.live.source, "last_error": self.place_error,
                                           "view_checks": self.view_checks,
                                           **({} if rig is None else {

@@ -136,6 +136,38 @@ class BrokenLinks(unittest.TestCase):
         self.assertTrue(line.startswith("Broken: camera hub."), line)
 
 
+class KeptVideo(unittest.TestCase):
+    """The hub keeps every row's video small (ROT-75, `--keep compressed`) and says in /api/status how it is
+    going; the ask was that this line names a failed copy or free space under the 50 GB floor."""
+
+    def hub_with(self, **video):
+        r = fixture("readings-healthy.json")
+        r["hub"] = copy.deepcopy(r["hub"])
+        r["hub"]["json"]["keep"] = "compressed"
+        r["hub"]["json"]["video"] = {"kept": 41, "kept_bytes": 7_900_000_000, "waiting": 0, "failed": [],
+                                     "free_gb": 450.2, "floor_gb": 50.0, "floor_breached": False, **video}
+        return r
+
+    def test_a_healthy_archive_changes_nothing(self):
+        got, _, _ = verdicts(self.hub_with())
+        self.assertEqual(got["camera hub"], (chain.WARN, "up, but no camera page is open"))
+
+    def test_a_failed_copy_is_named_with_its_stream_and_why(self):
+        r = self.hub_with(waiting=2, failed=[{"stream": "20261222T203505-hub-side", "error": "KeepError: the copy "
+                                              "decodes to 59 pictures, the spool holds 60"}])
+        got, line, _ = verdicts(r)
+        self.assertEqual(got["camera hub"], (chain.WARN, (
+            "up, but the video copy of 20261222T203505-hub-side failed, its spool is kept and it is tried again at "
+            "the next hub start: KeepError: the copy decodes to 59 pictures, the spool holds 60")))
+
+    def test_free_space_under_the_floor_with_no_kept_video_left_is_broken(self):
+        got, line, _ = verdicts(self.hub_with(free_gb=41.3, floor_breached=True))
+        self.assertEqual(got["camera hub"], (chain.FAIL, (
+            "up, but free space is 41.3 GB, under the 50.0 GB floor with no kept video left to delete: "
+            "free some disk")))
+        self.assertTrue(line.startswith("Broken: camera hub."), line)
+
+
 class Tailnet(unittest.TestCase):
     """Camera frames reached the hub 14 to 100 s late while tailscaled ran as a throttled
     launchd daemon and other work pushed the load past 500; the ask was to keep them within a

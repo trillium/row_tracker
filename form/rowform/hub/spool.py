@@ -3,7 +3,8 @@
 All of it lives under form/sessions/, which git ignores: it measures a person's
 body. `keep` is the video retention setting: none deletes the stream once the
 heavy re-score has replaced the live track and the stream has been copied into its
-MP4 (rowform.hub.export), week keeps it seven days, all keeps it.
+MP4 (rowform.hub.export), week keeps it seven days, all keeps it, and compressed keeps it
+until rowform.hub.keep has made and checked a small copy, then deletes it.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from .protocol import Frame, pack, unpack
 
-KEEP_CHOICES = ("none", "week", "all")
+KEEP_CHOICES = ("none", "week", "all", "compressed")
 WEEK_S = 7 * 24 * 3600
 _LEN = struct.Struct("<I")
 
@@ -39,6 +40,13 @@ class Paths:
         name = f"{stamp(started_ms)}-hub-{view}"
         return cls(sessions_dir / ".spool" / f"{name}.spool", sessions_dir / ".spool" / f"{name}.json",
                    sessions_dir / f"{name}.pose.csv")
+
+    def film(self) -> Path:
+        """What holds the stream's pictures now: its spool, or once the keep job has replaced it, the kept video
+        beside the meta that moved with it."""
+        if not self.spool.exists() and self.meta.with_suffix(".mp4").exists():
+            return self.meta.with_suffix(".mp4")
+        return self.spool
 
     @classmethod
     def from_meta(cls, sessions_dir: Path, meta_path: Path) -> "Paths":
@@ -95,6 +103,8 @@ def apply_retention(sessions_dir: Path, keep: str, now: float | None = None) -> 
     for meta_path in sorted((sessions_dir / ".spool").glob("*.json")):
         meta = read_meta(meta_path)
         if meta.get("state") != "rescored" or "exported_at" not in meta:
+            continue
+        if keep == "compressed":  # only rowform.hub.keep deletes a spool, after it has checked its copy
             continue
         age = now - meta.get("rescored_at", now)
         if keep == "all" or (keep == "week" and age < WEEK_S):
