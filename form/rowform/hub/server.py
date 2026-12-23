@@ -30,6 +30,7 @@ from ..tri import viewcheck
 from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
+from .body3d import WINDOW_S as BODY_WINDOW_S, live_body
 from .clock import ClockSync
 from .export import start_export, unexported
 from .link import MAX_POST_BYTES, PostLink, messages
@@ -195,7 +196,7 @@ class Hub:
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop()),
-                       asyncio.create_task(self._link_loop())]
+                       asyncio.create_task(self._link_loop()), asyncio.create_task(self._body_loop())]
 
     async def stop(self) -> None:
         """Leaves a row being filmed for the next hub to film on, and closes the pages' sockets so they hold
@@ -602,6 +603,28 @@ class Hub:
             if self.live.source != self._told_source:
                 self._told_source = self.live.source
                 await self._broadcast(self.rig_message())
+
+    async def _body_loop(self) -> None:
+        """While the cameras film, POSE_OUT_HZ a second: the two views' newest moment as one 3D body, up the
+        bridge feed beside the flat poses, for the /strokes page to draw (`body3d`)."""
+        loop = asyncio.get_running_loop()
+        failed = None  # the last failure logged: at ten a second, one that repeats is logged once
+        while True:
+            await asyncio.sleep(1 / POSE_OUT_HZ)
+            if not self.gate.on or self.pose_out is None:
+                continue
+            # The tracks are read on this loop, which adds their frames; only the pairing runs off it.
+            tails = [self.recordings[v].tail(BODY_WINDOW_S) if v in self.recordings else None for v in VIEWS]
+            try:
+                body = await loop.run_in_executor(None, live_body, self.live.rig, *tails, self.live.offset_s)
+            except Exception as exc:
+                if repr(exc) != failed:
+                    log.exception("the live 3D body failed")
+                failed = repr(exc)
+                continue
+            failed = None
+            if body is not None:
+                self.pose_out("body3d", body.message())
 
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:

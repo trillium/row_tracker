@@ -425,6 +425,18 @@ row form reread              # read kept rows again with the slow models (overni
   view, and keeps none of it. A slow link drops older poses instead of falling behind.
   The side view's pose also carries its `posture` (`{"hinge": -37.6}`, as the
   camera page prints it), which the rowing page prints under the side figure.
+- **Live 3D body on `/strokes`.** At the same rate, while the cameras film, the hub
+  pairs both views' last 3 s through the rig (`rowform.tri.angles.triangulate`) and
+  sends the newest moment both saw as one body (`rowform.hub.body3d`):
+  `{"type": "body3d", "state": "ok", "pts": {"left_knee": [f, l, u], ...}}`, metres in
+  the rower's own axes as the rig found them (f along the rail toward the feet, l to the
+  rower's left, u up), so the page draws it the same way however the laptops stand.
+  Until the hub has placed the cameras from this row's rowing (or the room check let
+  it keep the last row's rig), `state` is `learning`; with a rig but no moment both
+  views saw, `unseen`; `pts` is then null. A laptop moved during a row is drawn from
+  the old rig until the next placing, within a minute. A later reading of the same
+  moment joins the message as a field of its own, its points put in the same axes by
+  `body3d.to_rower`.
 - **Bridge feed.** The agent reads the bridge at the computer's own tailnet
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
