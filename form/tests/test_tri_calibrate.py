@@ -35,6 +35,7 @@ def test_two_cameras_70_degrees_apart_calibrate_to_their_true_baseline_and_focal
 
 def test_a_rig_saved_and_read_back_is_the_same_rig(tmp_path):
     rig = make_rig(70.0)
+    rig.dist = {"side": np.array([0.11, -0.07, 0.001, -0.002, 0.03]), "front45": np.array([-0.2, 0.05, 0.0, 0.004, 0.0])}
     rig.save(tmp_path / "rig.json")
     back = Rig.load(tmp_path / "rig.json")
     assert np.allclose(back.R, rig.R) and np.allclose(back.T, rig.T) and back.size == rig.size

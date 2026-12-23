@@ -193,8 +193,9 @@ def test_stopping_a_run_whose_queues_are_full_does_not_block(tmp_path):
     stopper = threading.Thread(target=run.abort, daemon=True)
     stopper.start()
     stopper.join(1.0)  # a blocking put on a full queue would never return
+    stopped_in_time = not stopper.is_alive()
     held.set()
-    assert not stopper.is_alive() and run.state == "failed"
+    assert stopped_in_time and run.state == "failed"
 
 
 def test_a_run_that_is_solving_says_so_and_takes_no_more_pictures(tmp_path, monkeypatch):
