@@ -41,9 +41,9 @@ def test_a_side_view_that_cannot_see_the_body_says_how_to_move_the_camera(name, 
     assert share(hints(name), wanted) >= 0.9
 
 
-def test_a_person_facing_the_side_camera_is_told_to_square_it():
-    # Standing face-on to the camera, as the side camera would see a rower it was not square to.
-    assert share(hints("framing-front"), framing.SQUARE) >= 0.9
+def test_a_side_camera_turned_to_the_front_is_not_told_to_turn_back():
+    # The rower, 2026-12-22: "I want both laptop cameras at about 45 degrees". Any angle that shows the body will do.
+    assert set(hints("framing-front")) == {None}
 
 
 @pytest.mark.parametrize("name", ["navy-demo-stroke", "navy-lunge", "navy-back-early", "navy-knees-early"])

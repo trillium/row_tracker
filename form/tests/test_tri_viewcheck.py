@@ -1,16 +1,12 @@
-"""Intent (ROT-27, captain's 3D answer): warn when a camera's view shifts so a recalibration is due. A laptop turned
-sideways leaves the two views consistent with each other (so no epipolar miss) and its 3D angles wrong, so each
-camera's room is matched against its calibration picture. The picture is a real frame of the Navy rowing video."""
+"""Intent: a laptop that was moved since the last row is not read as if it still stood there. Each camera's room is
+matched against its picture from when it was last placed. The picture is a real frame of the Navy rowing video."""
 
 import cv2
 import numpy as np
 import pytest
 
 from conftest import FIXTURES
-from rowfixtures import navy_row
-from rowform.join.session import join_row
 from rowform.tri import viewcheck as vc
-from tririg import body_tracks, make_rig
 
 
 @pytest.fixture(scope="module")
@@ -51,14 +47,3 @@ def test_references_survive_the_file(room, tmp_path):
     back = vc.load_references(tmp_path / "r.npz")["side"]
     assert back.size == ref.size and np.array_equal(back.desc, ref.desc)
     assert vc.load_references(tmp_path / "none.npz") == {}
-
-
-def test_a_camera_turned_sideways_is_judged_flat_with_a_warning_naming_it():
-    navy = navy_row()
-    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
-    shifts = {"side": {"shift_px": 0.4, "inliers": 300, "moved": False},
-              "front45": {"shift_px": 31.0, "inliers": 280, "moved": True}}
-    data = join_row(side, front, [], rig=make_rig(135.0), view_shift=shifts).to_dict()
-    assert data["views"]["side"]["angles"]["angles"] == "flat"
-    assert data["views"]["side"]["angles"]["recalibrate"] is True
-    assert any("front-left camera's view has shifted by 31 px" in w for w in data["warnings"])

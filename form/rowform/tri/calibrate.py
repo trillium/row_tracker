@@ -230,8 +230,9 @@ class _Stretch:
                                  [slope / SLOPE_SPREAD_DEG], (p[_HALF] - self.usual) / WIDTH_SPREAD_M])
         return np.concatenate([seen, PRIOR_PX * priors])
 
-    def fit(self, p: np.ndarray, rounds: int) -> tuple[np.ndarray, float]:
-        """Levenberg-Marquardt from `p`, its slopes read off by nudging each unknown."""
+    def fit(self, p: np.ndarray, rounds: int) -> tuple[np.ndarray, float, bool]:
+        """Levenberg-Marquardt from `p`, its slopes read off by nudging each unknown: the best placing, its cost,
+        and whether it settled there rather than ran out of rounds on the way."""
         self.body = None
         r = self.misses(p, keep=True)
         cost, damp = float(r @ r), 1e-2
@@ -246,14 +247,14 @@ class _Stretch:
                     break
                 damp *= 5
             else:
-                break
+                return p, cost, True
             gained = cost - float(tried @ tried)
             p, damp = p + step, max(damp / 5, 1e-7)
             r = self.misses(p, keep=True)
             cost = float(r @ r)
             if gained < 1e-4 * cost:
-                break
-        return p, cost
+                return p, cost, True
+        return p, cost, False
 
     def start(self, facing_deg: float, other_deg: float, lag_s: float) -> np.ndarray:
         """Two level cameras at START_M from the rower, facing these ways and looking straight at them."""
@@ -292,10 +293,11 @@ def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None 
     stretch = _Stretch(side, front, lag_s)
     if len(stretch) < MIN_MOMENTS:
         raise CalibrationError(f"both cameras saw the body together in only {len(stretch)} pictures")
-    best: tuple[np.ndarray, float] | None = None
+    best: tuple[np.ndarray, float, bool] | None = None
     if near is not None and near.size == stretch.size:
         best = stretch.fit(stretch.start_from(near), 20)
-    if best is None or np.median(stretch.px) > MAX_MISS_PX:
+    if best is None or not best[2] or np.median(stretch.px) > MAX_MISS_PX:
+        # From where a laptop no longer stands the way is long, and half-way there already looks believable.
         # A few rounds tell the starts apart; only the better one is worth finishing.
         tries = [stretch.fit(stretch.start(a, b, lag_s), 8) for a, b in STARTS] + ([best] if best else [])
         best = stretch.fit(min(tries, key=lambda t: t[1])[0], 50)

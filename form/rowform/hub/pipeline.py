@@ -357,8 +357,8 @@ class Recording:
                 if np.isfinite(share):
                     self._shoulders.append(share)
             # A camera that is not square to the rower sees the hinge foreshortened: better none than a wrong one.
-            if np.median(self._shoulders or [0.0]) <= TURNED:
-                look["posture"] = frame_posture(landmarks, max(self._near, key=self._near.get))
+            look["posture"] = None if np.median(self._shoulders or [0.0]) > TURNED else \
+                frame_posture(landmarks, max(self._near, key=self._near.get))
         self.look = look
         self.meter.add((time.time() * 1000.0 if now_ms is None else now_ms) - capture_ms)
 

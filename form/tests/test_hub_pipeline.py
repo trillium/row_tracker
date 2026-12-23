@@ -164,8 +164,10 @@ def test_the_side_view_is_read_by_rtmpose_live_and_after_the_row(tmp_path):
         assert got.joint("right_hip")[-1] == pytest.approx([235 - 150, 299], abs=30)  # the heavy track's hip; the thigh is 130 long
 
 
-def test_the_45_degree_view_keeps_mediapipe(tmp_path):
-    assert Recording("front45", T0_MS, tmp_path).model == "full"
+def test_the_front_left_view_is_read_by_the_same_model_as_the_side_one(tmp_path):
+    """The side view built out of both cameras is only as good as both readings: on a recorded row MediaPipe's
+    front-left torso put its catch about 10 degrees off."""
+    assert Recording("front45", T0_MS, tmp_path).model == "rtmpose-m"
 
 
 def test_a_row_is_filmed_rescored_and_its_video_deleted(tmp_path, stream):
@@ -290,8 +292,10 @@ def test_the_live_hinge_keeps_to_the_side_most_pictures_name_the_nearer(tmp_path
     for i in range(len(track)):
         landmarks = np.concatenate([track.xy[i], track.vis[i][:, None], track.world[i]], axis=1)
         rec.add_pose(T0_MS + track.t[i] * 1000, (track.height, track.width), landmarks)
-        got = rec.look["posture"]["hinge"]
-        read.append(min(("right", "left"), key=lambda side: abs(hinge(i, side) - got)))
+        got = rec.look["posture"]
+        read.append(got and min(("right", "left"), key=lambda side: abs(hinge(i, side) - got["hinge"])))
+    # The clip opens on two seconds filmed from the front quarter, where the hinge is foreshortened and none is read.
+    assert read[10] is None
     # The near side is the right. The first 14 pictures name the left; from the 40th on, the hinge is always
     # the right side's, though 16 of those pictures alone name the left.
     assert set(read[40:]) == {"right"}

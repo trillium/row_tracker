@@ -255,37 +255,48 @@ def run_live(live, side, front, messages):
     return sent
 
 
-def test_intent_rot27_with_a_rig_each_stroke_still_gets_its_verdicts_inside_the_bridges_limits():
-    from tririg import body_tracks, make_rig
+def at_45_degrees():
+    """Both laptops at 45 degrees, one on each side (tririg), the front-left one stamping 0.12 s late."""
+    from tririg import FRONT_LEFT, FRONT_RIGHT, film, rower, true_rig
 
-    navy = navy_row()
-    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
-    sent = run_live(LiveJoin(rig=make_rig(135.0)), side, front, pm5_messages(catches_of(side), 0.45))
-    sides = [b for b in sent if b["view"] == "side"]
-    assert len(sides) >= 6 and all(bridge_accepts(b) for b in sent)
-    assert not any(f["id"] == "recalibrate" for b in sides for f in b["flags"])
+    body = rower()
+    return (film(body, FRONT_RIGHT, "side", 2.5), film(body, FRONT_LEFT, "front45", 2.5, delay_s=0.12, seed=2),
+            true_rig(body, FRONT_RIGHT, FRONT_LEFT, 0.12))
 
 
-def test_intent_rot27_a_camera_that_moved_puts_a_recalibrate_flag_first_on_every_side_verdict():
-    from tririg import body_tracks, make_rig
+def test_with_the_side_laptop_turned_no_side_verdict_is_sent_until_the_cameras_are_placed_then_every_strokes_is():
+    """Intent (the rower, 2026-12-22): both laptops at 45 degrees. A verdict read off a turned picture is wrong, and an
+    empty one would show as a clean stroke, so the first strokes' wait and are then sent, not dropped."""
+    side, front, rig = at_45_degrees()
+    live, sent, pending = LiveJoin(), {"before": [], "after": []}, pm5_messages(catches_of(navy_row()), 0.45)
+    t0 = float(side.meta["t0"])
+    for now in np.arange(8.0, side.t[-1] + 1.0, 1.0):
+        while pending and pending[0]["t"] - t0 <= now:
+            live.add_stroke(pending.pop(0))
+        if now == 20.0:
+            live.use(rig, placed=True)
+        sent["before" if now < 20.0 else "after"] += live.poll(until(side, now), until(front, now))
+    assert {b["view"] for b in sent["before"]} == {"front45"}
+    sides = [b for b in sent["after"] if b["view"] == "side"]
+    assert [b["stroke"] for b in sides] == list(range(100, 108))
+    assert all(bridge_accepts(b) for b in sides)
+    assert live.source == "both cameras" and live.offset_s == 0.12
 
-    navy = navy_row()
-    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
-    moved = {"front45": {"shift_px": 31.0, "inliers": 250, "moved": True}}
-    sent = run_live(LiveJoin(rig=make_rig(135.0), view_shift=moved), side, front, pm5_messages(catches_of(side), 0.45))
-    sides = [b for b in sent if b["view"] == "side"]
-    assert len(sides) >= 6 and all(bridge_accepts(b) for b in sent)
-    assert all(b["flags"][0]["id"] == "recalibrate" for b in sides)
 
+def test_a_square_side_cameras_live_verdicts_are_the_same_with_and_without_a_rig():
+    """Intent: "keep the current 90-degree side view working until the 3D angles are proven against it"."""
+    from tririg import FRONT_LEFT, SQUARE, film, rower, true_rig
 
-def test_intent_rot27_live_side_results_carry_the_3d_hip_rule_with_a_rig_and_not_without_one():
-    from tririg import body_tracks, make_rig
-
-    side, front, _ = body_tracks(navy_row(), 135.0, noise_px=1.0)
-    keys = {}
-    for name, rig in (("rig", make_rig(135.0)), ("flat", None)):
-        live = LiveJoin(rig=rig)
-        run_live(live, side, front, pm5_messages(catches_of(side), 0.45))
-        keys[name] = {r.key for cam in live._cams for r in cam.side.rules}
-    assert "hip_hinge" in keys["rig"]
-    assert "hip_hinge" not in keys["flat"]
+    body = rower()
+    side, front = film(body, SQUARE, "side", 2.5), film(body, FRONT_LEFT, "front45", 2.5, delay_s=0.12, seed=2)
+    sent = {}
+    for name, rig in (("rig", true_rig(body, SQUARE, FRONT_LEFT, 0.12)), ("none", None)):
+        live = LiveJoin()
+        if rig is not None:
+            live.use(rig, placed=False)  # an earlier row's: its lag is not this row's, so it is still learned
+        sent[name] = [b for b in run_live(live, side, front, pm5_messages(catches_of(navy_row()), 0.45))
+                      if b["view"] == "side"]
+        assert live.offset_s == pytest.approx(0.12, abs=0.01)
+    assert len(sent["rig"]) == 8 and {f["id"] for b in sent["rig"] for f in b["flags"]} > {"catch"}
+    for ours, theirs in zip(sent["rig"], sent["none"]):
+        assert [f for f in ours["flags"] if f["id"] != "hip-hinge"] == theirs["flags"]  # the one rule only a rig can judge

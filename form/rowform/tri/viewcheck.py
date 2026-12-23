@@ -1,11 +1,10 @@
-"""Tells whether a camera still looks at the room it was calibrated on.
+"""Tells whether a camera still looks at the room it looked at when it was last placed.
 
-Two cameras at about the same height make epipolar lines nearly horizontal, so a laptop that is turned
-sideways moves every joint along its own epipolar line: the two views stay consistent with each other and
-the 3D points are still wrong. The epipolar miss in `angles.drift_px` sees only the shifts that leave that
-line. This check looks at each camera alone instead: the room behind the rower, matched between a picture
-taken at calibration and the first picture of a row. Features on the rower, who sits differently, are
-thrown out as outliers by the fit, and the median shift of those that agree is the camera's move.
+At the start of a row nobody has rowed yet, so the cameras' places (`calibrate`) can only be the last row's, and
+those hold only if neither laptop was moved since. This check looks at each camera alone: the room behind the
+rower, matched between a picture kept at the last placing and the first picture of a row. Features on the rower,
+who sits differently, are thrown out as outliers by the fit, and the median shift of those that agree is the
+camera's move.
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ REFERENCE_FILE = "rig-reference.npz"
 
 @dataclass
 class Reference:
-    xy: np.ndarray  # (n, 2) feature positions at calibration
+    xy: np.ndarray  # (n, 2) feature positions when the camera was placed
     desc: np.ndarray  # (n, 32) ORB descriptors
     size: tuple[int, int]
 

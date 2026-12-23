@@ -124,6 +124,12 @@ async def next_of(ws, kind):
             return msg
 
 
+@pytest.fixture
+def front_page_reads_itself(monkeypatch):
+    """The hub reads both views. A view left out of HUB_MODELS is read by its own page, with the hub as fallback."""
+    monkeypatch.delitem(server.HUB_MODELS, "front45")
+
+
 async def browser_page(client, view):
     """A page whose own browser reads its pose, with its clock synced."""
     ws = await client.ws_connect(f"/ws?view={view}")
@@ -352,7 +358,7 @@ async def test_the_link_flag_in_a_strokes_message_also_drives_the_cameras():
 
 
 # -- the pose read in the page's own browser ------------------------------------
-async def test_a_page_reading_its_own_pose_leaves_the_hubs_model_idle(client, hub):
+async def test_a_page_reading_its_own_pose_leaves_the_hubs_model_idle(client, hub, front_page_reads_itself):
     """The ask: the laptop's browser shares the pose work. Its frames are still filmed, for the re-score
     after the row, but the hub's model reads none of them, and its landmarks land on the hub's clock."""
     ws = await browser_page(client, "front45")
@@ -379,7 +385,7 @@ async def test_a_page_that_says_nothing_of_its_pose_is_read_by_the_hub(client, h
     await ws.close()
 
 
-async def test_the_hub_reads_a_view_whose_page_stops_sending_landmarks(client, hub, monkeypatch):
+async def test_the_hub_reads_a_view_whose_page_stops_sending_landmarks(client, hub, monkeypatch, front_page_reads_itself):
     """The hub is the fallback of a view its page reads: one page's landmarks stop, so the hub reads that
     view and tells that page; the other page keeps reading its own."""
     monkeypatch.delitem(server.HUB_MODELS, "side")  # two views read by their pages, to tell one from the other
@@ -416,15 +422,13 @@ async def test_the_side_view_is_the_hubs_whatever_its_page_says(client, hub):
     await ws.close()
 
 
-async def test_each_page_is_told_whether_the_hub_reads_its_view(client):
-    """The side page then never loads a model of its own, and can say which one reads it."""
-    side = await (await client.get("/camera?view=side")).text()
-    front = await (await client.get("/camera?view=front45")).text()
-    assert "const HUB_MODEL = 'rtmpose-m';" in side
-    assert "const HUB_MODEL = '';" in front
+async def test_each_page_is_told_that_the_hub_reads_its_view(client):
+    """Neither page then loads a model of its own, and each can say which one reads it."""
+    for view in ("side", "front45"):
+        assert "const HUB_MODEL = 'rtmpose-m';" in await (await client.get(f"/camera?view={view}")).text()
 
 
-async def test_a_page_loading_its_model_gets_a_grace_then_the_hub_reads_it(client, hub, monkeypatch):
+async def test_a_page_loading_its_model_gets_a_grace_then_the_hub_reads_it(client, hub, monkeypatch, front_page_reads_itself):
     monkeypatch.setattr(server, "POSE_LOAD_GRACE_S", 0.3)
     ws = await browser_page(client, "front45")
     await send_frame(ws, page_now())  # no landmarks yet: the page's model is still loading
@@ -473,10 +477,9 @@ async def test_the_hubs_pose_brings_its_hint_and_posture_to_the_page(client, hub
     await bridge.close()
 
 
-async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path):
-    """The same for a page whose browser reads its pose, the 45-degree view's (the hub reads the side view
-    itself): the hub reads the landmarks the page sent and answers with the camera's hint. Only the side
-    view has a posture, so neither the page nor the bridge feed gets one here."""
+async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp_path, front_page_reads_itself):
+    """The same for a page whose browser reads its pose: the hub reads the landmarks the page sent and answers
+    with the camera's hint. Only the side view has a posture, so neither the page nor the bridge feed gets one here."""
     gate = CaptureGate(grace_s=0.3)
     gate.update(True)
     real = Hub(tmp_path, gate=gate, recording_factory=Recording, rescorer=lambda *a: FakeProc())
@@ -499,7 +502,7 @@ async def test_a_page_reading_its_own_pose_is_told_what_its_newest_pose_says(tmp
         await c.close()
 
 
-async def test_status_shows_who_reads_each_view_and_how_fast(client, hub):
+async def test_status_shows_who_reads_each_view_and_how_fast(client, hub, front_page_reads_itself):
     ws = await browser_page(client, "front45")
     for i in range(3):
         await send_frame(ws, page_now(), KP[i])
@@ -659,7 +662,7 @@ async def test_the_hubs_own_pose_goes_to_the_bridge_with_its_picture_size(client
     await bridge.close()
 
 
-async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub):
+async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub, front_page_reads_itself):
     """The same for a page whose own browser reads the pose: the hub sends the bridge the model's
     joints of the landmarks the page sent, as shares of the page's picture, with its size."""
     bridge, watcher, got = await watched_bridge(hub)

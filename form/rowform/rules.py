@@ -21,6 +21,7 @@ standards; every number lives in Thresholds so it can be tuned to one body.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
@@ -326,7 +327,8 @@ def _consistency_metrics(k: Kinematics, s: Stroke) -> dict[str, float]:
 def rule_consistency(metrics: list[dict[str, float]], i: int, th: Thresholds) -> RuleResult:
     if len(metrics) < th.consistency_min_strokes:
         return _skip(7, f"needs {th.consistency_min_strokes} strokes to compare, have {len(metrics)}")
-    with np.errstate(all="ignore"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a side view nobody could judge has no angle in any stroke
         med = {key: float(np.nanmedian([m[key] for m in metrics])) for key in metrics[0]}
     m = metrics[i]
     checks = []

@@ -1,1 +1,1 @@
-"""Two calibrated cameras into 3D: a ChArUco board, the rig it gives, and joint angles in space."""
+"""Two laptops' views into one body: where the cameras stand, the side view built from both, joints in space."""
