@@ -20,10 +20,23 @@ def joint(a, name):
     return a[:, JOINT_NAMES.index(name)]
 
 
+def interior_deg(a, b, c):
+    """The angle at b by the law of cosines on the three side lengths: a formula of the test's own."""
+    ab, bc, ac = (np.linalg.norm(x - y, axis=1) for x, y in ((a, b), (b, c), (a, c)))
+    return np.degrees(np.arccos(np.clip((ab**2 + bc**2 - ac**2) / (2 * ab * bc), -1, 1)))
+
+
 def true_angles(truth, side):
-    return {"knee": angle3(joint(truth, f"{side}_hip"), joint(truth, f"{side}_knee"), joint(truth, f"{side}_ankle")),
-            "hip": angle3(joint(truth, f"{side}_shoulder"), joint(truth, f"{side}_hip"), joint(truth, f"{side}_knee")),
-            "elbow": angle3(joint(truth, f"{side}_shoulder"), joint(truth, f"{side}_elbow"), joint(truth, f"{side}_wrist"))}
+    j = lambda n: joint(truth, f"{side}_{n}")  # noqa: E731
+    return {"knee": interior_deg(j("hip"), j("knee"), j("ankle")),
+            "hip": interior_deg(j("shoulder"), j("hip"), j("knee")),
+            "elbow": interior_deg(j("shoulder"), j("elbow"), j("wrist"))}
+
+
+def test_angle3_reads_a_right_angle_as_90_and_a_straight_limb_as_180():
+    b = np.zeros((1, 3))
+    assert angle3(np.array([[1.0, 0, 0]]), b, np.array([[0, 1.0, 0]]))[0] == pytest.approx(90.0)
+    assert angle3(np.array([[1.0, 0, 0]]), b, np.array([[-2.0, 0, 0]]))[0] == pytest.approx(180.0)
 
 
 @pytest.fixture(scope="module")
@@ -112,3 +125,43 @@ def test_a_row_with_no_rig_is_judged_flat_without_a_warning(navy):
     data = join_row(side, front, []).to_dict()
     assert data["views"]["side"]["angles"] == {"angles": "flat", "reason": "no calibration"}
     assert not [w for w in data["warnings"] if "3D" in w or "calibrat" in w]
+
+
+def test_cameras_that_run_half_a_frame_apart_still_give_angles_good_to_2_degrees_and_no_drift_warning(navy):
+    rig = make_rig(135.0)
+    side, front, truth = body_tracks(navy, 135.0, noise_px=1.0, front_delay_s=1 / 60)  # half a frame at 30 fps
+    j = triangulate(rig, side, front, 0.0)
+    got, want = body_angles(j, "right"), true_angles(truth, "right")
+    for name in ("knee", "hip", "elbow"):
+        ok = np.isfinite(got[name])
+        assert ok.mean() > 0.9
+        assert np.median(np.abs(got[name][ok] - want[name][ok])) < 2.0, name
+    assert drift_px(j) < 6.0
+
+
+def test_an_arm_the_front_camera_cannot_see_keeps_its_flat_verdicts_while_the_knee_and_hip_go_3d(navy):
+    from rowform.kinematics import compute
+    from rowform.rules import Thresholds
+    from rowform.tri.judge import judge_3d
+
+    rig = make_rig(135.0)
+    side, front, _ = body_tracks(navy, 135.0, noise_px=1.0)
+    k = compute(side)
+    for name in ("elbow", "wrist"):
+        front.vis[:, JOINT_NAMES.index(f"{k.side}_{name}")] = 0.0
+    three = judge_3d(rig, k, side, front, 0.0, Thresholds())
+    assert three.info["angles"] == "3d" and three.info["flat_angles"] == ["elbow"]
+    assert three.kinematics.elbow is not None and np.allclose(three.kinematics.elbow, k.elbow, equal_nan=True)
+    assert not np.allclose(three.kinematics.knee, k.knee, equal_nan=True)
+
+
+def test_a_front_view_that_loses_the_rower_is_judged_flat_not_failed(navy):
+    from rowform.kinematics import compute
+    from rowform.rules import Thresholds
+    from rowform.tri.judge import judge_3d
+
+    rig = make_rig(135.0)
+    side, front, _ = body_tracks(navy, 135.0)
+    front.vis[:] = 0.0
+    three = judge_3d(rig, compute(side), side, front, 0.0, Thresholds())
+    assert three.kinematics is None and three.info["reason"] == "too few frames seen by both views"

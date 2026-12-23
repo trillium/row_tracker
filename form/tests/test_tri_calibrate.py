@@ -33,11 +33,13 @@ def test_two_cameras_70_degrees_apart_calibrate_to_their_true_baseline_and_focal
     assert np.allclose(rig.T.reshape(3), truth.T.reshape(3), atol=0.05 * truth.baseline_m)
 
 
-def test_a_rig_saved_and_read_back_triangulates_the_same(tmp_path):
+def test_a_rig_saved_and_read_back_is_the_same_rig(tmp_path):
     rig = make_rig(70.0)
     rig.save(tmp_path / "rig.json")
     back = Rig.load(tmp_path / "rig.json")
     assert np.allclose(back.R, rig.R) and np.allclose(back.T, rig.T) and back.size == rig.size
+    for view in ("side", "front45"):
+        assert np.allclose(back.K[view], rig.K[view]) and np.allclose(back.dist[view], rig.dist[view])
     assert Rig.load(tmp_path / "missing.json") is None
 
 

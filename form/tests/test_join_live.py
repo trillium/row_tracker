@@ -276,3 +276,16 @@ def test_intent_rot27_a_camera_that_moved_puts_a_recalibrate_flag_first_on_every
     sides = [b for b in sent if b["view"] == "side"]
     assert len(sides) >= 6 and all(bridge_accepts(b) for b in sent)
     assert all(b["flags"][0]["id"] == "recalibrate" for b in sides)
+
+
+def test_intent_rot27_live_side_results_carry_the_3d_hip_rule_with_a_rig_and_not_without_one():
+    from tririg import body_tracks, make_rig
+
+    side, front, _ = body_tracks(navy_row(), 135.0, noise_px=1.0)
+    keys = {}
+    for name, rig in (("rig", make_rig(135.0)), ("flat", None)):
+        live = LiveJoin(rig=rig)
+        run_live(live, side, front, pm5_messages(catches_of(side), 0.45))
+        keys[name] = {r.key for cam in live._cams for r in cam.side.rules}
+    assert "hip_hinge" in keys["rig"]
+    assert "hip_hinge" not in keys["flat"]

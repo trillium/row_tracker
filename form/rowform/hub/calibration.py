@@ -28,7 +28,6 @@ log = logging.getLogger("rowform.hub.calibration")
 DURATION_S = 30.0
 DETECT_EVERY_MS = 100.0  # at most ten searches a second per camera: the board is held nearly still, and a search takes ~20 ms
 QUEUE = 120  # four seconds of one camera's frames; past that the decoder is behind and frames are dropped
-REFERENCE_AFTER_FRAMES = 5  # the room picture is taken once the page's camera has settled its exposure
 
 
 class _ViewWorker(threading.Thread):
@@ -44,7 +43,9 @@ class _ViewWorker(threading.Thread):
         self.frames = 0
         self.dropped = 0
         self.size: tuple[int, int] | None = None
-        self.reference: viewcheck.Reference | None = None
+        self.last_img = None  # the run's last picture: the room reference, taken when the camera has long settled
+        self.error: str | None = None
+        self._stopped = threading.Event()
         self.last_seen_ms: float | None = None
         self._last_search = -1e18
         self._lock = threading.Lock()
@@ -56,15 +57,26 @@ class _ViewWorker(threading.Thread):
             self.dropped += 1
 
     def run(self) -> None:
+        try:
+            self._work()
+        except Exception as exc:  # a dead worker must fail the run, not leave finish() waiting on it
+            log.exception("calibration worker for the %s camera failed", self.view)
+            self.error = f"The {self.view} camera's pictures could not be read ({exc.__class__.__name__})."
+
+    def _work(self) -> None:
         while True:
-            frame = self.inbox.get()
+            try:
+                frame = self.inbox.get(timeout=0.2)
+            except queue.Empty:
+                if self._stopped.is_set():
+                    return
+                continue
             if frame is None:
                 return
             for ms, img in self.decoder.decode(frame.kind, frame.capture_ms, frame.payload):
                 self.frames += 1
                 self.size = (img.shape[1], img.shape[0])
-                if self.reference is None and self.frames > REFERENCE_AFTER_FRAMES:
-                    self.reference = viewcheck.reference_from(img)
+                self.last_img = img
                 if ms - self._last_search < DETECT_EVERY_MS:
                     continue
                 self._last_search = ms
@@ -81,7 +93,8 @@ class _ViewWorker(threading.Thread):
             return list(self.detections)
 
     def stop(self) -> None:
-        self.inbox.put(None)
+        """Never blocks: the worker ends when its queue runs dry, so a full queue cannot hold the caller."""
+        self._stopped.set()
 
 
 class CalibrationRun:
@@ -127,6 +140,7 @@ class CalibrationRun:
     def finish(self) -> dict:
         """Solves the rig from what both cameras saw and writes it, with the room references. Blocking: the hub
         runs it off the event loop."""
+        self.state = "solving"  # no more pictures are taken, and a row that starts meanwhile is not this run's to abort
         for w in self.workers.values():
             w.stop()
         for w in self.workers.values():
@@ -134,6 +148,9 @@ class CalibrationRun:
         dets = {v: w.snapshot() for v, w in self.workers.items()}
         self.pairs = len(pair_detections(dets["side"], dets["front45"]))
         try:
+            errors = [w.error for w in self.workers.values() if w.error]
+            if errors:
+                raise CalibrationError(errors[0])
             if any(w.size is None for w in self.workers.values()):
                 raise CalibrationError("A camera sent no pictures. Open its page and allow its camera.")
             rig = calibrate(dets, {v: w.size for v, w in self.workers.items()})
@@ -142,7 +159,7 @@ class CalibrationRun:
             log.warning("calibration failed: %s", exc)
             return self.status()
         rig.save(self.sessions_dir / RIG_FILE)
-        refs = {v: w.reference for v, w in self.workers.items() if w.reference is not None}
+        refs = {v: r for v, w in self.workers.items() if (r := viewcheck.reference_from(w.last_img)) is not None}
         ref_path = self.sessions_dir / viewcheck.REFERENCE_FILE
         if len(refs) == len(VIEWS):
             viewcheck.save_references(ref_path, refs)

@@ -121,6 +121,7 @@ class Hub:
         self.view_checks: dict[str, dict] = {}  # this row's room check per view: ViewShift.to_dict()
         self._check_tries: dict[str, int] = {}
         self._room: dict[str, viewcheck.Reference] = {}
+        self._row_rig: Rig | None = None
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -152,7 +153,8 @@ class Hub:
         if on:
             self.view_checks, self._check_tries = {}, {}
             self._room = self._load_room()
-            self.live = LiveJoin(rig=self._load_rig(), view_shift=self.view_checks)
+            self._row_rig = self._load_rig()  # the rig this row's verdicts use, also for its join after the re-scores
+            self.live = LiveJoin(rig=self._row_rig, view_shift=self.view_checks)
             self._stroke_log = StrokeLog(self.sessions_dir, time.time() * 1000.0)
         else:
             await self.close_recordings()
@@ -170,7 +172,7 @@ class Hub:
         stroke_log, self._stroke_log = self._stroke_log, None
         loop = asyncio.get_running_loop()
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
-                      view_checks=dict(self.view_checks))
+                      view_checks=dict(self.view_checks), rig=self._row_rig, rig_given=True)
         for rec in recs:  # one view failing to finish must not strand the other
             try:
                 await loop.run_in_executor(None, rec.finish)
@@ -203,7 +205,7 @@ class Hub:
         """Turns both cameras on for `DURATION_S` so the board can be shown; the reason, if it cannot."""
         if self.gate.on:
             return False, "A row is being filmed: calibrate when it is over."
-        if self._calibrating():
+        if self._calibrating() or (self.calibration is not None and self.calibration.state == "solving"):
             return False, "A calibration is already running."
         missing = [v for v in VIEWS if v not in self.clients]
         if missing:
@@ -229,8 +231,10 @@ class Hub:
                     done = run.status()
                 await self._broadcast(done)
                 await self._broadcast({"type": "capture", "on": self.gate.on})
-                self.view_checks = {}  # a new rig starts from a room that matches it
-                self._room = self._load_room()
+                if not self.gate.on:  # a row that started during the solve keeps the rig and room it began with
+                    self.view_checks.clear()  # a new rig starts from a room that matches it; LiveJoin shares this dict
+                    self._check_tries.clear()
+                    self._room = self._load_room()
                 await self._broadcast(self.rig_message())
             else:
                 await self._broadcast(run.status())
@@ -255,6 +259,11 @@ class Hub:
             log.exception("room check of the %s camera failed", view)
             return
         if result is None or result["shift_px"] is None:  # nothing to tell from this picture: the next keyframe tries again
+            if self._check_tries.get(view, 0) >= VIEW_CHECK_TRIES:
+                # Recorded, so the log, /api/status and the joined row say the check did not run.
+                self.view_checks[view] = {"shift_px": None, "inliers": 0, "moved": False}
+                log.warning("%s camera: could not tell from %d pictures whether it moved since calibration",
+                            view, VIEW_CHECK_TRIES)
             return
         self.view_checks[view] = result
         await self._broadcast(self.rig_message())
@@ -539,6 +548,9 @@ class Hub:
 
     async def calibration_http(self, request: web.Request) -> web.Response:
         if request.method == "POST":
+            origin = request.headers.get("Origin")
+            if origin and urlsplit(origin).netloc != request.headers.get("Host"):
+                raise web.HTTPForbidden(text="cross-site request refused")
             ok, why = self.start_calibration()
             if ok:
                 await self._broadcast({"type": "capture", "on": True})

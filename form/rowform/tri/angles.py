@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from ..join.offsets import absolute_times, pair_frames
+from ..join.offsets import PAIR_TOLERANCE_S, absolute_times
 from ..kinematics import SMOOTH_SECONDS, Kinematics, _fill_gaps, smooth
 from ..rules import Check, RuleResult, Thresholds
 from ..strokes import Stroke
@@ -49,18 +49,30 @@ def triangulate(rig: Rig, side: PoseTrack, front: PoseTrack, offset_s: float) ->
     n, nj = len(side), len(JOINT_NAMES)
     xyz = np.full((n, nj, 3), np.nan)
     epi = np.full((n, nj), np.nan)
-    pairs = pair_frames(absolute_times(side), absolute_times(front), offset_s)
-    if not pairs:
+    # The cameras free-run, so a front frame is up to half a frame off the side frame it pairs with, and a knee
+    # moves centimetres in that time: the front joints are read at the side frame's own instant.
+    if len(front) < 2 or len(side) == 0:
         return Joints3D(xyz, epi, 0)
-    si = np.array([p[0] for p in pairs])
-    fi = np.array([p[1] for p in pairs])
-    a, b = side.xy[si], front.xy[fi]  # (P, J, 2)
+    t_front = absolute_times(front) - offset_s
+    t_side = absolute_times(side)
+    right = np.searchsorted(t_front, t_side).clip(1, max(len(t_front) - 1, 1))
+    left = right - 1
+    span = t_front[right] - t_front[left]
+    si = np.nonzero((t_side >= t_front[left]) & (t_side <= t_front[right]) & (span <= 2 * PAIR_TOLERANCE_S + 1e-9))[0]
+    pairs = si
+    if not len(si):
+        return Joints3D(xyz, epi, 0)
+    w = ((t_side[si] - t_front[left[si]]) / np.maximum(span[si], 1e-9))[:, None, None]
+    fl, fr = left[si], right[si]
+    a = side.xy[si]  # (P, J, 2)
+    b = front.xy[fl] * (1 - w) + front.xy[fr] * w
+    front_vis = np.minimum(front.vis[fl], front.vis[fr])
     ok = np.isfinite(a).all(-1) & np.isfinite(b).all(-1) \
-        & (side.vis[si] >= MIN_VISIBILITY) & (front.vis[fi] >= MIN_VISIBILITY)
+        & (side.vis[si] >= MIN_VISIBILITY) & (front_vis >= MIN_VISIBILITY)
+    if not ok.any():
+        return Joints3D(xyz, epi, len(pairs))
     pa = cv2.undistortPoints(a[ok].reshape(-1, 1, 2), rig.K["side"], rig.dist["side"]).reshape(-1, 2)
     pb = cv2.undistortPoints(b[ok].reshape(-1, 1, 2), rig.K["front45"], rig.dist["front45"]).reshape(-1, 2)
-    if len(pa) == 0:
-        return Joints3D(xyz, epi, len(pairs))
     h = cv2.triangulatePoints(rig.projection("side"), rig.projection("front45"), pa.T, pb.T)
     pts = (h[:3] / h[3]).T  # (M, 3) in the side camera's frame
     depth_front = (rig.R @ pts.T + rig.T.reshape(3, 1))[2]
@@ -109,11 +121,11 @@ def body_angles(j: Joints3D, side: str) -> dict[str, np.ndarray]:
 
 
 def with_3d(k: Kinematics, angles: dict[str, np.ndarray]) -> Kinematics:
-    """`k` with its knee and elbow swapped for the 3D ones, and the hip added. Short gaps are bridged and
+    """`k` with the knee, elbow and hip named in `angles` swapped for the 3D ones. Short gaps are bridged and
     the signal smoothed exactly as the flat ones were, so every rule reads them the same way."""
     window = max(1, int(round(SMOOTH_SECONDS * k.fps)) | 1)
     prepared = {name: smooth(_fill_gaps(x, k.t), window) for name, x in angles.items()}
-    return replace(k, knee=prepared["knee"], elbow=prepared["elbow"], hip=prepared["hip"])
+    return replace(k, **prepared)
 
 
 def drift_px(j: Joints3D) -> float:

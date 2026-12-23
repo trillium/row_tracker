@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from ..kinematics import Kinematics
@@ -51,6 +52,9 @@ def judge_3d(rig: Rig | None, k: Kinematics, side: PoseTrack, front: PoseTrack |
                       [moved + " Judged flat until then."])
     try:
         joints = triangulate(rig, side, front, offset_s)
+    except cv2.error as exc:
+        return ThreeD(None, {"angles": "flat", "reason": "triangulation failed"},
+                      [f"The 3D angles could not be worked out ({exc.__class__.__name__}): judged flat."])
     except RigMismatch as exc:
         return ThreeD(None, {"angles": "flat", "reason": "rig does not fit the pictures"},
                       [f"The 3D rig does not fit this row ({exc}): judged flat. Calibrate again."])
@@ -65,10 +69,18 @@ def judge_3d(rig: Rig | None, k: Kinematics, side: PoseTrack, front: PoseTrack |
         info["recalibrate"] = True
         return ThreeD(None, info, [warning + " Judged flat until then."])
     angles = body_angles(joints, k.side)
-    coverage = float(np.mean(np.isfinite(angles["knee"])))
-    info["coverage"] = round(coverage, 2)
-    if coverage < MIN_COVERAGE:
+    coverage = {name: float(np.mean(np.isfinite(x))) for name, x in angles.items()}
+    info["coverage"] = round(coverage["knee"], 2)
+    info["coverage_by_angle"] = {name: round(c, 2) for name, c in coverage.items()}
+    # Each angle stands on its own frames: an arm the front camera cannot see keeps its flat verdicts.
+    seen = {name: x for name, x in angles.items() if coverage[name] >= MIN_COVERAGE}
+    if not seen:
         info["reason"] = "too few frames seen by both views"
-        return ThreeD(None, info, [f"Only {coverage:.0%} of frames had the {k.side} leg in both views: judged flat."])
+        return ThreeD(None, info, [f"Only {coverage['knee']:.0%} of frames had the {k.side} leg in both views: judged flat."])
     info["angles"] = "3d"
-    return ThreeD(with_3d(k, angles), info)
+    notes = []
+    if len(seen) < len(angles):
+        flat = [n for n in angles if n not in seen]
+        info["flat_angles"] = flat
+        notes.append(f"Only the {', '.join(seen)} could be read in 3D; the {', '.join(flat)} stayed flat.")
+    return ThreeD(with_3d(k, seen), info, notes)

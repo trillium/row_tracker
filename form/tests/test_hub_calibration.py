@@ -145,3 +145,68 @@ async def test_a_hub_with_no_rig_tells_its_pages_it_is_not_calibrated(idle):
     ws = await idle.ws_connect("/ws?view=side")
     rig = await next_of(ws, "rig")
     assert rig["created"] is None and "Not calibrated" in rig["text"] and rig["recalibrate"] is False
+
+
+def test_a_worker_that_dies_fails_the_run_instead_of_hanging_it(tmp_path):
+    from rowform.hub.calibration import CalibrationRun
+    from rowform.hub.protocol import Frame
+
+    run = CalibrationRun(tmp_path, duration_s=0.0)
+    for w in run.workers.values():
+        w.decoder.decode = lambda *a: (_ for _ in ()).throw(RuntimeError("decoder broke"))
+    for view in ("side", "front45"):
+        run.feed(view, Frame(JPEG, 1.0, b"x"))
+    done = run.finish()
+    assert done["state"] == "failed" and "could not be read" in done["message"]
+
+
+def test_stopping_a_run_whose_queues_are_full_does_not_block(tmp_path):
+    from rowform.hub.calibration import QUEUE, CalibrationRun
+    from rowform.hub.protocol import Frame
+
+    run = CalibrationRun(tmp_path)
+    for w in run.workers.values():
+        w.decoder.decode = lambda *a: (_ for _ in ()).throw(RuntimeError("stuck"))
+    for w in run.workers.values():
+        for _ in range(QUEUE + 5):
+            w.feed(Frame(JPEG, 1.0, b"x"))
+    run.abort()  # returns at once; a blocking put would hang here
+    assert run.state == "failed"
+
+
+async def test_a_page_from_another_site_cannot_start_a_calibration(idle, idle_hub):
+    await open_page(idle, "side"), await open_page(idle, "front45")
+    refused = await idle.post("/api/calibration", headers={"Origin": "https://evil.example"})
+    assert refused.status == 403 and not idle_hub._calibrating()
+    allowed = await idle.post("/api/calibration")  # curl and the hub's own pages send no foreign Origin
+    assert allowed.status == 200 and idle_hub._calibrating()
+
+
+async def test_a_row_started_while_a_calibration_solves_keeps_its_own_room_checks(idle, idle_hub):
+    import time
+
+    class Solving:
+        state, due, message = "running", True, ""
+
+        def status(self):
+            return {"type": "calibration", "state": self.state}
+
+        def finish(self):
+            self.state = "solving"
+            time.sleep(1.0)
+            self.state = "done"
+            return self.status()
+
+    await open_page(idle, "side"), await open_page(idle, "front45")
+    idle_hub.calibration = Solving()
+    await asyncio.sleep(1.3)  # the loop's tick has taken the run and is solving
+    assert idle_hub.calibration.state == "solving"
+    idle_hub.gate.update(True)
+    await idle_hub.on_gate(True)  # a PM5 connects mid-solve: the run is not aborted
+    assert idle_hub.calibration.state == "solving"
+    row_checks = idle_hub.view_checks
+    row_checks["side"] = {"shift_px": 1.0, "inliers": 100, "moved": False}
+    while idle_hub.calibration.state != "done":
+        await asyncio.sleep(0.1)
+    await asyncio.sleep(0.2)
+    assert idle_hub.view_checks is row_checks and "side" in row_checks
