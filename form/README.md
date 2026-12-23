@@ -227,9 +227,10 @@ How a picture is put together:
 - **Handle, chain, machine.** A bar between the wrists; the straight line from the handle that differs most from
   the room; the traced outline.
 
-**Machine outline.** Traced once per camera placement and kept in `sessions/machine/`. The command finds a still
-corner of the room again, so the outline follows a nudged camera (up to 120 px); a row filmed from a new
-placement needs a new outline:
+**Machine outline.** Traced once per camera placement and kept in `sessions/machine/`. A still corner of the room
+says whether a row was filmed from that placement, a nudged camera included (up to 120 px); the outline then
+follows one fixed part of the machine, the anchor, which can move by a different amount than the corner. A row
+filmed from a new placement needs a new outline:
 
 ```
 row form clip-outline ROW 6:35 --picture trace.png      # the moment's picture, to trace on
@@ -238,8 +239,9 @@ row form clip-outline ROW 6:35 outline.json             # keep the traced outlin
 
 `outline.json` is `{"parts": [{"name": "rail", "kind": "fixed", "poly": [[x, y], ...]}, ...]}` in that picture's
 pixels. A `fixed` part shows whatever the camera sees there; the `seat` part (the path it slides along) only
-where it differs from the room. `"still": [x0, y0, x1, y1]` names the corner when the default, top right, is not
-one you never enter.
+where it differs from the room. `"anchor"` names the fixed part to follow (default: the last one listed; pick one
+you never cover, such as the rear stand). `"still": [x0, y0, x1, y1]` names the corner when the default, top
+right, is not one you never enter.
 
 ## Camera hub (`row form hub`)
 

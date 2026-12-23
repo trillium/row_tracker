@@ -34,11 +34,13 @@ SPILL = (slice(30, 90), slice(30, 90))  # room that the stand-in matting wrongly
 CHAIN_ANGLE = np.deg2rad(170)
 
 
-def the_room(seed: int = 3) -> np.ndarray:
+def the_room(seed: int = 3, rail_at: tuple[int, int] = (0, 0)) -> np.ndarray:
     noise = np.random.default_rng(seed).integers(40, 180, (H // 8, W // 8, 3), np.uint8)
     room_ = cv2.resize(noise, (W, H), interpolation=cv2.INTER_CUBIC)
     room_[:, :, 2] = room_[:, :, 2] // 2  # so nothing in the room is the rower's red
-    cv2.fillPoly(room_, [np.array(RAIL, np.int32)], (210, 210, 210))
+    cv2.fillPoly(room_, [np.array(RAIL, np.int32) + rail_at], (210, 210, 210))
+    x, y = np.array(RAIL[0]) + rail_at
+    cv2.rectangle(room_, (int(x) + 150, int(y) + 4), (int(x) + 170, int(y) + 16), (20, 20, 20), -1)  # its end cap
     return room_
 
 
@@ -176,13 +178,23 @@ def test_clip_outline_keeps_a_traced_outline_and_the_clip_then_finds_it(sessions
     assert machine.best(kept, the_room())[1:] == (0, 0)
 
 
+def test_the_outline_follows_the_machine_where_the_room_moved_differently(sessions):
+    """The real move after 8:33 PM: the room's corner shifted 13 px from where the machine did."""
+    moved = cv2.warpAffine(the_room(rail_at=(-13, 0)), np.float32([[1, 0, 8], [0, 1, -15]]), (W, H),
+                           borderMode=cv2.BORDER_REFLECT)
+    outline, dx, dy = machine.best(machine.load(sessions), moved)
+    assert (dx, dy) == (8, -15)
+    assert outline.machine_shift(moved, (dx, dy)) == (-5, -15)
+    fixed, _ = outline.masks((H, W), -5, -15)
+    assert fixed[295, 420] > 0.9 and fixed[295, 605] < 0.1
+
+
 def test_the_outline_follows_a_moved_camera_and_refuses_another_room(sessions):
     moved = cv2.warpAffine(the_room(), np.float32([[1, 0, 8], [0, 1, -15]]), (W, H), borderMode=cv2.BORDER_REFLECT)
     outlines = machine.load(sessions)
     found = machine.best(outlines, moved)
     assert found is not None and found[1:] == (8, -15)
-    fixed, _ = found[0].masks((H, W), 8, -15)
-    assert fixed[295, 560] > 0.9 and fixed[315, 560] < 0.1  # the rail's outline went up with the picture
+    assert found[0].machine_shift(moved, (8, -15)) == (8, -15)
     assert machine.best(outlines, the_room(seed=9)) is None
 
 

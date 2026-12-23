@@ -69,6 +69,7 @@ def make(sessions_dir: Path, row: str, start: str, end: str, fill: str = "black"
         raise ClipError(f"no traced outline fits this camera placement ({len(outlines)} kept in "
                         f"{sessions_dir / machine.FOLDER}); add one with `row form clip-outline`")
     outline, dx, dy = placed
+    mx0, my0 = outline.machine_shift(first, (dx, dy))
     shifts = {}
 
     say("reading the room from the row around the clip")
@@ -78,7 +79,7 @@ def make(sessions_dir: Path, row: str, start: str, end: str, fill: str = "black"
     every = around[np.unique(np.searchsorted(film.seconds[around], np.arange(
         film.seconds[around[0]], film.seconds[around[-1]], ROOM_EVERY_S)).clip(0, len(around) - 1))]
     for n, image in film.pictures(every):
-        mx, my, score = outline.shift(image, (dx, dy), reach=20)
+        mx, my, score = outline.room_shift(image, (dx, dy), reach=20)
         if score < machine.MATCH or np.hypot(mx - dx, my - dy) > MOVED_PX:
             continue
         points = poses.at(film.ms[n])
@@ -111,7 +112,7 @@ def make(sessions_dir: Path, row: str, start: str, end: str, fill: str = "black"
             differences = background.differences(image, _rower(alpha, points)) * background.seen
             found = chain.find(differences, handle)
         lines[n] = (handle, found)
-        shifts[n] = outline.shift(image, (dx, dy), reach=6)
+        shifts[n] = outline.machine_shift(image, (mx0, my0), reach=6)
         if len(alphas) % 50 == 0:
             say(f"  {len(alphas)} of {len(numbers)}")
     offsets, angles, seen = chain.smooth([lines[n][1] for n in numbers])
@@ -135,9 +136,7 @@ def make(sessions_dir: Path, row: str, start: str, end: str, fill: str = "black"
     removed = Writer(out_dir / f"{name}-room.mp4", film.width, film.height) if room_too else None
     try:
         for i, (n, image) in enumerate(film.pictures(numbers)):
-            sx, sy, score = shifts[n]
-            if score < machine.MATCH:  # the corner is covered or changed: stay where the clip began
-                sx, sy = dx, dy
+            sx, sy = shifts[n]
             keep = kept(image, alphas[n].astype(np.float32) / 255, poses.at(film.ms[n]), background,
                         outline.masks(shape, sx, sy), lines[n][0], offsets[i], angles[i], bool(seen[i]))[..., None]
             video.add(keep * image + (1 - keep) * back, film.ms[n])
@@ -151,7 +150,7 @@ def make(sessions_dir: Path, row: str, start: str, end: str, fill: str = "black"
         if removed:
             removed.abandon()
         raise
-    return Made(video.path, removed.path if removed else None, len(numbers), outline.name, (dx, dy),
+    return Made(video.path, removed.path if removed else None, len(numbers), outline.name, (mx0, my0),
                 int(seen.sum()), poses.path)
 
 
