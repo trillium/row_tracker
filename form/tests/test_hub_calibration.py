@@ -172,18 +172,39 @@ def test_stopping_a_run_whose_queues_are_full_does_not_block(tmp_path):
     from rowform.hub.calibration import QUEUE, CalibrationRun
     from rowform.hub.protocol import Frame
 
+    import threading
+
+    held = threading.Event()  # a decoder that is behind: it holds its first frame while the queue fills
     run = CalibrationRun(tmp_path)
     for w in run.workers.values():
-        w.decoder.decode = lambda *a: (_ for _ in ()).throw(RuntimeError("stuck"))
+        w.decoder.decode = lambda *a: held.wait(5) and []
     for w in run.workers.values():
         for _ in range(QUEUE + 5):
             w.feed(Frame(JPEG, 1.0, b"x"))
-    import threading
 
     stopper = threading.Thread(target=run.abort, daemon=True)
     stopper.start()
     stopper.join(1.0)  # a blocking put on a full queue would never return
+    held.set()
     assert not stopper.is_alive() and run.state == "failed"
+
+
+def test_a_run_that_is_solving_says_so_and_takes_no_more_pictures(tmp_path, monkeypatch):
+    from rowform.hub import calibration as module
+    from rowform.hub.protocol import Frame
+
+    run = module.CalibrationRun(tmp_path, duration_s=0.0)
+    seen = {}
+
+    def spy(side, front):
+        seen["state"] = run.state
+        run.feed("side", Frame(JPEG, 1.0, b"x"))
+        seen["fed"] = run.workers["side"].inbox.qsize()
+        return []
+
+    monkeypatch.setattr(module, "pair_detections", spy)
+    run.finish()
+    assert seen == {"state": "solving", "fed": 0}
 
 
 async def test_a_page_from_another_site_cannot_start_a_calibration(idle, idle_hub):
