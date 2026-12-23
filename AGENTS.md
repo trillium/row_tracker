@@ -27,10 +27,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `tailscale cert`, never Tailscale Serve; its plist keeps `ProcessType`
   Interactive, since launchd throttles a job without one to priority 20): see
   the README's Camera hub section. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
-  pose tracks in `form/tests/fixtures/`, no camera needed. 3D (`form/rowform/tri/`): the rig
-  (`sessions/rig-calibration.json`) is made by the camera pages' Calibrate button from a printed ChArUco
-  board (`row form board`, 40 mm squares, print at 100%); a row's side-view knee/elbow rules read
-  triangulated angles only while the rig fits, else flat with a warning.
+  pose tracks in `form/tests/fixtures/`, no camera needed. Two cameras (`form/rowform/tri/`):
+  the hub works out where the laptops stand from the rowing itself (no calibration step, by the rower's wish) and,
+  unless the side camera is within 20 degrees of square, the rules read a side view built from both; rules must read
+  `tri.judge`'s kinematics, never the side track's directly.
 - `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
   live chain (PM5 link, bridge, db writes, tailnet, /obs/ws, Caddy,
   row_tracker/Slack, camera hub) and names the first broken one; run it on the
