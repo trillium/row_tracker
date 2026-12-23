@@ -69,7 +69,10 @@ const poseDeclared = () => (poseState === 'loading' || poseState === 'ready') ? 
 // and landmarks wait here, stamped as they were filmed, and go to it oldest first once it can.
 const HOLD_MS = 30000, RETRY_MS = 250, RETRY_MAX_MS = 2000;
 const BUFFER_MAX = 4_000_000;  // bytes waiting in the socket: past this the network is not keeping up
-let held = [], clockReady = false, reloadWanted = false, retryMs = RETRY_MS, size = { width: 0, height: 0 };
+// A deploy changes the page and restarts the hub seconds later. A reload caught by that restart leaves the tab on the
+// browser's error page, which a background tab never leaves, so the hub must first stay up this long.
+const SETTLED_MS = 10000;
+let held = [], clockReady = false, reloadFrom = null, retryMs = RETRY_MS, size = { width: 0, height: 0 };
 const isOpen = () => !!ws && ws.readyState === 1;
 const canSend = () => isOpen() && clockReady;
 const startsPicture = (data) => typeof data !== 'string' && data[0] !== DELTA;
@@ -86,8 +89,8 @@ function send(t, data) {
 function drain() {
   while (held.length && canSend() && ws.bufferedAmount < BUFFER_MAX) ws.send(held.shift().data);
   // A new page version waits until the held frames are with the hub, or they would go with this page.
-  if (reloadWanted && !held.length && (!capturing || (isOpen() && ws.bufferedAmount === 0))) {
-    reloadWanted = false;
+  if (reloadFrom !== null && performance.now() - reloadFrom >= SETTLED_MS && !held.length && isOpen() && ws.bufferedAmount === 0) {
+    reloadFrom = null;
     say({ type: 'reload' });
   }
 }
@@ -137,6 +140,7 @@ function connect() {
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     retryMs = RETRY_MS;
+    if (reloadFrom !== null) reloadFrom = performance.now();
     say({ type: 'link', up: true });
     for (let i = 0; i < 6; i++) setTimeout(ping, i * 250);
     ws.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', ...size }));
@@ -278,7 +282,7 @@ onmessage = (e) => {
   }
   else if (m.type === 'readable') { basis = null; pump(m.readable); }
   else if (m.type === 'posefail') poseFailed(m.reason);
-  else if (m.type === 'reload') reloadWanted = true;
+  else if (m.type === 'reload') reloadFrom = performance.now();
 };
 setInterval(() => say({ type: 'sent', sent }), 1000);
 </script>
@@ -338,6 +342,10 @@ const $ = (id) => document.getElementById(id);
 const state = (text, cls) => { $('state').textContent = text; $('state').className = cls; };
 $('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'right-hand view' : view === 'front45' ? 'front-left view (45°)' : view);
 
+// Chrome freezes a background tab that is not filming, and a frozen page hears neither the row start nor the
+// hub come back, for minutes. It never freezes a page that holds a lock.
+if (navigator.locks) navigator.locks.request('camera-page', { mode: 'shared' }, () => new Promise(() => {}));
+
 const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served
 const POSE_BASE = new URL('__POSE_BASE__', location.href).href;
 const HUB_MODEL = '__HUB_MODEL__';  // the model the hub reads this view with, when it always does
@@ -391,7 +399,7 @@ function reloadForNewPage() {
   // page that comes within the minute waits it out, since the hub tells the open pages only once.
   const wait = 60000 - (Date.now() - Number(sessionStorage.getItem('reloaded-for-page') || 0));
   if (wait > 0) { if (!reloadLater) reloadLater = setTimeout(() => { reloadLater = 0; reloadForNewPage(); }, wait + 50); return; }
-  worker.postMessage({ type: 'reload' });  // the worker answers once nothing it holds would be lost
+  worker.postMessage({ type: 'reload' });  // the worker answers once a reload would lose nothing
 }
 const BONES = [['left_shoulder','right_shoulder'],['left_hip','right_hip'],['left_shoulder','left_hip'],['right_shoulder','right_hip'],
   ['left_shoulder','left_elbow'],['left_elbow','left_wrist'],['right_shoulder','right_elbow'],['right_elbow','right_wrist'],
