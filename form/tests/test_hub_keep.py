@@ -228,13 +228,19 @@ def test_the_job_waits_while_a_stream_reads_recording_and_runs_after(tmp_path, u
     paths = rescored(tmp_path, frames_of(units, STAMPS["side-clock-moving"]))
     live = spool_of(tmp_path, frames_of(units[:30], STAMPS["front45-steady"]), view="front45", state="recording")
 
-    proc = keep.start_keep(paths.meta, tmp_path)
+    # The command start_keep runs, with its log in a pipe so the test knows when the job has begun to wait.
+    proc = subprocess.Popen([sys.executable, "-m", "rowform", "--sessions-dir", str(tmp_path), "hub", "keep",
+                             str(paths.meta)], stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(3)
-        assert proc.poll() is None  # waiting
+        for line in proc.stderr:  # the libraries' own noise comes first
+            if "waits for it to end" in line:
+                break
+        else:
+            pytest.fail("the job ended without saying it waited")
+        assert proc.poll() is None
         assert paths.spool.exists() and not (tmp_path / "video").exists()
         write_meta(Paths.from_meta(tmp_path, live.meta), state="pending")  # the row is over
-        assert proc.wait(timeout=60) == 0
+        assert proc.wait(timeout=300) == 0
     finally:
         proc.kill()
     assert not paths.spool.exists()

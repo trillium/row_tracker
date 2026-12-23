@@ -20,6 +20,7 @@ The free-space floor (enforce_floor) deletes only kept videos, oldest row first.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -35,6 +36,8 @@ import numpy as np
 from .export import CODECS, MIN_STEP, TICKS_PER_MS, TIME_BASE, _playable, _starts, video_dir
 from .protocol import Frame
 from .spool import Paths, read_meta, read_spool, write_meta
+
+log = logging.getLogger("rowform.hub.keep")
 
 QUALITY = 55  # 0-100, higher is larger and closer to the camera's own picture
 KEYFRAME_EVERY_S = 10
@@ -74,7 +77,11 @@ def recording(sessions_dir: Path) -> bool:
 
 
 def wait_for_quiet(sessions_dir: Path, poll_s: float = 5.0, sleep: Callable[[float], None] = time.sleep) -> None:
+    told = False
     while recording(sessions_dir):
+        if not told:
+            log.info("a row is being filmed: the video copy waits for it to end")
+            told = True
         sleep(poll_s)
 
 
@@ -265,10 +272,7 @@ def compress_spool(spool: Path, out_dir: Path, pause: Callable[[], None] = lambd
 
 
 def _log_fallback(spool: Path, exc: Exception) -> None:
-    import logging
-
-    logging.getLogger("rowform.hub.keep").warning("hardware copy of %s failed (%s); trying the software decoder",
-                                                  spool.name, exc)
+    log.warning("hardware copy of %s failed (%s); trying the software decoder", spool.name, exc)
 
 
 def _rename_meta(kept: Kept, meta: dict) -> None:
