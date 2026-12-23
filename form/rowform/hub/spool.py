@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .protocol import Frame, pack, unpack
+from .protocol import HEADER_BYTES, Frame, frame_ms, pack, unpack
 
 KEEP_CHOICES = ("none", "week", "all", "compressed")
 WEEK_S = 7 * 24 * 3600
@@ -91,6 +91,23 @@ def read_spool(path: Path) -> Iterator[Frame]:
             if len(blob) < n:
                 return
             yield unpack(blob)
+
+
+def whole_frames(path: Path) -> tuple[int, float | None, int]:
+    """(whole frames, the last one's capture time, the bytes they fill) of a spool a stop may have cut short."""
+    frames, last_ms, end = 0, None, 0
+    if not path.exists():
+        return frames, last_ms, end
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        while end + _LEN.size <= size:
+            f.seek(end)
+            (n,) = _LEN.unpack(f.read(_LEN.size))
+            if end + _LEN.size + n > size:
+                break
+            last_ms = frame_ms(f.read(HEADER_BYTES))
+            frames, end = frames + 1, end + _LEN.size + n
+    return frames, last_ms, end
 
 
 def apply_retention(sessions_dir: Path, keep: str, now: float | None = None) -> list[Path]:

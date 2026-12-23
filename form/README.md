@@ -218,10 +218,24 @@ row form reread              # read kept rows again with the slow models (overni
   `pose_lag_ms` (the page's stamp to a finished pose), `detected` (the share of
   model runs that found a person), and `received` and `skipped` since the
   camera started. When the page changes, each open page reloads itself to it
-  (at most once a minute): the hub reads `camera.html` every second
-  (`PAGE_WATCH_S`) and tells the open pages its new version, holding it while
-  the cameras film, and a page that reconnects after a restart compares the
-  version the hub names.
+  (at most once a minute), mid-row too: the hub reads `camera.html` every second
+  (`PAGE_WATCH_S`) and tells the open pages its new version, and a page that
+  reconnects after a restart compares the version the hub names. A page sends
+  what it holds before it reloads; the reload itself leaves a short gap in that
+  view (the camera starting again), in the same spool.
+- **Restarting mid-row.** A new version can go live while someone rows
+  (`launchctl kickstart -k`): the row is not split. On SIGTERM the hub ends each
+  spool on a whole frame, notes its stream `interrupted` and closes the pages'
+  sockets. A hub that starts within 60 s of the row's last frame (the gate's
+  grace; a crash counts too) films on into the same spools and stroke log, and
+  the row gets one re-score a view and one join at its end. Meanwhile each page
+  keeps encoding and holds up to 30 s of frames, stamped as filmed, retries
+  after 250 ms doubling to 2 s, and sends them once the hub can place its
+  stamps. The hub asks the bridge for the strokes it missed
+  (`/obs/ws?strokes_after=<last logged>`; a bridge without that replay ignores
+  it and those strokes are lost), logs each stroke once, and retries the bridge
+  every second while filming. A row the hub was away from longer is re-scored
+  and joined from what it has.
 - **Clock.** A page pings the hub every 5 s and reports each round trip; the
   hub uses the offset from the ping with the smallest possible error (half its
   round trip, plus the drift two clocks can build up since) and puts every
@@ -454,8 +468,7 @@ track where there is one.
   view's frames reach the stroke's finish (`--camera-url`, default the bridge's tailnet name; never
   `127.0.0.1:8765`, which is the voice server on m1studio1). A refused or failed PUT is logged and
   the hub carries on. `--no-verdicts` turns it off. The bridge keeps them in memory only.
-- **Limits.** The strokes come from the side view; a row with no side track is not joined. A hub
-  restart mid-row leaves the row's tracks and strokes for `row form join`.
+- **Limits.** The strokes come from the side view; a row with no side track is not joined.
 
 ## The side view from two cameras (`rowform.tri`)
 

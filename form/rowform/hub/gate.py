@@ -36,6 +36,10 @@ class CaptureGate:
             self._last_connected = self._clock()
         self._connected = connected
 
+    def resume(self, age_s: float) -> None:
+        """A restarted hub's row was last filmed `age_s` ago: the grace runs on from then."""
+        self._last_connected = self._clock() - age_s
+
     def lost_feed(self) -> None:
         """The bridge feed dropped: the PM5's state is unknown, so count it as disconnected."""
         self.update(False)
@@ -50,13 +54,15 @@ class CaptureGate:
 class BridgeWatcher:
     """Reads the bridge's /obs/ws feed and keeps `gate` current; calls `on_change` when `gate.on` flips.
 
-    `send_latest` sends messages up the same socket while it is open."""
+    `send_latest` sends messages up the same socket while it is open. `params` gives each connection's
+    query, and `shown` is what the hub already holds the cameras to be."""
 
     def __init__(self, gate: CaptureGate, url: str, on_change: Callable[[bool], object],
-                 tick_s: float = 1.0, on_stroke: Callable[[dict], object] | None = None):
+                 tick_s: float = 1.0, on_stroke: Callable[[dict], object] | None = None,
+                 params: Callable[[], dict] = dict, shown: bool | None = None):
         self.gate, self.url, self.on_change, self.tick_s = gate, url, on_change, tick_s
-        self.on_stroke = on_stroke
-        self._shown = gate.on
+        self.on_stroke, self.params = on_stroke, params
+        self._shown = gate.on if shown is None else shown
         self._tasks: list[asyncio.Task] = []
         self._outbox: dict[str, dict] = {}
         self._out_ready = asyncio.Event()
@@ -95,7 +101,7 @@ class BridgeWatcher:
         delay = 1.0
         while True:
             try:
-                async with aiohttp.ClientSession() as http, http.ws_connect(self.url, heartbeat=20) as ws:
+                async with aiohttp.ClientSession() as http, http.ws_connect(self.url, heartbeat=20, params=self.params()) as ws:
                     delay = 1.0
                     self._outbox.clear()
                     sender = asyncio.create_task(self._send(ws))
@@ -126,6 +132,8 @@ class BridgeWatcher:
                 log.info("bridge feed %s: %s", self.url, exc)
             self.gate.lost_feed()
             await self._notify()
+            if self.gate.on:  # a row is being filmed: its strokes are waiting on the bridge
+                delay = 1.0
             await asyncio.sleep(delay)
             delay = min(delay * 2, 15.0)
 

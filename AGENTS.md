@@ -26,7 +26,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   beside the PM5 bridge, which it must share a computer and clock with; HTTPS by
   `tailscale cert`, never Tailscale Serve; its plist keeps `ProcessType`
   Interactive, since launchd throttles a job without one to priority 20): see
-  the README's Camera hub section. `--keep compressed` (hub default, m1studio1's plist) re-encodes each row's video small and checked
+  the README's Camera hub section. Deploying mid-row is fine: a hub restart films on
+  the same row and open camera pages reload to a new version (README, Restarting
+  mid-row), so never hold a finished change back because someone is rowing. `--keep compressed` (hub default, m1studio1's plist) re-encodes each row's video small and checked
   into `form/sessions/video` (`rowform/hub/keep.py`, README's Video section) before deleting its spool; the
   free-space floor deletes only kept videos. Tests: `npm run test:form` (`uv run --project form pytest form`; the path makes form/pyproject.toml the pytest config), on real
   pose tracks in `form/tests/fixtures/`, no camera needed. Two cameras (`form/rowform/tri/`):

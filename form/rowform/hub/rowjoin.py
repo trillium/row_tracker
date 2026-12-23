@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..join.pm5 import read_strokes
+from ..join.pm5 import PM5Stroke, read_strokes
 from ..join.session import join_row, read_posture, save
 from ..track import read_csv
 from ..tri.calibrate import Rig
@@ -20,17 +20,39 @@ ROWS_FILE = Path(__file__).resolve().parents[3] / "rows.txt"
 
 
 class StrokeLog:
-    """The bridge's stroke messages of one row, one JSON line each, beside the row's pose tracks."""
+    """The bridge's stroke messages of one row, one JSON line each, beside the row's pose tracks. A restarted
+    hub opens the same file again, and each stroke stays in it once."""
 
     def __init__(self, sessions_dir: Path, started_ms: float):
         self.path = sessions_dir / f"{stamp(started_ms)}-hub-pm5.strokes.jsonl"
-        self._count = 0
+        logged = read_strokes(self.path) if self.path.exists() else []
+        self._seen = {(s.session, s.stroke) for s in logged}
+        self._count = len(logged)
+        self.last_stroke = logged[-1].stroke if logged else None
 
     def add(self, msg: dict) -> None:
+        stroke = PM5Stroke.from_message(msg)
+        if stroke is not None:
+            if (stroke.session, stroke.stroke) in self._seen:
+                return
+            self._seen.add((stroke.session, stroke.stroke))
+            self.last_stroke = stroke.stroke
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as f:
-            f.write(json.dumps(msg) + "\n")
+        with self.path.open("a+b") as f:
+            # A stop can leave half a line; the next message starts on a line of its own.
+            if f.tell() and (f.seek(-1, 2), f.read(1))[1] != b"\n":
+                f.write(b"\n")
+            f.write((json.dumps(msg) + "\n").encode())
         self._count += 1
+
+    def messages(self) -> list[dict]:
+        out = []
+        for line in self.path.read_text().splitlines() if self.path.exists() else []:
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                continue
+        return out
 
     def __len__(self) -> int:
         return self._count
