@@ -4,6 +4,7 @@ For each row the hub kept (`sessions/video/<name>.json` in state `kept`) and eac
 `MODELS` reads every STRIDE-th picture and writes its own track, `sessions/teacher/<name>.<model>.pose.csv`. Their
 per-joint median is `sessions/<name>.teacher.pose.csv`, a normal pose track that stands in for the camera's live one,
 and `sessions/<row>-hub-teacher.json` holds the numbers the live track and every model are held to (rowform.reread.checks).
+The row's training labels are then made from the medians (rowform.labels).
 
 One job at a time (a lock in sessions/teacher), always in the background band, and never while the hub films: the
 job looks at the cameras' state about once a second and sits still while any stream reads `recording`. A pass
@@ -33,6 +34,7 @@ from ..hub.pipeline import TrackSink
 from ..hub.spool import read_meta, stamp
 from ..hub.video import pictures
 from ..join.pm5 import PM5Stroke, read_strokes
+from ..labels.job import label_row
 from ..track import JOINT_NAMES, read_csv, write_csv
 from .checks import check_row
 from .median import median_track
@@ -276,7 +278,10 @@ def run(sessions_dir: Path, open_reader: Callable, models: tuple[str, ...] = MOD
             if only is not None and row.stamp != only:
                 continue
             try:
-                done.append(reread_row(sessions_dir, row, open_reader, quiet, models, stride))
+                record = reread_row(sessions_dir, row, open_reader, quiet, models, stride)
+                done.append(record)
+                quiet()
+                label_row(sessions_dir, record)
             except Exception:  # one row that cannot be read must not stop the rows after it
-                log.exception("the re-read of row %s failed; it is tried again next time", row.stamp)
+                log.exception("the re-read or labelling of row %s failed; it is tried again next time", row.stamp)
     return done
