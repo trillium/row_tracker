@@ -90,15 +90,22 @@ def _load(path: Path, input_size: tuple[int, int] = MODEL_INPUT, units: str = "C
 
     pose = RTMPose(str(path), model_input_size=input_size, backend="onnxruntime", device="cpu")
     if "CoreMLExecutionProvider" in ort.get_available_providers():
-        options = ort.SessionOptions()
-        # Core ML takes the whole model only when its shape is fixed; the file leaves the batch open.
-        options.add_free_dimension_override_by_name("batch", 1)
-        # rtmlib's own Core ML setting uses the older NeuralNetwork format, which moved about a third of the
-        # points on the side camera's pictures; MLProgram gives the CPU's own.
-        pose.session = ort.InferenceSession(str(path), options, providers=[
-            ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": units}),
-            "CPUExecutionProvider"])
+        pose.session = coreml_session(path, units, "batch")
     return pose
+
+
+def coreml_session(path: Path, units: str, batch: str, without: tuple[str, ...] = ()):
+    """An ONNX model run by Core ML on `units`, one picture at a time. `batch` is what the file calls its open batch
+    dimension, and `without` names ONNX Runtime's graph optimizers to leave out."""
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    # Core ML takes the whole model only when its shape is fixed; the file leaves the batch open.
+    options.add_free_dimension_override_by_name(batch, 1)
+    # rtmlib's own Core ML setting uses the older NeuralNetwork format, which moved about a third of the
+    # points on the side camera's pictures; MLProgram gives the CPU's own.
+    return ort.InferenceSession(str(path), options, disabled_optimizers=list(without), providers=[
+        ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": units}), "CPUExecutionProvider"])
 
 
 def body_box(points: np.ndarray, scores: np.ndarray) -> list[float] | None:

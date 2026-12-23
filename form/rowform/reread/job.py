@@ -6,7 +6,7 @@ per-joint median is `sessions/<name>.teacher.pose.csv`, a normal pose track that
 and `sessions/<row>-hub-teacher.json` holds the numbers the live track and every model are held to (rowform.reread.checks).
 The row's training labels are then made from the medians (rowform.labels).
 
-One job at a time (a lock in sessions/teacher), always in the background band, and never while the hub films: the
+One job at a time (a lock in sessions/teacher), at the lowest normal priority, and never while the hub films: the
 job looks at the cameras' state about once a second and sits still while any stream reads `recording`. A pass
 that a restart or a row cut short resumes where its checkpoint ends. The footage is only read, in place; what
 leaves a pass is joint tracks.
@@ -44,7 +44,7 @@ log = logging.getLogger("rowform.reread")
 
 FORMAT = "rowform-teacher/1"
 MODELS = ("rtmpose-x", "rtmw-x", "vitpose-l")  # fastest first: a row stopped part-way keeps what it has
-STRIDE = 2  # every second picture, as the models were compared on: ViTPose-L takes a second or more for each
+STRIDE = 2  # every second picture, as the models were compared on
 TEACHER_DIR = "teacher"
 CHECKPOINT_EVERY = 200  # pictures between the checkpoint's flushes
 LOOK_EVERY_S = 1.0  # how often the cameras' state is read
@@ -206,6 +206,7 @@ def read_pass(sessions_dir: Path, view: View, model: str, open_reader: Callable,
                 last = saved["ms"]
     log.info("%s %s: reading every picture at a multiple of %d%s", view.name, model, stride,
              f", continuing after stamp {last:.0f}" if last > -math.inf else "")
+    had, began = len(sink), time.monotonic()
     with open_reader(model) as reader, part.open("a") as f:
         for n, (when, image) in enumerate(pictures(view.film)):
             if n % stride or when <= last:
@@ -222,6 +223,7 @@ def read_pass(sessions_dir: Path, view: View, model: str, open_reader: Callable,
     if not sink.write(out):
         raise RuntimeError(f"nothing could be read from {view.film.name}")
     part.unlink(missing_ok=True)
+    log.info("%s %s: read %d pictures in %.0f s", view.name, model, len(sink) - had, time.monotonic() - began)
     return out
 
 

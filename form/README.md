@@ -540,8 +540,10 @@ The kept two-angle video of a row (Video above) holds more than the live models 
 three slow models that cannot run live (`rowform.reread`): RTMPose-x (body, 384x288), RTMW-x (whole body, 384x288,
 scores 0 to 6 divided by 6 to match the others) and ViTPose-L (COCO-17, ONNX from JunkyByte/easy_ViTPose, so no
 heel or toe). Each is fetched once and checked against a pinned SHA-256. Time a picture on the loaded
-m1studio1: RTMW-x and RTMPose-x 22 to 37 ms on the GPU, where they give the processor's own points, and ViTPose-L 0.9 to
-1.6 s on the CPU (its Neural Engine result was 3.6 px off), so it takes nearly all of a row's time.
+m1studio1's GPU, where all three give the processor's own points: RTMW-x and RTMPose-x 22 to 37 ms and ViTPose-L about 47.
+Core ML does not take ViTPose-L's file whole as published, so the first run writes a copy it does take beside it,
+`vitpose-l-coco.gather1.onnx` (1.2 GB); `rowform/reread/readers.py` says what differs. Each pass logs how many pictures it
+read and in how long.
 
 - **What it writes.** For each kept row and camera, every model's own track in `sessions/teacher/`
   (`<name>.<model>.pose.csv`), their per-joint median beside the live track as `<name>.teacher.pose.csv`, and
@@ -557,10 +559,11 @@ m1studio1: RTMW-x and RTMPose-x 22 to 37 ms on the GPU, where they give the proc
   session, which the hub's re-score has replaced by then (`rescored=1` in its header). And `fit`, the
   two-camera fit from the body self-calibration (`rowform.tri.calibrate.place`): the median sighting's miss in px,
   how many moments it was fitted on, or why it could not be placed (under 30 s of rowing at this stride).
-- **One job at a time, in the background, never while the hub films.** A lock in `sessions/teacher` keeps a second
+- **One job at a time, at the lowest normal priority, never while the hub films.** A lock in `sessions/teacher` keeps a second
   `reread` from starting (it says so and exits); the hub's `.spool/*.json` are read about once a second and the job
-  waits while any says `recording`. The launchd job `launchd/com.m1studio1.rowformreread.plist` (every 30 minutes,
-  `taskpolicy -b`, nice 20, `Background`) starts it; it exits at once when no kept row is left.
+  waits while any says `recording`. The launchd job `launchd/com.m1studio1.rowformreread.plist` (every 30 minutes, nice
+  20) starts it; it exits at once when no kept row is left. It is `Interactive` to launchd: in the background band a
+  picture took about twice as long whenever a phone check ran on m1studio1.
 - **Resuming.** A pass keeps a checkpoint (`<track>.part.jsonl`), so a restart, or a row that began, continues from
   its last picture. A row is done when its JSON names the same models and stride. A failed row is logged and tried again.
 - **The footage is only read** from `sessions/video` and never copied; nothing but joint tracks and numbers is
