@@ -531,6 +531,26 @@ result was 3.6 px off).
 - **The footage is only read** from `sessions/video` and never copied; nothing but joint tracks and numbers is
   written, all git-ignored with the rest of `sessions/`.
 
+### Checked training labels
+
+After a row's teacher tracks are written, `row form reread` makes 2D training labels from them (`rowform.labels`).
+For each picture of one camera, the other camera's joints are read at the same instant, the two lines of sight are met
+in space with the cameras placed from the rowing itself, and the point is put back into the picture.
+
+- **What passes.** Both cameras sure of the joint; the met point within 5 px of what each of them read; and the joint's
+  limbs as long as they usually are in that five-minute stretch (within 10%, or 3 cm where that is more). A limb that
+  cannot be measured vouches for nothing.
+- **Rows that cut off the feet.** Rows `20261222T201936` and `20261222T203505` (`FEET_CUT_OFF_ROWS`) get no knee, ankle, heel
+  or toe label: the models guess them, and two guesses can agree.
+- **What it writes.** `sessions/labels/<row>-hub-labels-<view>.json`, COCO keypoints in Halpe26 order (26 points; the
+  eyes, head, neck, mid-hip and small toes are never labelled, `v` 0). Each image names its kept video, the picture's
+  number in it and `hub_ms`, its time on the hub's clock; `file_name` is where a trainer that extracts the picture
+  should put it. The box is the whole body as the teacher saw it.
+- **The summary.** `sessions/<row>-hub-labels.json` (`rowform-labels/1`) says per camera how many pictures were read and
+  labelled, how many joints the teacher was sure of, how many passed, why the rest did not (`left_out`) and how many of
+  each joint passed. Delete it to have the next run make the labels again.
+- No picture is written, and everything stays under `sessions/` on this computer.
+
 ## Tests
 
 From the repository's top folder:

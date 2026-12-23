@@ -266,7 +266,9 @@ def test_every_model_reads_both_cameras_and_the_medians_and_checks_are_written_b
     assert body["checks"]["median"]["side"]["matched"] >= 6
     assert body["checks"]["median"]["fit"].get("why_not") is None, body["checks"]["median"]["fit"]
     assert body["checks"]["median"]["fit"]["miss_px"] < 6.0  # the typed jitter is 1 to 3 px a point
-    # Only joint tracks and numbers were written: the footage stays where it was read.
+    labels = json.loads((sessions / f"{body['row']}-hub-labels.json").read_text())
+    assert labels["cameras"]["side"]["joints_passed"] > 0 and labels["cameras"]["front45"]["joints_passed"] > 0
+    # Only joint tracks, labels and numbers were written: the footage stays where it was read.
     assert all(p.name == ".lock" or p.name.endswith(".pose.csv") for p in (sessions / "teacher").iterdir())
     assert [p.name for p in sessions.glob("*.mp4*")] == []
 

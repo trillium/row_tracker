@@ -46,9 +46,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   recorded from the live chain in `health/fixtures/`. Probe the bridge on its
   tailnet address: on the Studio, 127.0.0.1:8765 belongs to another program.
 - `row form reread` (`form/rowform/reread/`) re-reads kept rows with RTMPose-x, RTMW-x and
-  ViTPose-L into `sessions/teacher/` and a median `*.teacher.pose.csv`; it runs only on m1studio1
+  ViTPose-L into `sessions/teacher/` and a median `*.teacher.pose.csv`, then makes checked two-camera
+  training labels from them (`form/rowform/labels/`, README's labels section); it runs only on m1studio1
   (launchd `com.m1studio1.rowformreread`), reads the kept video in place and writes only joints.
-  Tests: `tests/test_reread.py` (fake models on the tririg rower; the real models are downloaded,
+  Tests: `tests/test_labels.py`, `tests/test_reread.py` (fake models on the tririg rower; the real models are downloaded,
   1.2 GB for ViTPose-L, only on the computer that runs them).
 
 ## Maintaining this file
