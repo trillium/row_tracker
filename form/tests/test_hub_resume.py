@@ -166,10 +166,11 @@ async def test_frames_a_page_held_while_the_hub_was_away_land_when_they_were_fil
     await hub.on_gate(True)
     ws = await c.ws_connect("/ws?view=side")
     await ws.send_str(json.dumps({"type": "pose_source", "source": "browser"}))
-    c0 = page_now()
-    await ws.send_str(json.dumps({"type": "ping", "c0": c0}))
-    pong = await next_of(ws, "pong")
-    await ws.send_str(json.dumps({"type": "sample", "c0": c0, "s": pong["s"], "c1": page_now()}))
+    for _ in range(server.OPENING_PINGS):
+        c0 = page_now()
+        await ws.send_str(json.dumps({"type": "ping", "c0": c0}))
+        pong = await next_of(ws, "pong")
+        await ws.send_str(json.dumps({"type": "sample", "c0": c0, "s": pong["s"], "c1": page_now()}))
     await next_of(ws, "clock")  # the hub says when it can place the page's stamps
     filmed_ms = time.time() * 1000.0 - 20_000.0
     await ws.send_bytes(pack(JPEG, filmed_ms + 500.0, PICTURE))  # this page's clock runs 500 ms ahead

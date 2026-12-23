@@ -250,7 +250,8 @@ row form reread              # read kept rows again with the slow models (overni
   the row gets one re-score a view and one join at its end. Meanwhile each page
   keeps encoding and holds up to 30 s of frames, stamped as filmed, retries
   after 250 ms doubling to 2 s, and sends them once the hub can place its
-  stamps. The hub asks the bridge for the strokes it missed
+  stamps: after the page's six opening pings, since the first answers of a hub still
+  starting can be hundreds of ms late. The hub asks the bridge for the strokes it missed
   (`/obs/ws?strokes_after=<last logged>`; a bridge without that replay ignores
   it and those strokes are lost), logs each stroke once, and retries the bridge
   every second while filming. A row the hub was away from longer is re-scored
