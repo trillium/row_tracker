@@ -667,7 +667,9 @@ read and in how long.
   20) starts it; it exits at once when no kept row is left. It is `Interactive` to launchd: in the background band a
   picture took about twice as long whenever a phone check ran on m1studio1.
 - **Resuming.** A pass keeps a checkpoint (`<track>.part.jsonl`), so a restart, or a row that began, continues from
-  its last picture. A row is done when its JSON names the same models and stride. A failed row is logged and tried again.
+  its last picture. A row is done when its JSON names the same models and stride and every camera now kept: the hub keeps
+  a row's videos one after the other, so a row may be read from its side video first and finished from the other at a
+  later start. A failed row is logged and tried again.
 - **The footage is only read** from `sessions/video` and never copied; nothing but joint tracks and numbers is
   written, all git-ignored with the rest of `sessions/`.
 

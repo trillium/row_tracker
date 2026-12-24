@@ -348,6 +348,30 @@ def test_a_row_already_re_read_with_the_same_models_is_not_read_again(kept):
     assert seen == []
 
 
+def test_a_row_re_read_before_its_second_video_was_kept_is_finished_from_that_camera_alone(kept, tmp_path):
+    sessions, _, reads, names = kept
+    shutil.copytree(sessions / "video", tmp_path / "video")
+    late = tmp_path / "video" / f"{names['front45']}.json"
+    late_meta = late.read_text()
+    late.unlink()  # its video is still being encoded
+
+    def run() -> tuple[dict, dict, set[str]]:
+        seen: list = []
+        (record,) = job.run(tmp_path, lambda model: FakeModel(reads[model], seen), stride=1, quiet=lambda: None)
+        body = json.loads(record.read_text())
+        return body, json.loads((tmp_path / f"{body['row']}-hub-labels.json").read_text()), {view for view, _ in seen}
+
+    body, labels, read = run()
+    assert set(body["tracks"]) == read == {"side"} and labels["cameras"] == {}
+    late.write_text(late_meta)
+    body, labels, read = run()
+    assert set(body["tracks"]) == {"side", "front45"} and read == {"front45"}
+    assert labels["cameras"]["side"]["joints_passed"] > 0 and labels["cameras"]["front45"]["joints_passed"] > 0
+    late.unlink()  # the free-space floor took it
+    again, _, read = run()
+    assert read == set() and again == body
+
+
 def test_a_pass_that_stopped_part_way_continues_from_its_checkpoint_and_reads_no_picture_twice(kept, tmp_path):
     sessions, started, reads, _ = kept
     shutil.copytree(sessions / "video", tmp_path / "video")
