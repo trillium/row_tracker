@@ -213,7 +213,8 @@ def cmd_clip(args: argparse.Namespace) -> None:
     from .clip import job
     from .clip.footage import ClipError
 
-    os.nice(20)  # the lowest priority (macOS stops at 20): a row being filmed comes first
+    # The lowest priority: a row being filmed comes first. Set, not added: macOS refuses os.nice at 20.
+    os.setpriority(os.PRIO_PROCESS, 0, 20)
     cv2.setNumThreads(2)
     try:
         made = job.make(Path(args.sessions_dir), args.row, args.start, args.end, args.fill, args.room_too)

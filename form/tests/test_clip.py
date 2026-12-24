@@ -9,6 +9,8 @@ The pose is the real Navy stroke track (fixtures/README.md) scaled into a small 
 and rower are drawn here, and stand-ins take the two person models' places, so no footage is in the repository.
 """
 
+import subprocess
+import sys
 from datetime import datetime
 
 import av
@@ -162,6 +164,14 @@ def test_a_clip_from_an_untraced_placement_says_how_to_add_the_outline(sessions,
     machine.save(other, "elsewhere", {"parts": [{"kind": "fixed", "poly": RAIL}], "still": STILL}, the_room(seed=9))
     with pytest.raises(footage.ClipError, match="clip-outline"):
         make(other)
+
+
+def test_the_command_runs_when_started_at_the_lowest_priority(sessions):
+    # Bug: at nice 20, the hub's level for its own jobs, macOS refuses os.nice and the command died before it read
+    # the row. A stretch past the video's end is answered from the kept video, before any person model opens.
+    done = subprocess.run(["nice", "-n", "20", sys.executable, "-m", "rowform", "--sessions-dir", str(sessions),
+                           "clip", NAME, "60", "62"], capture_output=True, text=True)
+    assert done.stderr.splitlines()[-1] == "no pictures from 60 to 62: the video runs 12 s"
 
 
 def test_clip_outline_keeps_a_traced_outline_and_the_clip_then_finds_it(sessions, tmp_path, capsys):
