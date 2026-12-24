@@ -520,6 +520,7 @@ SUBCOMMANDS:
   form report        Print the latest form session again (row form --help for all)
   form join          Join a row's two camera tracks with the PM5's strokes
   form clip ROW S E  Video of a kept row with the room removed and the machine kept
+  form voice ROW     A kept row's video with its sound rebuilt from Talon and Handy
   health             Check each link of the live rowing chain and name the broken one
 
 EXAMPLES:

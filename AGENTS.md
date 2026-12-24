@@ -35,6 +35,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   the hub works out where the laptops stand from the rowing itself (no calibration step, by the rower's wish) and,
   unless the side camera is within 20 degrees of square, the rules read a side view built from both; rules must read
   `tri.judge`'s kinematics, never the side track's directly.
+- `row form voice` (`form/rowform/voice/`, README's Voice section) rebuilds a kept row's sound from Talon and Handy
+  recordings on the MacBook, on m1studio1 only; the hub copies them while a row films. `sessions/voice/` holds what
+  was said: never commit or post it, and test fixtures carry no sound or dictation
+  (only short Talon command names).
 - `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
   live chain (PM5 link, bridge, db writes, tailnet, /obs/ws, Caddy,
   row_tracker/Slack, camera hub) and names the first broken one; run it on the
