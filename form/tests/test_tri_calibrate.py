@@ -32,9 +32,9 @@ def test_half_a_minute_of_rowing_tells_which_way_both_laptops_face_and_how_late_
 
 
 @pytest.mark.parametrize("side, front", [
-    (Laptop(45.0), Laptop(-105.0)),  # behind the rower on the right, and nearly square on the left
+    (Laptop(60.0), Laptop(-105.0)),  # behind the rower on the right, and nearly square on the left
     (Laptop(-90.0), Laptop(-135.0)),  # straight ahead of the rower, where no stroke goes across the picture
-    (Laptop(-45.0, away=2.5, above=0.6), Laptop(-135.0, away=2.5, above=0.6)),  # both on tables
+    (Laptop(-45.0, above=0.6), Laptop(-135.0, above=0.6)),  # both on tables, looking down
     (Laptop(150.0, above=0.6), Laptop(-45.0, above=0.6)),  # the two swapped: this one behind on the left
 ], ids=["behind", "ahead", "on tables", "swapped"])
 def test_the_laptops_are_found_wherever_the_rower_puts_them(body, side, front):

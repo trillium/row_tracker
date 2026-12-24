@@ -90,11 +90,12 @@ def rowed(hub, seconds):
 
 
 async def told(ws, seconds):
-    """The next thing a page is told of where the laptops stand, past the empty line that shows nothing."""
-    while True:
-        msg = json.loads((await ws.receive(timeout=seconds)).data)
-        if msg["type"] == "rig" and msg["text"]:
-            return msg
+    """The next thing a page is told within so long of where the laptops stand, past the empty line that shows nothing."""
+    async with asyncio.timeout(seconds):
+        while True:
+            msg = json.loads((await ws.receive()).data)
+            if msg["type"] == "rig" and msg["text"]:
+                return msg
 
 
 async def test_rowing_alone_places_the_laptops_and_the_page_says_so(rowing, room, tmp_path):
@@ -120,7 +121,7 @@ async def test_a_page_says_what_to_move_where_the_two_views_cannot_be_read_toget
     client, hub = rowing
     pages = await begin(client, hub, {"side": room, "front45": room})
     assert (await told(pages["side"], 10.0))["text"] == UNREADY
-    move = await told(pages["side"], 60.0)
+    move = await told(pages["side"], 40.0)
     assert move["ready"] is False and "move one of them farther round" in move["text"]
 
 
