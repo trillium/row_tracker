@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -135,6 +136,8 @@ class Hub:
         self._voice = voice  # starts the copy of a row's recordings (rowform.voice.gather); None where there is no one to ask
         self.voice_every_s = VOICE_EVERY_S
         self._voice_due = time.monotonic() + VOICE_AFTER_S  # a row a restart found uncopied goes first
+        # A copy that a row beginning must not put off: the one after a row, or the first after a start.
+        self._voice_soon = self._voice_due
         self.clients: dict[str, Client] = {}
         self._links: dict[tuple[str, int], PostLink] = {}  # by page id and attempt
         self.recordings: dict[str, Recording] = {}
@@ -289,7 +292,7 @@ class Hub:
         # opens the next row's log, which this row must not clear.
         stroke_log, self._stroke_log = self._stroke_log, None
         # The row's last recordings, once those of the minute after it are written too.
-        self._voice_due = time.monotonic() + VOICE_AFTER_S
+        self._voice_due = self._voice_soon = time.monotonic() + VOICE_AFTER_S
         if stroke_log is not None:
             stroke_log.close()
         loop = asyncio.get_running_loop()
@@ -317,9 +320,12 @@ class Hub:
         """Every VOICE_EVERY_S while a row films, and once it is over, copies what was said during it from the
         computer that recorded it (rowform.voice). A row whose copy did not finish is asked for again."""
         while True:
-            while (wait := self._voice_due - time.monotonic()) > 0:
+            while (wait := min(self._voice_due, self._voice_soon) - time.monotonic()) > 0:
                 await asyncio.sleep(min(wait, self.export_poll_s))
-            self._voice_due = time.monotonic() + self.voice_every_s
+            now = time.monotonic()
+            self._voice_due = now + self.voice_every_s
+            if self._voice_soon <= now:
+                self._voice_soon = math.inf
             try:
                 rows = voice.unfinished(self.sessions_dir)
                 if self._row_ms is not None and self._stroke_log is not None:
@@ -690,6 +696,7 @@ class Hub:
         return rec
 
     def _new_recording(self, view: str, started_ms: float) -> Recording:
+        self._list_for_voice()
         loop = asyncio.get_running_loop()
 
         def on_pose(pose, when_ms, look=None, view=view):
@@ -707,6 +714,16 @@ class Hub:
             loop.call_soon_threadsafe(self._send_look, target, look)
 
         return self._recording_factory(view, started_ms, self.sessions_dir, on_pose=on_pose)
+
+    def _list_for_voice(self) -> None:
+        """Lists the row being filmed for the copy of its recordings, on disk so a restart keeps it: the copy
+        after it ends finds it there, however short the row and whatever restarts came between."""
+        if self._voice is None or self._row_ms is None:
+            return
+        try:
+            voice.listed(self.sessions_dir, stamp(self._row_ms), self._row_ms)
+        except OSError as exc:  # the row is filmed all the same; its copy is asked for by name while it films
+            log.warning("could not list row %s for the copy of its recordings: %s", stamp(self._row_ms), exc)
 
     def _to_bridge(self, view: str, pts: dict | None, width: int, height: int, look: dict | None = None) -> None:
         """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
