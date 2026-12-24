@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .rtmpose import BODY, KEEP_BOX_S, body_box, model_file, search_boxes
+from .rtmpose import BODY, KEEP_BOX_S, body_box, coreml_session, model_file, search_boxes
 
 # The published file at a fixed revision of its Hugging Face repository; another is refused before it is used.
 MODEL_URL = ("https://huggingface.co/dfki-av/spinepose/resolve/ab98f8b467b9b9ca6e09467525d49a1b0c8fc9fa/"
@@ -72,19 +72,18 @@ class Reading:
 
 def load(threads: int = 1, gpu: bool = False, model: Path | None = None):
     """rtmlib's RTMPose holding SpinePose: on the CPU with `threads` threads, or with `gpu` on the Mac's
-    GPU through Core ML as rowform.rtmpose loads RTMPose."""
+    GPU through Core ML as rowform.rtmpose loads RTMPose, from the compiled model the first such load kept."""
     import onnxruntime as ort
     from rtmlib import RTMPose
 
-    path = str(model or model_file(MODEL_URL, MODEL_SHA256))
-    pose = RTMPose(path, model_input_size=MODEL_INPUT, backend="onnxruntime", device="cpu")
+    path = Path(model or model_file(MODEL_URL, MODEL_SHA256))
+    pose = RTMPose(str(path), model_input_size=MODEL_INPUT, backend="onnxruntime", device="cpu")
+    if gpu and "CoreMLExecutionProvider" in ort.get_available_providers():
+        pose.session = coreml_session(path, "CPUAndGPU", "batch", threads=threads)
+        return pose
     options = ort.SessionOptions()
     options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
-    providers: list = ["CPUExecutionProvider"]
-    if gpu and "CoreMLExecutionProvider" in ort.get_available_providers():
-        options.add_free_dimension_override_by_name("batch", 1)
-        providers.insert(0, ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"}))
-    pose.session = ort.InferenceSession(path, options, providers=providers)
+    pose.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
     return pose
 
 

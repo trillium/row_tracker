@@ -104,12 +104,15 @@ def _load(path: Path, input_size: tuple[int, int] = MODEL_INPUT, units: str = "C
     return pose
 
 
-def coreml_session(path: Path, units: str, batch: str, without: tuple[str, ...] = ()):
+def coreml_session(path: Path, units: str, batch: str, without: tuple[str, ...] = (), threads: int = 0):
     """An ONNX model run by Core ML on `units`, one picture at a time. `batch` is what the file calls its open batch
-    dimension, and `without` names ONNX Runtime's graph optimizers to leave out."""
+    dimension, `without` names ONNX Runtime's graph optimizers to leave out, and `threads`, unless 0, caps the CPU
+    threads that run what Core ML leaves to ONNX Runtime."""
     import onnxruntime as ort
 
     options = ort.SessionOptions()
+    if threads:
+        options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
     # Core ML takes the whole model only when its shape is fixed; the file leaves the batch open.
     options.add_free_dimension_override_by_name(batch, 1)
     # Without a cache folder every load writes the model out under a new name, and macOS keeps a compiled copy of
