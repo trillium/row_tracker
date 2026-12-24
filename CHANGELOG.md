@@ -17,7 +17,6 @@ Started at nice 20, the level the hub gives its own jobs, the command stopped
 with a permission error: macOS refuses to add to a priority already at its end.
 It now sets the lowest priority instead of adding to it.
 
-
 ## 2026-12-23 — the PM5 bridge keeps every stroke message
 
 Files: form/README.md, form/rowform/hub/gaps.py, CHANGELOG.md

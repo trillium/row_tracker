@@ -15,6 +15,8 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tarfile
 import time
 from fractions import Fraction
@@ -289,6 +291,14 @@ def test_the_strokes_place_the_sound_only_when_the_clock_cannot(tmp_path, offset
     assert (to_hub(FIRST_S * 1000) - FIRST_S * 1000) / 1000 == pytest.approx(shift_s, abs=0.1)
 
 
+def test_a_match_only_half_the_sound_holds_moves_nothing():
+    # On a real row a match by chance would have moved every clip 0.6 s off a clock read to 10 ms.
+    sound = flywheel_noise(FIRST_S, 260, 1.3)
+    odd = ((FIRST_S + np.arange(len(sound)) / 16000) // 30) % 2 == 1
+    sound[odd] = 0.02 * np.random.default_rng(1).standard_normal(int(odd.sum()))
+    assert strokefit.fit([(FIRST_S, sound)], 16000, STROKES) is None
+
+
 def test_sound_with_no_rowing_in_it_moves_nothing():
     noise = 0.05 * np.random.default_rng(1).standard_normal(260 * 16000)
     assert strokefit.fit([(FIRST_S, noise)], 16000, STROKES) is None
@@ -298,3 +308,12 @@ def test_it_runs_only_on_the_computer_with_the_video(tmp_path, monkeypatch):
     monkeypatch.setattr("socket.gethostname", lambda: "macbookpro.local")
     with pytest.raises(SystemExit, match="only on m1studio1"):
         cli.main(["--sessions-dir", str(tmp_path), "voice", ROW])
+
+
+def test_the_hubs_copy_runs_though_it_starts_at_the_lowest_priority(tmp_path):
+    # Fixes a crash found on m1studio1: the hub starts the copy under `nice -n 20` (gather.start_gather).
+    code = ("import socket, sys; socket.gethostname = lambda: 'm1studio1'; "
+            "from rowform import cli; cli.main(sys.argv[1:])")
+    done = subprocess.run(["nice", "-n", "20", sys.executable, "-c", code, "--sessions-dir", str(tmp_path),
+                           "voice", ROW, "--gather-only"], capture_output=True, text=True, timeout=120)
+    assert f"nothing of row {ROW}" in done.stderr and "Traceback" not in done.stderr

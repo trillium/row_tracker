@@ -3,7 +3,7 @@
 The flywheel is loudest as a drive ends, about when the PM5 counts the stroke, and fades through the recovery.
 Each sound band of every clip is compared with that shape, laid at the PM5's stroke times and moved by one
 offset for the whole row. The match is weak under speech, so it answers only when most bands name the same
-offset and it beats every match found where the strokes cannot line up.
+offset, each half of the sound names it too, and it beats every match found where the strokes cannot line up.
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ MIN_SOUND_S = 60.0
 # A stretch shorter than two strokes cannot show their shape; on a real row the many short commands drowned
 # the match that the dictations found.
 MIN_STRETCH_S = 5.0
+# The halves are alternate blocks of this length (about ten strokes), so one long dictation is split too. On a
+# real row, chance alone beat every other test and would have moved the clips 0.6 s; its halves disagreed.
+BLOCK_S = 30.0
 DECAY_S = 2.0  # how fast a flywheel's sound fades with no pull
 NULL_SHIFTS_S = np.arange(40.0, 640.0, 2 * MAX_LAG_S + 3)  # each side: offsets no clock is wrong by
 GRID_S = 0.02
@@ -83,17 +86,18 @@ def fit(sounds: list[tuple[float, np.ndarray]], rate: int, strokes: list[PM5Stro
         return None
     heard, when, group = np.concatenate(heard), np.concatenate(when), np.concatenate(group)
     counts = np.bincount(group)
-    norms = np.sqrt((heard ** 2).sum(axis=0)) + 1e-12
     lags = np.arange(-MAX_LAG_S, MAX_LAG_S + HOP_S / 2, HOP_S)
 
-    def match(shift: float) -> np.ndarray:
-        """(lags, bands) correlation with every stretch's own level taken off both."""
+    def match(shift: float, part: np.ndarray | slice = slice(None)) -> np.ndarray:
+        """(lags, bands) correlation with every stretch's own level taken off both, over the frames in `part`."""
+        sound = heard[part]
+        norms = np.sqrt((sound ** 2).sum(axis=0)) + 1e-12
         out = np.zeros((len(lags), heard.shape[1]))
         for j, lag in enumerate(lags):
             at = ((when + shift + lag - start) / GRID_S).round().astype(int)
             wanted = np.where((at >= 0) & (at < len(shape)), shape[at.clip(0, len(shape) - 1)], 0.0)
-            wanted = wanted - (np.bincount(group, wanted) / counts)[group]
-            out[j] = wanted @ heard / (norms * (np.sqrt(wanted @ wanted) + 1e-12))
+            wanted = (wanted - (np.bincount(group, wanted) / counts)[group])[part]
+            out[j] = wanted @ sound / (norms * (np.sqrt(wanted @ wanted) + 1e-12))
         return out
 
     found = match(0.0)
@@ -102,6 +106,10 @@ def fit(sounds: list[tuple[float, np.ndarray]], rate: int, strokes: list[PM5Stro
     bands = int((np.abs(lags[found.argmax(axis=0)] - lags[best]) <= AGREE_S).sum())
     if bands < AGREE_BANDS:
         return None
+    even = (when // BLOCK_S) % 2 == 0
+    for half in (even, ~even):
+        if not half.any() or abs(lags[match(0.0, half).mean(axis=1).argmax()] - lags[best]) > AGREE_S:
+            return None
     chance = max(float(match(s).mean(axis=1).max()) for side in (-1, 1) for s in side * NULL_SHIFTS_S)
     if mean[best] <= chance:
         return None

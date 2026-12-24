@@ -286,7 +286,9 @@ video must be kept or exported first, which the hub does once nobody rows.
 - **Clocks.** Each copy reads the MacBook's clock against the hub's by round trips (the hub's own rule, above).
   The rowing checks it: the flywheel is faintly audible, and one offset for the whole row is fitted to the PM5's
   strokes over every stretch of sound of 5 s or more. It moves the sound only when there is no clock reading or
-  the two differ by over 0.5 s, and only when 4 of 6 sound bands name it and it beats chance. The list says which.
+  the two differ by over 0.5 s, and only when 4 of 6 sound bands name it, both halves of the sound (alternate 30 s
+  blocks) name it too and it beats chance. On the first real row tried the halves disagreed, so there the clock
+  alone places the sound. The list says which.
 
 ## Camera hub (`row form hub`)
 

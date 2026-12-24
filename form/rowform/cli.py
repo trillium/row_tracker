@@ -231,7 +231,9 @@ def cmd_voice(args: argparse.Namespace) -> None:
 
     if socket.gethostname().split(".")[0] != HOST:
         raise SystemExit(f"row form voice runs only on {HOST}, where the videos and strokes are")
-    os.nice(20)  # as for clips: a row being filmed comes first
+    # A row being filmed comes first. Set, not added: the hub starts this at 20 already, where macOS
+    # refuses os.nice.
+    os.setpriority(os.PRIO_PROCESS, 0, 20)
     sessions = Path(args.sessions_dir)
     try:
         if args.gather_only:
