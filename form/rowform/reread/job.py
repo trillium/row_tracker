@@ -234,14 +234,17 @@ def _numbers(side_path: Path | None, front_path: Path | None, pm5: list[PM5Strok
 def reread_row(sessions_dir: Path, row: Row, open_reader: Callable, quiet: Callable[[], None],
                models: tuple[str, ...] = MODELS, stride: int = STRIDE) -> Path:
     """Every model over both of a row's cameras, then the median track of each camera and the record of the
-    checks. A row already recorded for these models and stride is left alone."""
+    checks. A row already recorded for these models, stride and cameras is left alone."""
     sessions_dir = Path(sessions_dir)
     record = record_path(sessions_dir, row)
+    views = [row.side] + ([row.front] if row.front is not None else [])
     if record.exists():
         done = json.loads(record.read_text())
-        if done.get("models") == list(models) and done.get("stride") == stride:
+        # The hub keeps a row's videos one after the other, 16 minutes apart for a 35-minute row, so a row can have
+        # been recorded from its side video alone. A camera missing now went to the free-space floor.
+        if done.get("models") == list(models) and done.get("stride") == stride \
+                and {v.view for v in views} <= set(done.get("tracks", {})):
             return record
-    views = [row.side] + ([row.front] if row.front is not None else [])
     tracks = {v.view: {m: read_pass(sessions_dir, v, m, open_reader, quiet, stride) for m in models} for v in views}
     teacher = {}
     for v in views:
