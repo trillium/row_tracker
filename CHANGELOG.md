@@ -1,5 +1,18 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — the hub names strokes counted between two stroke logs of one piece
+
+Files: form/README.md, form/rowform/hub/gaps.py, form/rowform/hub/rowjoin.py,
+form/rowform/hub/server.py, form/tests/test_hub_stroke_gaps.py, CHANGELOG.md
+
+On a real row the PM5 bridge stalled for about two minutes, so the camera hub
+turned its cameras off for one minute and on again inside the same piece. The
+31 strokes the bridge counted between the two stroke logs were in neither, and
+the hub's log said nothing about them. A stroke log whose first stroke belongs
+to the piece the log before it ended on now counts that piece on from the
+earlier log's newest stroke: the strokes between are asked for again, and each
+one the bridge no longer keeps is named with the reason.
+
 ## 2026-12-23 — a row video's sound, rebuilt (`row form voice`)
 
 Files: form/, row.sh, AGENTS.md, CHANGELOG.md

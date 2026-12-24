@@ -43,7 +43,7 @@ from ..voice import gather as voice
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
 from .resume import Unfinished, unfinished
-from .rowjoin import JoinJob, StrokeLog, put_camera, run_join
+from .rowjoin import JoinJob, StrokeLog, earlier_piece, put_camera, run_join
 from .spool import KEEP_CHOICES, Paths, apply_retention, stamp, write_meta
 from .video import FrameDecoder
 
@@ -243,7 +243,7 @@ class Hub:
         self._room, self._saved_rig = self._load_room(), self._load_rig()
         self.live = LiveJoin()
         self._row_ms = row_ms
-        self._stroke_log = StrokeLog(self.sessions_dir, row_ms)
+        self._stroke_log = StrokeLog(self.sessions_dir, row_ms, after=earlier_piece(self.sessions_dir, row_ms))
         self._voice_due = time.monotonic() + self.voice_every_s
 
     async def on_gate(self, on: bool) -> None:

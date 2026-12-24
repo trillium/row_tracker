@@ -28,12 +28,13 @@ class StrokeLog:
     hub opens the same file again, and each stroke stays in it once. A stroke the bridge sends again after the
     feed skipped it is added when it comes, so the lines are in the order they came, not by stroke."""
 
-    def __init__(self, sessions_dir: Path, started_ms: float):
+    def __init__(self, sessions_dir: Path, started_ms: float, after: tuple[int, int] | None = None):
+        """`after` is the piece and newest stroke the stroke log before this one ended on (`earlier_piece`)."""
         self.path = sessions_dir / f"{stamp(started_ms)}-hub-pm5.strokes.jsonl"
         logged = read_strokes(self.path) if self.path.exists() else []
         self._seen = {(s.session, s.stroke) for s in logged}
         self._count = len(logged)
-        self.gaps = StrokeGaps(self.path.name)
+        self.gaps = StrokeGaps(self.path.name, after)
         for stroke in logged:
             self.gaps.took(stroke, quiet=True)
         if self.gaps.missing:
@@ -76,6 +77,18 @@ class StrokeLog:
 
     def __len__(self) -> int:
         return self._count
+
+
+def earlier_piece(sessions_dir: Path, started_ms: float) -> tuple[int, int] | None:
+    """The bridge piece the stroke log before the row started at `started_ms` ended on, and the newest stroke of
+    that piece it logged; None when there is no such log or its strokes carry no piece."""
+    name = f"{stamp(started_ms)}-hub-pm5.strokes.jsonl"
+    earlier = sorted(p for p in sessions_dir.glob("*-hub-pm5.strokes.jsonl") if p.name < name)
+    strokes = [s for s in read_strokes(earlier[-1]) if s.session is not None] if earlier else []
+    if not strokes:
+        return None
+    session = strokes[-1].session
+    return session, max(s.stroke for s in strokes if s.session == session)
 
 
 @dataclass
