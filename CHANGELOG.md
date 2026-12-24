@@ -19,8 +19,9 @@ said nothing about strokes 1 and 2.
   first logged one.
 - The row's end line is a warning only when a stroke was lost another way.
 
-Verified: `npm run test:form`, and the bridge's own recorder and feed server
-run against the hub's feed reader through the Dec 22 row's start.
+Verified: the hub's stroke-gap, resume, server, link, basics and live-join
+tests, and the bridge's own recorder and feed server run against the hub's
+feed reader through the Dec 22 row's start.
 
 ## 2026-12-24 — the hub names strokes counted between two stroke logs of one piece
 
