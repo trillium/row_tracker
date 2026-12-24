@@ -5,9 +5,11 @@ track and `add_stroke` with each stroke message the bridge sends. A camera
 stroke's side body is sent once, when it can be paired with a PM5 stroke by the
 lag learned so far (not before MIN_PAIRS strokes have paired, since the lag is
 the median of them) and the PM5 has counted the next stroke, whose message
-brings this one's recovery (rowform.join.pm5.own_timings); where no next count
-comes within REST_GAP_S, rhythm is judged on the camera's times. Its front-left
-body is sent once, when that view's frames have reached the stroke's finish.
+brings this one's recovery (rowform.join.pm5.own_timings), or shows that the
+rower rested after this one, which leaves rhythm unjudged (rests_after); where
+no next count comes within REST_GAP_S, rhythm is the camera's, unjudged too
+where the camera's recovery ran across a rest. Its front-left body is sent
+once, when that view's frames have reached the stroke's finish.
 The body of each PUT is what the bridge's `pm5_camera.parse` accepts:
 one per view, so a view that is missing sends nothing and the bridge's page
 shows no flag for it. The side body is held back too while the side camera stands
@@ -27,7 +29,7 @@ from ..track import PoseTrack
 from .front import FrontStroke, score_stroke, signals, skipped
 from .match import CameraStroke, match_strokes
 from .offsets import absolute_times, learn_offset, pair_frames
-from .pm5 import REST_GAP_S, PM5Stroke, hub_times, own_timings
+from .pm5 import REST_GAP_S, PM5Stroke, hub_times, rhythm_readings
 from ..tri.angles import rule_hip
 from ..tri.calibrate import Rig
 from ..tri.judge import UNREAD, read
@@ -164,19 +166,19 @@ class LiveJoin:
             return []
         if match is None:
             return []
-        timed = own_timings(pm5)
+        said = rhythm_readings(pm5)
         now = float(side.meta.get("t0", 0.0)) + float(side.t[-1])  # the hub's clock, which the bridge's `t` is on
         out = []
         for i, j in match.pairs:
             cam = self._cams[i]
             base = {"stroke": pm5[j].stroke, "session": pm5[j].session}
-            pm5_timing = timed.get((pm5[j].session, pm5[j].stroke))
-            if not cam.side_sent and cam.side is not None and (pm5_timing is not None or now - pm5[j].t > REST_GAP_S):
+            pm5_says = said.get((pm5[j].session, pm5[j].stroke))
+            if not cam.side_sent and cam.side is not None and (pm5_says is not None or now - pm5[j].t > REST_GAP_S):
                 cam.side_sent = True
-                if pm5_timing is not None:
+                if pm5_says is not None:
                     c = cam.stroke
                     camera = Timing(c.finish - c.catch, c.next_catch - c.finish, "camera")
-                    rhythm = rule_rhythm(camera, self.th, pm5_timing)
+                    rhythm = rule_rhythm(camera, self.th, pm5_says)
                     cam.side.rules = [rhythm if r.key == "rhythm" else r for r in cam.side.rules]
                 out.append({"view": "side", **base, "flags": flags_for(cam.side.rules)})
             # The front view's pose can run behind (the hub's own model queues): judge a drive only once

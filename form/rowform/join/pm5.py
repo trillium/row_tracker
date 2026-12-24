@@ -20,7 +20,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..rules import Timing
+from ..rules import Rest, Timing
 
 # The shortest gap seen to stop the PM5's clock was 6.9 s, on a real row; strokes come 2-4 s apart.
 REST_GAP_S = 5.0
@@ -122,3 +122,22 @@ def own_timings(strokes: list[PM5Stroke]) -> dict[tuple[int | None, int], Timing
         if isinstance(drive, (int, float)) and isinstance(recovery, (int, float)) and drive > 0 and recovery > 0:
             out[(s.session, s.stroke)] = Timing(float(drive), float(recovery), "PM5")
     return out
+
+
+def rests_after(strokes: list[PM5Stroke]) -> dict[tuple[int | None, int], Rest]:
+    """The strokes the rower rested after, by (piece, stroke count): the PM5 counted the next more than REST_GAP_S
+    later. Where the log holds no next count (the last stroke of a piece or a row, a lost message, a dropped link)
+    the PM5 does not say, and the camera decides (rowform.rules.rule_rhythm)."""
+    by_count = {(s.session, s.stroke): s for s in strokes}
+    out = {}
+    for s in strokes:
+        after = by_count.get((s.session, s.stroke + 1))
+        if after is not None and after.t - s.t > REST_GAP_S:
+            out[(s.session, s.stroke)] = Rest(after.t - s.t, "PM5")
+    return out
+
+
+def rhythm_readings(strokes: list[PM5Stroke]) -> dict[tuple[int | None, int], Timing | Rest]:
+    """What the PM5 says of each stroke's rhythm: its own times (own_timings) or a rest after it (rests_after), never
+    both, since own_timings leaves out a stroke whose next count came more than REST_GAP_S later."""
+    return {**own_timings(strokes), **rests_after(strokes)}

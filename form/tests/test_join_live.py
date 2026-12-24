@@ -2,7 +2,7 @@
 voice server on m1studio1), one per matched stroke per view, within the bridge's field limits, and never let a
 failed PUT stop the hub; the bridge's stroke messages reach the join and are kept beside the row's tracks.
 Intent (ROT-130): the live rhythm verdict is the one the PM5's own drive and recovery times give wherever a stroke
-has them, and the camera's elsewhere."""
+has them, and the camera's elsewhere. Intent (ROT-132): live, rhythm does not judge a stroke the rower rested after."""
 
 import asyncio
 import json
@@ -102,6 +102,24 @@ def test_a_side_verdict_waits_for_the_pm5s_next_count_and_without_one_is_judged_
     assert note.startswith("camera recovery / drive ") and note.endswith(", want 1.5-1.6")
     assert t0 + at > last_count + REST_GAP_S
     assert sorted(sent) == [100, 101, 102, 103]
+
+
+def test_a_stroke_the_pm5_shows_the_rower_rested_after_gets_no_rhythm_flag():
+    """The rower rests 15 s in the third stroke's recovery (navy_row's rest_s), so the PM5 counts 103 more than 5 s
+    after 102: on the camera's times 102 would fail rhythm with a recovery many times its drive. The camera's own
+    rest limit is put out of reach, so only the PM5 can show the rest."""
+    side = navy_row(rest_s=15.0)
+    front = second_camera(symmetric_front(side), 0.123)
+    pending = pm5_messages(counted_catches(side), 0.45)
+    live, t0, sent = LiveJoin(Thresholds(rest_recovery_s=60.0)), float(side.meta["t0"]), {}
+    for now in np.arange(8.0, side.t[-1] + 1.0, 1.0):
+        while pending and pending[0]["t"] - t0 <= now:
+            live.add_stroke(pending.pop(0))
+        for body in live.poll(until(side, now), until(front, now)):
+            if body["view"] == "side":
+                sent[body["stroke"]] = [f["id"] for f in body["flags"]]
+    assert sorted(sent) == list(range(100, 108))
+    assert "rhythm" not in sent[102] and sent[102]  # the Navy clips err on other rules
 
 
 def test_without_the_front_view_only_the_side_verdict_is_sent():

@@ -295,8 +295,11 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
         tally = f"{r['pass']}/{judged}"
         colour = c["grn"] if r["fail"] == 0 else c["red"]
         timers = [f"the {by} on {n}" for by, n in r.get("timed_by", {}).items() if n]
-        if timers:
-            lines.append(f"  {number:<2} {title:<18} {colour}{tally:<8}{c['rst']}timed by {' and '.join(timers)}")
+        said = [f"timed by {' and '.join(timers)}"] if timers else []
+        if r.get("rested"):
+            said.append(f"not judged on {r['rested']} the rower rested after")
+        if said:
+            lines.append(f"  {number:<2} {title:<18} {colour}{tally:<8}{c['rst']}{'; '.join(said)}")
             continue
         lines.append(f"  {number:<2} {title:<18} {colour}{tally}{c['rst']}")
 

@@ -3,7 +3,8 @@ elapsed over the row), match each side-camera stroke to its PM5 stroke by time, 
 median over the row, never assuming where in the stroke the PM5 marks it. Intent (joined report counts only
 the strokes the PM5 counted): the PM5's clock stops in a rest, so the mapping restarts after each rest, or
 every stroke after the first rest finds no camera stroke to pair with. Intent (ROT-130): rhythm is judged on the
-PM5's own drive and recovery times wherever a stroke has them."""
+PM5's own drive and recovery times wherever a stroke has them. Intent (ROT-132): rhythm is not judged on a stroke
+the rower rested after."""
 
 import numpy as np
 import pytest
@@ -11,9 +12,10 @@ import pytest
 from conftest import FIXTURES
 from rowfixtures import navy_row, pm5_messages
 from rowform.join.match import CameraStroke, match_strokes
-from rowform.join.pm5 import PM5Stroke, arrival_offsets, hub_times, own_timings, read_strokes
+from rowform.join.pm5 import (PM5Stroke, arrival_offsets, hub_times, own_timings, read_strokes, rests_after,
+                              rhythm_readings)
 from rowform.kinematics import compute
-from rowform.rules import Timing
+from rowform.rules import Rest, Timing
 from rowform.strokes import segment
 
 
@@ -75,6 +77,19 @@ def test_a_stroke_the_rower_rested_after_has_no_pm5_times():
     assert sorted(n for _, n in timed) == [796, 797, 800, 801, 802, 803, 804]
     assert timed[(40, 797)] == Timing(1.07, 1.52, "PM5")
     assert timed[(40, 800)] == Timing(2.0, 2.05, "PM5")
+
+
+def test_the_pm5_shows_the_strokes_the_rower_rested_after_by_how_late_it_counted_the_next():
+    # tests/fixtures/pm5-rest-strokes.jsonl: 799 arrived 16.923 s after 798 and 800 18.378 s after 799. The last line,
+    # 805, has no next count, so the PM5 does not say whether the rower rested after it.
+    strokes = read_strokes(FIXTURES / "pm5-rest-strokes.jsonl")
+    rests = rests_after(strokes)
+    assert sorted(rests) == [(40, 798), (40, 799)]
+    assert rests[(40, 798)].s == pytest.approx(16.923, abs=0.001) and rests[(40, 798)].by == "PM5"
+    assert rests[(40, 799)].s == pytest.approx(18.378, abs=0.001)
+    said = rhythm_readings(strokes)
+    assert sorted(n for _, n in said) == list(range(796, 805))
+    assert [n for (_, n), x in sorted(said.items()) if isinstance(x, Rest)] == [798, 799]
 
 
 def test_a_stroke_sent_twice_is_kept_once_and_other_messages_are_skipped(tmp_path):

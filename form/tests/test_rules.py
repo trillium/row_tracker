@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from rowform.kinematics import compute
-from rowform.rules import Thresholds, Timing, _consistency_metrics, rule_consistency, score
+from rowform.rules import Rest, Thresholds, Timing, _consistency_metrics, rule_consistency, score
 from rowform.session import view_warnings
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, read_csv
@@ -96,6 +96,24 @@ def test_rule5_rhythm_is_judged_on_the_pm5s_times_where_it_timed_the_stroke_and_
     assert first.status == "fail" and check(first, "PM5 recovery / drive").value == 1.42
     assert second.status == "pass" and check(second, "PM5 recovery / drive").value == 1.84
     assert [c.name for s in by_camera for c in s.rule("rhythm").checks] == ["camera recovery / drive"] * 2
+
+
+def test_rule5_rhythm_is_not_judged_on_a_stroke_the_rower_rested_after_and_says_why(scored):
+    # Intent (ROT-132): a stroke's recovery that runs across a rest is no recovery, so rule 5 leaves it unjudged and
+    # says why. The PM5 shows the rest where it counted the next stroke more than 5 s later (799 came 16.923 s after
+    # 798 in tests/fixtures/pm5-rest-strokes.jsonl). Where the PM5 says nothing, a camera recovery over
+    # rest_recovery_s is the rest: the knees-early clip's second stroke recovers for 3.2 s (the test above fails it),
+    # which a limit of 3 s counts as a rest, unless the PM5 timed the stroke (230's 0.88 s and 231's 1.62 s).
+    k, strokes, _ = scored("navy-knees-early")
+    first, second = (r.rule("rhythm") for r in score(k, strokes, TH, [Rest(16.923, "PM5"), None]))
+    assert (first.status, first.note) == ("skip", "rested after it: the PM5 counted the next stroke 16.9 s later")
+    assert second.status == "fail"
+    short = Thresholds(rest_recovery_s=3.0)
+    first, second = (r.rule("rhythm") for r in score(k, strokes, short))
+    assert first.status == "pass"
+    assert (second.status, second.note) == ("skip", "rested after it: the camera's recovery ran 3.2 s")
+    second = score(k, strokes, short, [None, Timing(0.88, 1.62, "PM5")])[1].rule("rhythm")
+    assert second.status == "pass" and check(second, "PM5 recovery / drive").value == 1.84
 
 
 def test_rule5_rhythm_is_not_judged_above_an_easy_rate(scored):
