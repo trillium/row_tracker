@@ -424,8 +424,9 @@ row form reread              # read kept rows again with the slow models (overni
   the camera page draws it over the video: "No one in view", "Turn the camera
   left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
   of the picture), "Move the camera back" (cut off at both), "Move the camera
-  closer" (the body under 40% of the picture each way). A hint shows once it has held
-  1 s and clears 1 s after the view is good. Left and right are as the page
+  closer" (the body under 40% of the picture each way). One stroke can move the
+  body in and out of the picture, so a hint answers for the last 3 s together: it shows once 1 s of
+  them asked for it and clears once under half a second did. Left and right are as the page
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
 - **Live posture.** While the side camera stands square, its page also prints the
@@ -783,7 +784,9 @@ How it works, and what it leans on:
 
 On a simulated rower filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
 come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
-from the hands to the feet: a joint that fewer than two of its four sightings show is left blank.
+from the hands to the feet: a joint that fewer than two of its four sightings show is left blank, and an angle or the
+wrist's height is read only where its joints were there for most of the half second around, as in one camera's picture.
+With the feet out of both pictures the leg checks show `-` and the rest is still judged.
 
 `rowform.tri.angles.triangulate` gives each joint's point in space from the same placing.
 

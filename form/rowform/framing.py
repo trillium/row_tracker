@@ -12,11 +12,16 @@ most, worded for the person moving the camera, and None when the view is good:
 
 Left and right are as the picture shows them, which is the camera's own left
 and right for a picture that is not mirrored (the camera page shows it so).
-A hint shows once it has held for HOLD_S, and clears once the view has been
-good for HOLD_S, so it does not flicker while the rower moves.
+One stroke moves the body through much of the picture, so a body cut off at one
+end of the stroke can be whole at the other, and the model's guess at a cut-off
+joint strays in and out of the picture. A hint therefore answers for the last
+STROKE_S together: it shows once pictures worth SHOW_S of that time asked for
+it, and stays until fewer than CLEAR_S did.
 """
 
 from __future__ import annotations
+
+from collections import Counter, deque
 
 import numpy as np
 
@@ -32,7 +37,9 @@ NEEDS = {
 EDGE = 0.02
 # The body (its joints' box) taller and wider than this share of the picture is close enough.
 SMALL = 0.4
-HOLD_S = 1.0
+STROKE_S = 3.0  # a stroke at 20 a minute
+SHOW_S = 1.0
+CLEAR_S = 0.5  # under SHOW_S, or a hint asked for in about a third of each stroke would come and go with it
 
 NOBODY = "No one in view"
 LEFT, RIGHT = "Turn the camera left", "Turn the camera right"
@@ -76,9 +83,6 @@ def hint(view: str, landmarks: np.ndarray | None, shape: tuple) -> str | None:
     return None
 
 
-_NOTHING = object()  # no change waiting; None is itself a change (to no hint)
-
-
 class Framing:
     """The hint one camera shows: `update` with each live picture, `shown` is what to draw."""
 
@@ -87,17 +91,17 @@ class Framing:
             raise ValueError(f"view must be one of {tuple(NEEDS)}")
         self.view = view
         self.shown: str | None = None
-        self._pending: object = _NOTHING
-        self._since = 0.0
+        self._recent: deque[tuple[float, str | None]] = deque()  # each picture's time and own hint, STROKE_S of them
 
     def update(self, t: float, landmarks: np.ndarray | None, shape: tuple) -> str | None:
         """t in seconds, increasing. Returns the hint to show now."""
-        now = hint(self.view, landmarks, shape)
-        if now == self.shown:
-            self._pending = _NOTHING
+        self._recent.append((t, hint(self.view, landmarks, shape)))
+        while t - self._recent[0][0] > STROKE_S:
+            self._recent.popleft()
+        each_s = (t - self._recent[0][0]) / len(self._recent)
+        asked = Counter(h for _, h in self._recent if h is not None)
+        if self.shown is not None and asked[self.shown] * each_s >= CLEAR_S:
             return self.shown
-        if now != self._pending:
-            self._pending, self._since = now, t
-        if t - self._since >= HOLD_S:
-            self.shown, self._pending = now, _NOTHING
+        most, pictures = asked.most_common(1)[0] if asked else (None, 0)
+        self.shown = most if pictures * each_s >= SHOW_S else None
         return self.shown

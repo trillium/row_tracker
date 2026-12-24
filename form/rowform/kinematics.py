@@ -153,9 +153,12 @@ def _rolling_median(x: np.ndarray, t: np.ndarray, seconds: float, step: float) -
 
 def _seen(track: PoseTrack, names: list[str], fps: float) -> np.ndarray:
     """Per frame, whether the picture shows all of these joints at about that moment."""
-    if "built_from" in track.meta:  # no picture: rowform.tri.sideview has left out what its cameras did not see
-        return np.ones(len(track), dtype=bool)
-    shown = np.all([in_sight(track.joint(n), track.joint_vis(n), (track.width, track.height)) for n in names], axis=0)
+    if "built_from" in track.meta:
+        # No picture with edges: rowform.tri.sideview leaves out each moment its cameras did not see a joint in. What is
+        # left of a joint past their edges is the few guesses that strayed inside, so it too must be there most of the time.
+        shown = np.all([np.isfinite(track.joint(n)).all(1) for n in names], axis=0)
+    else:
+        shown = np.all([in_sight(track.joint(n), track.joint_vis(n), (track.width, track.height)) for n in names], axis=0)
     return smooth(shown.astype(float), max(1, int(round(SEEN_SECONDS * fps)) | 1)) >= 0.5
 
 
@@ -175,8 +178,10 @@ def compute(track: PoseTrack, side: str | None = None) -> Kinematics:
     sh, el, wr, hip, kn, an = (pt(j) for j in _SIDE_JOINTS)
 
     # The feet are ahead of the hips, and so are the hands: they tell where the feet were never seen.
+    # A view built from two cameras has the feet to the right by its making (rowform.tri.sideview); asked of the few
+    # guessed ankles left there when both cameras cut the feet off, a whole row read backwards, finishes as catches.
     ahead = an if np.isfinite(an).any() else wr
-    forward = 1 if np.nanmedian(ahead[:, 0] - hip[:, 0]) >= 0 else -1
+    forward = 1 if "built_from" in track.meta or np.nanmedian(ahead[:, 0] - hip[:, 0]) >= 0 else -1
 
     hands = np.nan_to_num(track.joint_vis(f"{side}_wrist"))
     hands_seen = _rolling_median(hands, t, HANDS_SECONDS, _HANDS_STEP_S) >= HANDS_SCORE
