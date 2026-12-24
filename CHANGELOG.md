@@ -1,5 +1,27 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — the hub accounts for a row's first PM5 strokes
+
+Files: form/, CHANGELOG.md
+
+On the Dec 22 row the PM5 counted 466 strokes, but the bridge's link to it came
+up during stroke 3, so the bridge holds strokes 3 to 466. The camera hub's log
+said nothing about strokes 1 and 2.
+
+- At the end of each row the hub's log names the strokes counted before the
+  bridge first read the piece, with that reason: `misses 2 of the PM5's
+  strokes: 1-2: counted by the PM5 before the bridge first read the piece`.
+  The hub tells them from the PM5's count in the bridge's status messages and
+  never asks the bridge for them, so a normal row opens no extra feed.
+- A piece's first stroke that the feed skipped, which the hub's log did not
+  notice before, is now asked for and comes again.
+- A piece the bridge or the hub joined midway names every stroke before its
+  first logged one.
+- The row's end line is a warning only when a stroke was lost another way.
+
+Verified: `npm run test:form`, and the bridge's own recorder and feed server
+run against the hub's feed reader through the Dec 22 row's start.
+
 ## 2026-12-24 — the hub names strokes counted between two stroke logs of one piece
 
 Files: form/README.md, form/rowform/hub/gaps.py, form/rowform/hub/rowjoin.py,

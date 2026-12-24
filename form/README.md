@@ -506,7 +506,19 @@ row form reread              # read kept rows again with the slow models (overni
   the cameras go off and on again inside one piece (a bridge feed stalled past
   the gate's 60 s grace), the second stroke log counts the piece on from the
   first one's newest stroke, so the strokes counted between the two are asked
-  for or named too.
+  for or named too, and the strokes before them are left to the first log.
+- **A row's first strokes.** The bridge's link to the PM5 often comes up while
+  the rower is already rowing, during stroke 3 or 4, so strokes 1 and 2 (or 1
+  to 3) never exist on the bridge. The bridge learns a count only from each
+  stroke's Stroke Data, so the lowest count its status messages carry before
+  the piece's first stroke message is the stroke it first read. The hub names
+  the strokes below it as counted before the bridge first read the piece and
+  never asks for them, so the feed does not open again on a normal row. One
+  from that stroke on that the feed skipped is asked for like any other gap. A
+  piece first read past stroke 4 or 30 s in, which the bridge itself scores as
+  joined midway, has every stroke before its first logged one named as counted
+  before the bridge or the hub joined it. The row's end line is a warning only
+  when it names a stroke lost some other way.
 - **tailscaled.** Every link above crosses tailscaled on m1studio1: the pages'
   frames, the agent's bridge feed (traffic to the computer's own tailnet
   address goes out through tailscaled and back in) and Caddy's copy of the

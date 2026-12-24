@@ -1,7 +1,8 @@
 """Every stroke the PM5 counts in a row reaches the hub's stroke log, or the hub's log says why it cannot. On one
 real row the bridge counted strokes 165 to 167, 341 and 347 of 466 and the hub never got their messages; the
 bridge's socket queue drops its oldest message when full, and it keeps its piece's newest 30 strokes to send
-again. These tests run the hub's real feed reader against a bridge-shaped feed that sends again as the real
+again. On the same row the bridge's link to the PM5 came up during stroke 3, so strokes 1 and 2 never existed on
+the bridge. These tests run the hub's real feed reader against a bridge-shaped feed that sends again as the real
 one does (`/obs/ws?strokes_after=N`)."""
 
 import asyncio
@@ -13,15 +14,20 @@ from aiohttp.test_utils import TestServer
 
 from rowform.hub import server
 from rowform.hub.gate import CaptureGate
-from rowform.hub.gaps import BRIDGE_KEEPS
+from rowform.hub.gaps import BRIDGE_KEEPS, JOINED, UNREAD
 from rowform.hub.rowjoin import StrokeLog, earlier_piece
 from rowform.hub.server import Hub
 
 from conftest import FIXTURES
 from test_hub_server import FakeProc, until
 
-# Ten stroke messages of one real piece (session 38, strokes 230-239).
+# Ten stroke messages of one real piece (session 38, strokes 230-239), which the bridge joined midway.
 STROKES = [json.loads(line) for line in (FIXTURES / "pm5-strokes.jsonl").read_text().splitlines()]
+JOINED_230 = f"misses 229 of the PM5's strokes: 1-229: {JOINED}"
+# The Dec 22 row's first strokes as the bridge's rowing.db has them (session 42): stroke, bridge time, PM5 piece time.
+DEC22 = [(3, 1797999580.732, 9.73), (4, 1797999583.546, 11.74), (5, 1797999589.642, 17.77),
+         (6, 1797999592.078, 20.83), (7, 1797999594.598, 22.85), (8, 1797999597.476, 25.87)]
+LAST_PIECE_COUNT = 466  # the count the bridge's status messages repeat from the last piece until its first Stroke Data
 
 
 def numbered(n, session=38):
@@ -30,8 +36,20 @@ def numbered(n, session=38):
     return dict(base, session=session, stroke=n, t=base["t"] + 2.8 * (n - 230))
 
 
+def dec22(n, session=42):
+    """Stroke `n` of the Dec 22 row as the bridge sent it."""
+    _, t, elapsed = next(s for s in DEC22 if s[0] == n)
+    return dict(STROKES[0], session=session, stroke=n, t=t, elapsed_s=elapsed)
+
+
 def logged(log: StrokeLog) -> list[int]:
     return [m["stroke"] for m in log.messages()]
+
+
+def summary(caplog) -> logging.LogRecord:
+    """The row's end-of-row line naming the strokes its log misses."""
+    (line,) = [r for r in caplog.records if " misses " in r.getMessage()]
+    return line
 
 
 class ReplayBridge:
@@ -92,6 +110,12 @@ class ReplayBridge:
                 await self._send(msg)
         await asyncio.sleep(0.03)
 
+    async def status(self, count: int | None) -> None:
+        """A status message alone, as the bridge sends one for each PM5 frame."""
+        async with self._turn:
+            self.count = count
+            await self._send({"type": "stats", "connected": True, "strokes": {"stroke_count": count}})
+
     async def let_go(self) -> None:
         async with self._turn:
             self.connected, self.count = False, None
@@ -139,7 +163,7 @@ async def test_strokes_the_feed_skipped_are_asked_for_again_and_logged_once(tmp_
     with caplog.at_level(logging.WARNING):
         caplog.clear()
         await row_over(hub)
-    assert "misses" not in caplog.text
+    assert summary(caplog).getMessage().endswith(JOINED_230)  # nothing from stroke 230 on
     await watcher.stop()
     await bridge.server.close()
 
@@ -162,8 +186,9 @@ async def test_a_stroke_the_bridge_cannot_send_again_is_logged_lost_with_why_and
     assert hub.feed_params() == {"strokes_after": "239"}
     caplog.clear()
     await row_over(hub)
-    assert ("misses 1 of the PM5's strokes: 234: the bridge did not send it again when asked: it never had the "
-            "stroke, or no longer kept it") in caplog.text
+    assert summary(caplog).getMessage().endswith(
+        f"misses 230 of the PM5's strokes: 1-229: {JOINED}; 234: the bridge did not send it again when asked: it "
+        "never had the stroke, or no longer kept it")
     await watcher.stop()
     await bridge.server.close()
 
@@ -210,15 +235,96 @@ def test_a_reopened_log_with_a_gap_asks_the_bridge_for_it(tmp_path):
     assert again.gaps.params() == {"strokes_after": "235"}
 
 
-def test_a_row_that_starts_at_the_third_stroke_misses_nothing(tmp_path, caplog):
+async def test_a_row_the_bridge_first_read_at_stroke_3_names_strokes_1_and_2_without_asking_for_them(tmp_path, caplog):
+    bridge = ReplayBridge()
+    hub, watcher = await watched(tmp_path, bridge)
+    for _ in range(3):  # the link is up, and the PM5's first Stroke Data is still to come
+        await bridge.status(LAST_PIECE_COUNT)
+    for n, _, _ in DEC22:
+        await bridge.row(dec22(n))
+    await until(lambda: 8 in logged(hub._stroke_log))
+    await asyncio.sleep(0.2)
+
+    assert logged(hub._stroke_log) == [3, 4, 5, 6, 7, 8]
+    assert bridge.asked == [{}]  # the feed never opened again for strokes the bridge never had
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rowform.hub.gaps"):
+        await row_over(hub)
+    line = summary(caplog)
+    assert line.getMessage().endswith(f"misses 2 of the PM5's strokes: 1-2: {UNREAD}")
+    assert line.levelno == logging.INFO  # as on most rows: nothing went wrong
+    await watcher.stop()
+    await bridge.server.close()
+
+
+async def test_a_first_stroke_the_feed_skipped_is_asked_for_and_only_the_ones_before_the_bridge_are_named(
+        tmp_path, caplog):
+    bridge = ReplayBridge()
+    hub, watcher = await watched(tmp_path, bridge)
+    await bridge.status(LAST_PIECE_COUNT)
+    for n, _, _ in DEC22:
+        await bridge.row(dec22(n), skipped=n == 3)  # the PM5 counted 3, and its message never came
+    await until(lambda: 3 in logged(hub._stroke_log) and 8 in logged(hub._stroke_log))
+
+    assert sorted(logged(hub._stroke_log)) == [3, 4, 5, 6, 7, 8]
+    assert bridge.asked == [{}, {"strokes_after": "2"}]
+    assert "stroke 3 did not come on the bridge feed (stroke 4 came first, after the PM5 counted 3)" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rowform.hub.gaps"):
+        await row_over(hub)
+    assert summary(caplog).getMessage().endswith(f"misses 2 of the PM5's strokes: 1-2: {UNREAD}")
+    await watcher.stop()
+    await bridge.server.close()
+
+
+async def test_a_piece_joined_midway_names_every_stroke_before_it_and_asks_for_none(tmp_path, caplog):
+    bridge = ReplayBridge()
+    hub, watcher = await watched(tmp_path, bridge)
+    await bridge.status(114)  # session 38 on Dec 21: the bridge first read the PM5 398 s into the piece
+    for n, elapsed in ((115, 398.72), (116, 406.4), (117, 408.96)):
+        await bridge.row(dict(STROKES[0], stroke=n, elapsed_s=elapsed))
+    await until(lambda: 117 in logged(hub._stroke_log))
+    await asyncio.sleep(0.2)
+
+    assert bridge.asked == [{}]
+    caplog.clear()
+    await row_over(hub)
+    line = summary(caplog)
+    assert line.getMessage().endswith(f"misses 114 of the PM5's strokes: 1-114: {JOINED}")
+    assert line.levelno == logging.WARNING
+    await watcher.stop()
+    await bridge.server.close()
+
+
+def test_a_reopened_log_names_the_strokes_before_the_bridge_and_asks_for_none(tmp_path, caplog):
+    first = StrokeLog(tmp_path, 1.0)
+    for n in (3, 4, 5):
+        first.add(dec22(n))
+    again = StrokeLog(tmp_path, 1.0)  # a hub restarted mid-row: it never heard the PM5's count before stroke 3
+    assert again.gaps.params() == {"strokes_after": "5"} and not again.gaps.wants_replay()
+    for n in (6, 7):
+        again.add(dec22(n))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rowform.hub.gaps"):
+        again.close()
+    assert summary(caplog).getMessage().endswith(f"misses 2 of the PM5's strokes: 1-2: {UNREAD}")
+
+
+def test_the_next_piece_read_from_its_first_stroke_names_nothing_of_its_own(tmp_path, caplog):
     log = StrokeLog(tmp_path, 1.0)
-    for n in range(3, 9):  # the bridge read the piece first at stroke 3
-        log.add(numbered(n, session=41))
-    log.gaps.counted(8)
-    log.gaps.counted(None)
-    log.close()
-    assert log.gaps.params() == {"strokes_after": "8"} and not log.gaps.wants_replay()
-    assert "misses" not in caplog.text and "did not come" not in caplog.text
+    log.gaps.counted(3)
+    for n in (3, 4, 5):
+        log.add(dec22(n))
+    for count in (None, 0, 1):  # the PM5 starts the next piece with the bridge's link up
+        log.gaps.counted(count)
+    log.add(dict(dec22(3), session=None, stroke=1, elapsed_s=2.1))
+    log.gaps.counted(2)
+    log.add(dict(dec22(4), session=43, stroke=2, elapsed_s=4.6))
+    assert log.gaps.newest == 2 and log.gaps.missing == {} and not log.gaps.wants_replay()
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rowform.hub.gaps"):
+        log.close()
+    assert summary(caplog).getMessage().endswith(f"misses 2 of the PM5's strokes: 1-2: {UNREAD}")
 
 
 def test_a_new_piece_ends_the_last_ones_gaps_and_numbers_from_its_own_first_stroke(tmp_path, caplog):
@@ -234,7 +340,9 @@ def test_a_new_piece_ends_the_last_ones_gaps_and_numbers_from_its_own_first_stro
     assert "stroke 232 is lost: the bridge began the next piece before sending it again" in caplog.text
     caplog.clear()
     log.close()
-    assert "misses 1 of the PM5's strokes: 232: the bridge began the next piece" in caplog.text
+    # The first piece's strokes 1-229 were never sent, so a stroke 1 without the bridge's id is the next piece's.
+    assert summary(caplog).getMessage().endswith(
+        f"misses 230 of the PM5's strokes: 1-229: {JOINED}; 232: the bridge began the next piece before sending it again")
 
 
 async def test_strokes_rowed_while_the_cameras_were_off_inside_one_piece_are_asked_for_or_named(tmp_path, caplog):
@@ -271,8 +379,9 @@ async def test_strokes_rowed_while_the_cameras_were_off_inside_one_piece_are_ask
     assert "strokes 236-246 are lost: the bridge keeps only its piece's newest 30 strokes to send again" in caplog.text
     caplog.clear()
     await row_over(hub)
-    assert ("misses 11 of the PM5's strokes: 236-246: the bridge keeps only its piece's newest 30 strokes to send "
-            "again") in caplog.text
+    # The second log counts on from the first one's newest stroke, so it names nothing before 236 as joined midway.
+    assert summary(caplog).getMessage().endswith(
+        "misses 11 of the PM5's strokes: 236-246: the bridge keeps only its piece's newest 30 strokes to send again")
     await watcher.stop()
     await bridge.server.close()
 
@@ -302,7 +411,9 @@ def test_a_log_of_the_next_piece_numbers_from_its_own_first_stroke(tmp_path, cap
         first.add(numbered(n))
     second = StrokeLog(tmp_path, 5000.0, after=earlier_piece(tmp_path, 5000.0))
     for n in range(3, 6):  # the next piece, read first at its third stroke
-        second.add(numbered(n, session=39))
+        second.add(dec22(n, session=39))
     assert second.gaps.session == 39 and second.gaps.newest == 5 and second.gaps.missing == {}
+    caplog.clear()
     second.close()
-    assert "did not come" not in caplog.text and "misses" not in caplog.text and "goes on from" not in caplog.text
+    assert "did not come" not in caplog.text and "goes on from" not in caplog.text
+    assert summary(caplog).getMessage().endswith(f"misses 2 of the PM5's strokes: 1-2: {UNREAD}")
