@@ -1,14 +1,22 @@
 """The back's curve from SpinePose's points along the spine (rowform.spine): its bend on a back of known shape,
 from one camera and from two through any rig, on the public lifting video where the back is held flat and then
-rounded, and SpinePose's own reading of the Navy rower (fixtures/README.md)."""
+rounded, SpinePose's own reading of the Navy rower (fixtures/README.md), and the compiled model each start of the
+hub's back reader runs."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from conftest import FIXTURES
 from rowform import spine
+from rowform.rtmpose import model_file
 from rowform.track import read_csv
 from spinefixtures import bends, pictures
+from test_rtmpose import compiled, load, on_a_mac
 
 TURN = 40.0  # degrees the back's direction turns from pelvis to the base of the neck
 
@@ -81,3 +89,38 @@ def test_spinepose_lays_the_spine_down_the_rowers_back_from_hips_to_shoulders():
     assert np.linalg.norm(got.point("neck") - shoulders) < 0.2 * torso
     along = [float((got.point(n) - hips) @ (shoulders - hips)) for n in spine.BACK]
     assert along == sorted(along)  # pelvis to the base of the neck, in order up the back
+
+
+# -- the model macOS compiles ------------------------------------------------------
+# One start of the hub's back reader (rowform.hub.backlive.back_worker), in a process of its own.
+LOAD = """import sys
+from pathlib import Path
+from rowform import spine
+spine.load(threads=2, gpu=True, model=Path(sys.argv[1]))
+"""
+
+
+def starting(model: Path, home: Path) -> subprocess.Popen:
+    # CFFIXED_USER_HOME moves the folders macOS finds for a program, its Library/Caches among them, under `home`.
+    return subprocess.Popen([sys.executable, "-c", LOAD, str(model)], stderr=subprocess.PIPE, text=True,
+                            env={**os.environ, "CFFIXED_USER_HOME": str(home)})
+
+
+def macos_kept(home: Path) -> list[str]:
+    """The compiled models macOS keeps for good under `home`, one folder each."""
+    return sorted(str(p) for p in home.glob("Library/Caches/*/com.apple.e5rt.e5bundlecache/*/*"))
+
+
+@on_a_mac
+def test_a_later_back_reader_start_runs_the_compiled_spinepose_the_first_one_kept(tmp_path):
+    """The hub starts the back reader for every row and after each restart, and each start left macOS another compiled
+    copy of SpinePose under ~/Library/Caches."""
+    model = tmp_path / "models" / "spinepose.onnx"
+    model.parent.mkdir()
+    model.symlink_to(model_file(spine.MODEL_URL, spine.MODEL_SHA256))
+    home = tmp_path / "home"
+    load(starting(model, home))
+    first, kept = macos_kept(home), compiled(model)
+    load(starting(model, home))
+    assert first and macos_kept(home) == first
+    assert len(kept) == 1 and compiled(model) == kept
