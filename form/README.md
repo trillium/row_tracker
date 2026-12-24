@@ -811,10 +811,13 @@ read and in how long.
   `sessions/<row>-hub-teacher.json` (`rowform-teacher/1`). A joint is the median of the models whose score is at least
   `rtmpose.MIN_SCORE` and is blank unless two are that sure. Every second picture is read (`--stride`).
 - **The checks** (`rowform.reread.checks`), taken for the live track, each model and the median, in the JSON's
-  `checks`, over the strokes that pair with one of the PM5's: per camera, `length_ratio`, the median of the track's stroke
-  length over the PM5's `drive_length_m`; `length_gap_cm`, the median gap between the two once that ratio is divided
-  out; and `drive_spread_s`, the median distance of its drive time minus the PM5's `drive_time_s` from the row's own
-  median of that. A constant bias therefore shows in the ratio, never in the gap. Every reading of a camera is measured
+  `checks`, over the strokes that pair with one of the PM5's (the row's `*-hub-pm5.strokes.jsonl`, named for the row's
+  own start, `row_ms` in the kept video's JSON, which can be minutes before the cameras'; a video kept before the hub
+  noted `row_ms` takes the log within two minutes of its side camera's start): per camera, `length_ratio`, the median
+  of the track's stroke length over the PM5's `drive_length_m`; `length_gap_cm`, the median gap between the two once
+  that ratio is divided out; and `drive_spread_s`, the median distance of its drive time minus the PM5's
+  `drive_time_s` from the row's own median of that. A constant bias therefore shows in the ratio, never in the
+  gap. Every reading of a camera is measured
   on the arm the median track is surest of (`arm`). These are whole-row numbers, not to be held against a gap taken
   over a few minutes: the ratio itself changes along a row (0.86 to 0.91 over one row's two-minute stretches). The live track is the one beside the
   session, which the hub's re-score has replaced by then (`rescored=1` in its header). And `fit`, the
@@ -826,9 +829,10 @@ read and in how long.
   20) starts it; it exits at once when no kept row is left. It is `Interactive` to launchd: in the background band a
   picture took about twice as long whenever a phone check ran on m1studio1.
 - **Resuming.** A pass keeps a checkpoint (`<track>.part.jsonl`), so a restart, or a row that began, continues from
-  its last picture. A row is done when its JSON names the same models and stride and every camera now kept: the hub keeps
-  a row's videos one after the other, so a row may be read from its side video first and finished from the other at a
-  later start. A failed row is logged and tried again.
+  its last picture. A row is done when its JSON names the same models and stride, every camera now kept and the PM5 log
+  found now: the hub keeps a row's videos one after the other, so a row may be read from its side video first and
+  finished from the other at a later start, and a record without the row's PM5 log is made again from its finished
+  tracks. A failed row is logged and tried again.
 - **The footage is only read** from `sessions/video` and never copied; nothing but joint tracks and numbers is
   written, all git-ignored with the rest of `sessions/`.
 
