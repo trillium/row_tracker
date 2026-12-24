@@ -221,6 +221,9 @@ class Hub:
             except Exception:  # the other view must still be left whole
                 log.exception("could not suspend the %s recording", rec.view)
         self.recordings = {}
+        if self.back is not None:
+            self.back.suspend()
+            self.back = None
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

@@ -5,8 +5,10 @@ The Navy rower's real SpinePose readings stand in for the two cameras' (spinefix
 process itself is measured against the hub's pose reader in the README (Live back curve)."""
 
 import json
+import multiprocessing as mp
 import time
 from collections import deque
+from functools import partial
 
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ import pytest
 from conftest import FIXTURES
 from rowform import spine
 from rowform.backwatch import LEARNING
+from rowform.hub import server
 from rowform.hub.backlive import FRESH_S, PAIR_MS, BackLive, CatchFinder, newest_pair, points_3d
 from rowform.hub.body3d import live_body
 from rowform.hub.protocol import H264_DELTA, H264_KEY, Frame
@@ -22,6 +25,7 @@ from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, read_csv
 from spinefixtures import bends, navy_in_3d, navy_on_the_rail
 from test_hub_body3d import filming_hub, last_seconds, stop
+from test_hub_resume import a_hub, frames_from, joins  # noqa: F401 (joins is a fixture)
 from test_hub_server import until
 from tririg import FRONT_LEFT, FRONT_RIGHT, H, SQUARE, W, film, middle_of, rower, true_rig
 
@@ -78,6 +82,51 @@ def test_an_instants_points_in_space_give_the_back_now_the_spine_and_the_rows_re
     assert catches and all(c["state"] == LEARNING for c in catches)
     assert any(abs(c["t"] - T0 - k.t[s.catch]) <= 0.15 for c in catches for s in segment(k.handle_cm))
     back.finish()
+
+
+def waiting_reader(inq, outq) -> None:
+    """Stands in for the reading process: takes pictures until it is stopped, and reads none."""
+    while inq.get()[0] != "stop":
+        pass
+
+
+async def test_a_hub_restarted_mid_row_reads_the_back_on_into_the_rows_record(tmp_path, joins, monkeypatch):
+    # The rower's ask behind a restart mid-row (README, Restarting mid-row): a new version goes live while they row
+    # without splitting the row. The first hub's reading process stops with it, and the next hub reads the back on
+    # into the same record. The Navy demonstration stroke's points stand in for both hubs' readings.
+    monkeypatch.setattr(server, "BackLive", partial(BackLive, worker=waiting_reader))
+    clip = navy_in_3d("navy-demo-stroke")
+    half = len(clip) // 2
+    hub = a_hub(tmp_path)
+    await hub.start()
+    hub.gate.update(True)
+    await hub.on_gate(True)
+    start_ms = time.time() * 1000.0
+    for view in ("side", "front45"):
+        rec = hub._recording_for(server.Client(view, ws=None), start_ms)
+        for picture in frames_from(start_ms):
+            rec.feed(picture, live=False)
+    readers_before = set(mp.active_children())
+    hub.back.set_geometry("a rig", None)
+    hub.back.feed("side", frame(H264_KEY))
+    (reader,) = set(mp.active_children()) - readers_before
+    for t, pts in clip[:half]:
+        hub.back.add(T0 + t, pts)
+    record = hub.back.path
+    await hub.stop()
+    assert not reader.is_alive()
+
+    hub = a_hub(tmp_path)
+    await hub.start()
+    assert hub.back is not None and hub.back.path == record
+    for t, pts in clip[half:]:
+        hub.back.add(T0 + t, pts)
+    hub.gate.update(False)
+    hub.gate.resume(61.0)  # the PM5 has been gone past the grace
+    await hub.on_gate(False)
+    reads = [r for r in map(json.loads, record.read_text().splitlines()) if r["type"] == "read"]
+    assert [r["t"] for r in reads] == [round(T0 + t, 3) for t, _ in clip]
+    await hub.stop()
 
 
 def frame(kind: int) -> Frame:

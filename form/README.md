@@ -466,8 +466,8 @@ row form reread              # read kept rows again with the slow models (overni
     degrees or less; that run's median becomes this rower's own flat. A catch
     is rounded at 8 degrees or three standard deviations over it, whichever is
     more, and the warning shows from the second rounded catch in a row, only
-    while trusted. A catch with no reading starts the count again, and so does
-    a new row. These are starting values that no recording of a rounded catch
+    while trusted. A catch with no reading starts the count again, and so do a
+    new row and a hub restarted mid-row. These are starting values that no recording of a rounded catch
     on an erg has tuned. On public videos: a person bending to lift reads -5
     degrees with the back held flat and +17 rounded, and its flat stretch never
     reads steady enough to trust; the Navy instructor's catches read 7-16
@@ -486,7 +486,8 @@ row form reread              # read kept rows again with the slow models (overni
     `catch`'s judgement. Every reading (its points, in the rig's units) and
     every catch's judgement go to `sessions/<time>-hub-back.jsonl`, for tuning
     the trust rule on real rows; like the rest of `sessions/` it measures the
-    rower's body and stays on the hub's computer.
+    rower's body and stays on the hub's computer. A hub stopped mid-row stops
+    the process with it, and the next hub reads on into the same file.
 - **Output.** `sessions/<time>-hub-<view>.pose.csv`, a normal pose track with
   extra header lines `view`, `clock` (the hub computer's name, such as
   `m1studio1`), `t0` (seconds since the epoch of `t = 0`), so a frame's

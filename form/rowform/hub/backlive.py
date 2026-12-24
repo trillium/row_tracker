@@ -312,6 +312,17 @@ class BackLive:
                 "dropped": self.dropped, "error": self.error, "now": self.now(),
                 "catch": None if self.check is None else self.check.to_dict()}
 
+    def suspend(self) -> None:
+        """The hub stops mid-row: the process goes with it. The next hub's reading of the row goes on into the
+        same record, and its trust is learned again from the catches that hub sees."""
+        if self._proc is not None:
+            self._in.cancel_join_thread()  # pictures still queued for the stopped process must not hold the hub's exit
+            self._proc.terminate()
+            self._proc.join(2)
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
     def finish(self, timeout: float = 10.0) -> None:
         """Stops the process and closes the row's record."""
         if self._proc is not None:
