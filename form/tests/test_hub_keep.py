@@ -130,16 +130,30 @@ def test_the_quality_is_the_one_the_encoder_applies_not_one_it_ignores(tmp_path,
     assert size[90] > 3 * size[20]
 
 
-def test_a_keyframe_every_ten_seconds(tmp_path):
+def test_keyframes_are_at_most_ten_seconds_apart_and_not_the_cameras_one_a_second(tmp_path, monkeypatch):
+    """The interval keeps the copy small (the ask above). Which pictures become keyframes is not fixed:
+    VideoToolbox adds its own while another program encodes video, 22 in all in this film beside three such
+    programs. The longest stretch without one still tells the 10 s asked for from the camera's one a second."""
     n = 650
     film = encode(n)
+    asked = set()
+    real = keep._encoder
+
+    def encoder(*args):
+        stream = real(*args)
+        asked.add(stream.codec_context.gop_size)
+        return stream
+
+    monkeypatch.setattr(keep, "_encoder", encoder)
     paths = spool_of(tmp_path, [Frame(kind, T0_MS + i * 1000 / FPS, payload) for i, (kind, payload) in enumerate(film)])
 
     done = keep.compress_spool(paths.spool, tmp_path / "video")
 
     with av.open(str(done.video)) as video:
         keyframes = [i for i, p in enumerate(video.demux(video=0)) if p.size and p.is_keyframe]
-    assert keyframes == [0, 300, 600]
+    longest = max(b - a for a, b in zip(keyframes, keyframes[1:] + [n]))
+    assert asked == {10 * FPS}
+    assert keyframes[0] == 0 and FPS < longest <= 10 * FPS
 
 
 def test_a_copy_looks_whether_a_row_started_before_its_passes_and_while_it_decodes_the_copy(tmp_path):

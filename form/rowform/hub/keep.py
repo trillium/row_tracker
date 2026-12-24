@@ -9,10 +9,13 @@ and the pace must be the spool's. Only a copy that passes is renamed into place;
 settings) moves beside it and the spool goes. Anything else leaves the spool and the stream's meta as they were,
 with `keep_error` in the meta, and the next hub start tries again.
 
-Two sharp edges: PyAV applies the encoder's constant quality only through the QSCALE flag with `global_quality`
-as a percentage; the ffmpeg command line's `q:v` is silently unused. And a stream's stamps can step back, which
+Three sharp edges: PyAV applies the encoder's constant quality only through the QSCALE flag with `global_quality`
+as a percentage; the ffmpeg command line's `q:v` is silently unused. A stream's stamps can step back, which
 an MP4's times cannot, so (as in rowform.hub.export) the MP4's own clock can run behind the stamps and the
-stamps file, not the MP4, gives each picture's moment.
+stamps file, not the MP4, gives each picture's moment. And the keyframe interval is a ceiling, not a schedule:
+while another program on the Mac encodes video, VideoToolbox adds keyframes at pictures of its own choosing, as
+Apple's header allows, and counts the interval again from each. They cost their bytes and no picture. The
+encoder's `realtime` option kept them away when measured, but encodes five times slower and promises nothing.
 
 The free-space floor (enforce_floor) deletes only kept videos, oldest row first.
 """
@@ -40,7 +43,7 @@ from .spool import Paths, read_meta, read_spool, write_meta
 log = logging.getLogger("rowform.hub.keep")
 
 QUALITY = 55  # 0-100, higher is larger and closer to the camera's own picture
-KEYFRAME_EVERY_S = 10
+KEYFRAME_EVERY_S = 10  # at most: the encoder may add more (above)
 FLOOR_BYTES = 50 * 10**9  # free space on the sessions disk below which the oldest kept videos go
 SETTINGS = {"codec": "hevc_videotoolbox", "tag": "hvc1", "quality": QUALITY, "keyframe_every_s": KEYFRAME_EVERY_S,
             "decoder": "videotoolbox"}

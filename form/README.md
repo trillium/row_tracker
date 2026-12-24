@@ -467,9 +467,11 @@ row form reread              # read kept rows again with the slow models (overni
     row's re-score and join the hub starts one `row form hub keep` process per view, one at a time,
     under `taskpolicy -b` and `nice -n 20`; it waits while any `.spool/*.json` reads `recording`
     (and stops to wait again, at least every 100 pictures of each pass, if a row starts). It decodes on VideoToolbox (the software decoder if that
-    fails), encodes `hevc_videotoolbox` at constant quality 55 (`hvc1`, a keyframe every 10 s;
-    PyAV applies the quality only through the QSCALE flag and `global_quality`, never `q:v`), then
-    decodes the copy: its picture count, every stamp and each picture's moment must be the spool's.
+    fails), encodes `hevc_videotoolbox` at constant quality 55 (`hvc1`, a keyframe at least
+    every 10 s: the Mac's encoder adds some of its own while another program encodes video, which
+    makes the copy a little larger and loses no picture; PyAV applies the quality only through the
+    QSCALE flag and `global_quality`, never `q:v`), then decodes the copy: its picture count, every
+    stamp and each picture's moment must be the spool's.
     Only then are `.mp4` and stamps renamed into place, the stream's meta (state `kept`, bytes,
     settings) moved beside them as `<name>.json` and the spool deleted. A copy that fails leaves the
     spool and meta, with `keep_error` in the meta; the next hub start tries again, and a restart
