@@ -46,6 +46,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   throttled launchd daemon (priority 20) that held frames seconds late under
   load; `sudo health/tailscaled-interactive.sh` gives it ProcessType
   Interactive (the reload drops the tailnet a few seconds: between rows only).
+  The bridge's own job needs the same class (pm5-ha-bridge's plist sets it):
+  throttled, its loop fell nearly 2 minutes behind the PM5 and every feed socket,
+  the hub's too, logged "fell behind"; the bridge line names that job's class.
   Its probes only read (Slack `auth.test`, `git ls-remote`, read-only db). Local
   settings such as `ROW_PUBLIC_URL` go in the git-ignored `.env.health`; the
   module docstring lists them. Tests: `npm run test:health`, on readings

@@ -4,7 +4,8 @@
 The chain, in the order a stroke travels:
 
     PM5 link    the erg's Bluetooth link to the bridge (``connected`` in the feed)
-    bridge      pm5_bridge.py under launchd: running, and its one event loop answering
+    bridge      pm5_bridge.py under launchd: running, at the normal priority, and its
+                one event loop answering
     db writes   the bridge's rowing.db keeps up with the strokes it counts
     tailnet     tailscaled on this computer, which carries the feed out, Caddy's copy
                 of it and every camera frame, and even the camera hub's own reads of
@@ -72,7 +73,8 @@ BRIDGE_PORT = 8765
 HUB_PORT = 8766
 TAILSCALED_LABEL = "com.tailscale.tailscaled"
 # launchd's class for a job whose plist sets ProcessType Interactive; without it
-# tailscaled is a "daemon (3)", throttled to priority 20.
+# a job is a "daemon (3)", throttled to priority 20. tailscaled's installer and the
+# bridge's own plist both once left it out.
 INTERACTIVE = "interactive (4)"
 _FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailscaled-interactive.sh")
 FIX_TAILSCALED = "sudo " + (shlex.quote(_FIX) if " " in _FIX else _FIX.replace(os.path.expanduser("~"), "~", 1))
@@ -109,8 +111,17 @@ def tailnet_self():
         return None, None
 
 
+def _priority(pid):
+    """A process's scheduling priority as ``ps -o pri=`` prints it, or None."""
+    if not pid:
+        return None
+    code, out, _ = run(["ps", "-o", "pri=", "-p", str(pid)], timeout=5.0)
+    return int(out) if code == 0 and out.strip().isdigit() else None
+
+
 def probe_launchd(label=None):
-    """The bridge's launchd job: {label, loaded, pid, last_exit}, or None when there is none.
+    """The bridge's launchd job: {label, loaded, pid, last_exit, spawn_type, path, priority},
+    or None when there is none.
 
     Read with ``launchctl print gui/<uid>/<label>``: ``launchctl list`` only lists the
     caller's own session, so from a background shell it misses the job.
@@ -124,16 +135,19 @@ def probe_launchd(label=None):
         label = found[0]
     code, out, _ = run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], timeout=5.0)
     if code != 0:
-        return {"label": label, "loaded": False, "pid": None, "last_exit": None}
+        return {"label": label, "loaded": False, "pid": None, "last_exit": None,
+                "spawn_type": None, "path": None, "priority": None}
     fields = {}
     for line in out.splitlines():
         key, sep, value = line.strip().partition(" = ")
-        if sep and key in ("pid", "last exit code") and key not in fields:
+        if sep and key in ("pid", "last exit code", "spawn type", "path") and key not in fields:
             fields[key] = value.strip()
     pid = fields.get("pid")
+    pid = int(pid) if pid and pid.isdigit() else None
     last = fields.get("last exit code", "")
-    return {"label": label, "loaded": True, "pid": int(pid) if pid and pid.isdigit() else None,
-            "last_exit": int(last) if last.lstrip("-").isdigit() else (last or None)}
+    return {"label": label, "loaded": True, "pid": pid,
+            "last_exit": int(last) if last.lstrip("-").isdigit() else (last or None),
+            "spawn_type": fields.get("spawn type"), "path": fields.get("path"), "priority": _priority(pid)}
 
 
 def probe_tailscaled():
@@ -151,11 +165,7 @@ def probe_tailscaled():
         if sep and key in ("pid", "spawn type") and key not in fields:
             fields[key] = value.strip()
     pid = int(fields["pid"]) if fields.get("pid", "").isdigit() else None
-    priority = None
-    if pid:
-        code, out, _ = run(["ps", "-o", "pri=", "-p", str(pid)], timeout=5.0)
-        priority = int(out) if code == 0 and out.strip().isdigit() else None
-    return {"spawn_type": fields.get("spawn type"), "pid": pid, "priority": priority}
+    return {"spawn_type": fields.get("spawn type"), "pid": pid, "priority": _priority(pid)}
 
 
 def lan_ipv4(tailnet_ip=None):
@@ -521,6 +531,11 @@ def check_pm5(r):
     return OK, "connected, rowing" if strokes and strokes.get("in_row") else "connected, not rowing"
 
 
+def _bridge_throttled(r):
+    job = r.get("launchd")
+    return bool(job and job.get("pid")) and job.get("spawn_type") not in (None, INTERACTIVE)
+
+
 def check_bridge(r, names):
     job = r.get("launchd")
     if job is not None and not job["loaded"]:
@@ -532,14 +547,28 @@ def check_bridge(r, names):
         why = next((s.get("error") or f"HTTP {s.get('status')}" for s in r["http"]), "no answer")
         return FAIL, f"not answering at {names['bridge']} ({why})"
     worst = max(s["seconds"] for s in r["http"])
+    throttled = ""
+    if _bridge_throttled(r):
+        prio = f" at priority {job['priority']}" if job.get("priority") is not None else ""
+        throttled = f"launchd runs it as a throttled {job['spawn_type'].split(' (')[0]}{prio}"
     if worst >= STALL_S and check_tailnet(r)[0] == FAIL:
         return WARN, f"answers took up to {worst:.1f} s, but over a tailnet that is late itself (see tailnet)"
     if worst >= STALL_S:
         detail = f"its loop is stalling: answers took up to {worst:.1f} s, so strokes reach the page late"
+        if throttled:
+            detail += f"; {throttled} (see the note for the fix)"
         if _overloaded(r):
             detail += f"; this computer's load is {r['load']['one_minute']:.0f} on {r['load']['cores']} cores"
         return FAIL, detail
     pid = f"pid {job['pid']}, " if job else ""
+    if throttled:
+        # A quick answer now does not clear a throttled job: on Dec 23, at priority 20 under
+        # phone-check load, the loop went up to 20 s at a time without a turn and fell nearly
+        # 2 minutes behind the PM5; it then sent the frames that had piled up all at once, and
+        # every socket of the feed fell behind together.
+        return WARN, (f"running ({pid}answers in {worst * 1000:.0f} ms), but {throttled}, so under load its "
+                      "loop goes seconds without a turn and every socket of the feed falls behind "
+                      "(see the note for the fix)")
     return OK, f"running ({pid}answers in {worst * 1000:.0f} ms)"
 
 
@@ -729,6 +758,8 @@ def diagnose(r, names):
     if lb.get("bridge") is False and lb.get("owner"):
         notes.append(f"127.0.0.1:{BRIDGE_PORT} is {lb['owner']}, not the bridge: anything on this computer "
                      f"that uses localhost:{BRIDGE_PORT} misses the bridge")
+    if _bridge_throttled(r):
+        notes.append(_bridge_fix(r["launchd"]))
     if _tailscaled_throttled(r):
         # A note, not the tailnet line: the summary line ends its detail with a period, which a
         # copied command would take along.
@@ -738,6 +769,21 @@ def diagnose(r, names):
         notes.append(f"this computer's load is {r['load']['one_minute']:.0f} on {r['load']['cores']} cores, "
                      "so the bridge can fall behind during a row")
     return links, notes
+
+
+def _bridge_fix(job):
+    """The note that moves a throttled bridge job to the normal priority. launchd reads
+    ProcessType only when it loads a job, so a kickstart would keep the old class."""
+    home = os.path.expanduser("~")
+    plist = job.get("path") or os.path.join(home, "Library", "LaunchAgents", job["label"] + ".plist")
+    if " " in plist:
+        plist = shlex.quote(plist)          # a quoted ~ would not expand
+    elif plist.startswith(home + os.sep):
+        plist = "~" + plist[len(home):]
+    target = f"gui/{os.getuid()}"
+    return (f"to run the bridge at the normal priority (the PM5 link drops for a few seconds): give {plist} "
+            f"ProcessType Interactive, as pm5-ha-bridge's own copy has, then run "
+            f"launchctl bootout {target}/{job['label']} && launchctl bootstrap {target} {plist}")
 
 
 def summary(links):

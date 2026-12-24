@@ -13,6 +13,26 @@ to the piece the log before it ended on now counts that piece on from the
 earlier log's newest stroke: the strokes between are asked for again, and each
 one the bridge no longer keeps is named with the reason.
 
+## 2026-12-23 — `row health` names a throttled bridge
+
+Files: health/, AGENTS.md, form/README.md, CHANGELOG.md
+
+In the Dec 23 row the bridge logged the camera hub's feed socket falling behind
+again and again. Two plain readers opened beside the hub fell behind at the
+same moments by the same counts, while the hub's own loop answered within half
+a second: the cause was the bridge, not the hub. Its launchd plist had no
+`ProcessType`, so launchd ran it throttled at priority 20, and while phone
+checks loaded its computer its loop went up to 20 s at a time without a turn
+and fell nearly 2 minutes behind the PM5. The bridge's plist (pm5-ha-bridge) now
+sets `ProcessType` Interactive.
+
+- `row health`'s bridge line reads the bridge job's launchd class and priority.
+  A throttled job is a warning while the bridge still answers quickly, and part
+  of the failure when its loop is stalling; a note gives the fix.
+
+Verified: `npm run test:health`, and `row health` run on the bridge's computer
+against a launch agent with no `ProcessType`, then again after the note's fix.
+
 ## 2026-12-23 — a row video's sound, rebuilt (`row form voice`)
 
 Files: form/, row.sh, AGENTS.md, CHANGELOG.md

@@ -488,7 +488,13 @@ row form reread              # read kept rows again with the slow models (overni
   name (`--bridge ws://studio.hippo-tilapia.ts.net:8765/obs/ws`), not the
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
   `127.0.0.1:8765`, and a connection to that address reaches it instead of the
-  bridge, which listens on every address.
+  bridge, which listens on every address. When the bridge logs the hub's socket
+  as falling behind, look at the bridge first: in the Dec 23 row the hub's
+  socket and two plain readers beside it fell behind at the same moments by the
+  same counts while the hub answered within half a second, because launchd ran
+  the bridge throttled at priority 20 while phone checks loaded m1studio1. Its
+  plist now sets `ProcessType` Interactive, and `row health` names a bridge job
+  that runs without it.
 - **Every stroke.** A socket that falls behind on the bridge drops its oldest
   status messages first and never a stroke message, and the bridge logs each
   drop (`pm5_sendq` in pm5-ha-bridge). Before that, the status messages of a
