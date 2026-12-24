@@ -7,14 +7,21 @@ The picture is a frame of the Navy rowing video at the finish (fixtures/README.m
 heavy MediaPipe track of the same video, which sees the whole body."""
 
 import hashlib
+import shutil
+import subprocess
+import sys
 import zipfile
+from pathlib import Path
 
 import numpy as np
+import onnxruntime as ort
 import pytest
 
 from conftest import FIXTURES
+from test_reread import attention_block
 from rowform import rtmpose
 from rowform.kinematics import compute
+from rowform.reread.readers import coreml_file
 from rowform.rtmpose import RTMPoseExtractor, body_box, model_file, search_boxes
 from rowform.track import JOINT_NAMES, TrackBuilder, read_csv
 
@@ -90,6 +97,64 @@ def test_an_empty_room_is_nobody(finish):
     with RTMPoseExtractor() as reader:
         assert reader.process(0.0, image[:300, 560:760]) is None  # wall and doors, no person
         assert reader.process(0.1, np.full((720, 1280, 3), 30, np.uint8)) is None
+
+
+# -- the model macOS compiles ------------------------------------------------------
+on_a_mac = pytest.mark.skipif("CoreMLExecutionProvider" not in ort.get_available_providers(),
+                              reason="Core ML is on a Mac only")
+# One load as the pose reader and the re-read make it, in a process of its own.
+LOAD = """import sys
+from pathlib import Path
+from rowform.rtmpose import coreml_session
+coreml_session(Path(sys.argv[1]), "CPUAndGPU", "batch_size")
+"""
+
+
+def loading(model: Path) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", LOAD, str(model)], stderr=subprocess.PIPE, text=True)
+
+
+def load(*processes: subprocess.Popen) -> None:
+    for process in processes:
+        _, errors = process.communicate(timeout=120)
+        assert process.returncode == 0, errors
+
+
+def compiled(model: Path) -> list[tuple[str, int]]:
+    """The compiled models kept beside `model`, each by its place and the file system's number for it."""
+    return [(str(p), p.stat().st_ino) for p in sorted(model.parent.glob("coreml/**/compiled_model.mlmodelc"))]
+
+
+@on_a_mac
+def test_a_later_load_runs_the_compiled_model_the_first_one_kept(tmp_path):
+    """Each row video re-read and pose reader start wrote a new compiled copy, gigabytes of them a day."""
+    model = coreml_file(attention_block(tmp_path / "vit.onnx"))
+    load(loading(model))
+    first = compiled(model)
+    load(loading(model))
+    assert len(first) == 1 and compiled(model) == first
+
+
+@on_a_mac
+def test_a_load_cut_off_while_it_wrote_the_model_is_written_again(tmp_path):
+    """A restart can kill the hub mid-load, and ONNX Runtime takes a half-written folder for a whole model."""
+    model = coreml_file(attention_block(tmp_path / "vit.onnx"))
+    load(loading(model))
+    [(kept, _)] = compiled(model)
+    cache = next((tmp_path / "coreml").glob("vit.*/"))
+    (cache / "ready").unlink()
+    shutil.rmtree(kept)
+    (Path(kept).parent / "Manifest.json").write_text("{")
+    load(loading(model))
+    assert len(compiled(model)) == 1
+
+
+@on_a_mac
+def test_processes_that_load_a_new_model_at_once_all_get_it(tmp_path):
+    """The hub's pose process and a re-score may both be first after a change of model or ONNX Runtime."""
+    model = coreml_file(attention_block(tmp_path / "vit.onnx"))
+    load(*[loading(model) for _ in range(6)])
+    assert len(compiled(model)) == 1
 
 
 # -- following the rower ----------------------------------------------------------

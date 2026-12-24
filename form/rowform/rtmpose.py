@@ -11,8 +11,10 @@ the torso's length in the picture (rowform.kinematics).
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
+import shutil
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -102,10 +104,27 @@ def coreml_session(path: Path, units: str, batch: str, without: tuple[str, ...] 
     options = ort.SessionOptions()
     # Core ML takes the whole model only when its shape is fixed; the file leaves the batch open.
     options.add_free_dimension_override_by_name(batch, 1)
-    # rtmlib's own Core ML setting uses the older NeuralNetwork format, which moved about a third of the
-    # points on the side camera's pictures; MLProgram gives the CPU's own.
-    return ort.InferenceSession(str(path), options, disabled_optimizers=list(without), providers=[
-        ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": units}), "CPUExecutionProvider"])
+    # Without a cache folder every load writes the model out under a new name, and macOS keeps a compiled copy of
+    # each under ~/Library/Caches for good. ONNX Runtime reuses what the folder holds without checking it, so the
+    # folder is named for all that shapes the model, and only a load that finished marks it ready.
+    stat = path.stat()
+    made_from = repr((ort.__version__, stat.st_size, stat.st_mtime_ns, batch, without))
+    cache = path.parent / "coreml" / f"{path.stem}-{hashlib.sha256(made_from.encode()).hexdigest()[:12]}"
+    cache.parent.mkdir(exist_ok=True)
+    ready = cache / "ready"
+    with open(f"{cache}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # two processes may both be first: one writes, the other waits
+        if not ready.exists():
+            shutil.rmtree(cache, ignore_errors=True)
+            cache.mkdir()
+        # rtmlib's own Core ML setting uses the older NeuralNetwork format, which moved about a third of the
+        # points on the side camera's pictures; MLProgram gives the CPU's own.
+        session = ort.InferenceSession(str(path), options, disabled_optimizers=list(without), providers=[
+            ("CoreMLExecutionProvider",
+             {"ModelFormat": "MLProgram", "MLComputeUnits": units, "ModelCacheDirectory": str(cache)}),
+            "CPUExecutionProvider"])
+        ready.touch()
+    return session
 
 
 def body_box(points: np.ndarray, scores: np.ndarray) -> list[float] | None:
