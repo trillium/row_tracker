@@ -20,13 +20,15 @@ from rowform.track import JOINT_NAMES, PoseTrack, read_csv
 T0 = 1797931548.0  # the epoch second of the hub-style track's first frame
 
 
-def navy_row(t0: float = T0) -> PoseTrack:
-    """The three Navy mistake clips end to end: eight strokes, as a hub's side track would hold them."""
+def navy_row(t0: float = T0, rest_s: float = 0.0) -> PoseTrack:
+    """The three Navy mistake clips end to end: eight strokes, as a hub's side track would hold them. The first clip
+    ends in the recovery of its third stroke; `rest_s` more seconds pass before the second clip goes on with it, a
+    rest the camera did not film."""
     clips = [read_csv(FIXTURES / f"{n}.pose.csv") for n in ("navy-lunge", "navy-back-early", "navy-knees-early")]
     t, shift = [], 0.0
-    for c in clips:
+    for i, c in enumerate(clips):
         t.append(c.t - c.t[0] + shift)
-        shift = t[-1][-1] + 0.5
+        shift = t[-1][-1] + 0.5 + (rest_s if i == 0 else 0.0)
     return PoseTrack(np.concatenate(t), np.concatenate([c.xy for c in clips]), np.concatenate([c.vis for c in clips]),
                      np.concatenate([c.world for c in clips]), clips[0].width, clips[0].height,
                      {"source": "hub", "view": "side", "clock": "m1studio1", "t0": f"{t0:.3f}", "model": "heavy"})

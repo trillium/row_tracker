@@ -1,5 +1,33 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — rhythm is not judged on a stroke the rower rested after
+
+Files: form/README.md, form/rowform/rules.py, form/rowform/join/, form/rowform/report.py,
+form/tests/, CHANGELOG.md
+
+A stroke the rower rested after has no recovery to judge: the camera's runs from
+its finish across the rest to the next catch, and the PM5's next message holds a
+recovery that is not the rest's. Rule 5 judged such strokes on the camera's
+times and failed them, a third of its fails on the Dec 22 and 23 rows.
+
+- On a joined row and in the live verdicts, rule 5 does not judge a stroke whose
+  next PM5 count came more than 5 s later. The report's `--detail` line says
+  why, as `not judged (rested after it: the PM5 counted the next stroke 16.9 s
+  later)`, and the joined report's rule 5 line says how many strokes it left,
+  as `not judged on 46 the rower rested after`.
+- Where the PM5 does not say (no next count in the log, a row without the PM5, a
+  one-camera session), a camera recovery over 4 s (`rest_recovery_s`) is the
+  rest. On four rows, no stroke the PM5 timed had a camera recovery over 3.3 s.
+- Live, such a stroke's side verdict carries no rhythm flag.
+
+Verified: the form tests, and the five kept rows joined again from copies of
+their tracks with the old and the new code. On the four Dec 22 and 23 rows rule
+5 left 199 strokes for a rest, 191 of which it had failed; it passes 527 of the
+910 easy strokes it still judges, and every other verdict is the same. A live
+replay of the Dec 23 short row sent no rhythm flag for its 9 rested strokes,
+where the old code flagged 8, and its other 48 verdicts matched the end-of-row
+join.
+
 ## 2026-12-24 — rhythm is judged on the PM5's own drive and recovery times
 
 Files: form/README.md, form/rowform/rules.py, form/rowform/join/, form/rowform/report.py,

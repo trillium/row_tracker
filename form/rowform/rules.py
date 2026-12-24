@@ -12,7 +12,8 @@ standards; every number lives in Thresholds so it can be tuned to one body.
   4 Recovery order  arms straighten, then the torso tips forward, before the
                     knees bend more than about 20 deg.
   5 Rhythm          recovery 1.5-2.5x as long as the drive, at easy rates; timed by
-                    the PM5 wherever it timed the stroke, else by the camera.
+                    the PM5 wherever it timed the stroke, else by the camera. Not
+                    judged on a stroke the rower rested after.
   6 Handle path     wrist height stays within a few cm during the drive.
   7 Consistency     stroke length and catch/finish angles barely vary from
                     stroke to stroke (what set elite rowers apart in Cerne et
@@ -65,6 +66,10 @@ class Thresholds:
     rhythm_ratio_min: float = 1.5
     rhythm_ratio_max: float = 2.5
     easy_rate_max_spm: float = 24.0
+    # A camera recovery longer than this ran across a rest. Used only where the PM5 does not say (Rest): on four
+    # rows of Dec 22 and 23, no stroke the PM5 timed had a camera recovery over 3.3 s, and the slowest recovery in
+    # the test clips, 3.2 s, is one rule 5 must still fail.
+    rest_recovery_s: float = 4.0
     # Rule 6. The first and last 10% of the drive are the catch and finish
     # transitions that rules 1 and 3 already judge. The height range is taken
     # between the 10th and 90th percentiles, so a wrist landmark that jumps for
@@ -125,6 +130,28 @@ class Timing:
 
 
 TIMERS = ("PM5", "camera")
+
+
+@dataclass(frozen=True)
+class Rest:
+    """The rower rested after a stroke, so its recovery runs across the rest. `s` is what `by` (one of TIMERS) saw:
+    for the PM5 the time from this count to the next, for the camera the recovery itself."""
+    s: float
+    by: str
+
+
+REST_NOTE = "rested after it"
+
+
+def rest_note(rest: Rest) -> str:
+    seen = (f"the PM5 counted the next stroke {rest.s:.1f} s later" if rest.by == "PM5"
+            else f"the camera's recovery ran {rest.s:.1f} s")
+    return f"{REST_NOTE}: {seen}"
+
+
+def rested(rhythm: RuleResult) -> bool:
+    """Whether a rhythm verdict was left unjudged for a rest after the stroke (rest_note)."""
+    return rhythm.status == "skip" and rhythm.note.startswith(REST_NOTE + ":")
 
 
 def camera_timing(k: Kinematics, s: Stroke) -> Timing:
@@ -317,9 +344,18 @@ def rule_recovery_order(k: Kinematics, s: Stroke, th: Thresholds) -> RuleResult:
     return _result(4, checks, note)
 
 
-def rule_rhythm(camera: Timing, th: Thresholds, pm5: Timing | None = None) -> RuleResult:
-    """Whether the rate is easy is the camera's catch-to-catch rate also where the PM5 timed the stroke: it is the
+def rule_rhythm(camera: Timing, th: Thresholds, pm5: Timing | Rest | None = None) -> RuleResult:
+    """`pm5` is what the PM5 says of the stroke (rowform.join.pm5.rhythm_readings): its own times, a rest after it,
+    or nothing. A stroke the rower rested after is not judged: its recovery runs across the rest, and the PM5's next
+    message holds no recovery for it either. Where the PM5 says nothing, a camera recovery over
+    `rest_recovery_s` is the rest.
+
+    Whether the rate is easy is the camera's catch-to-catch rate also where the PM5 timed the stroke: it is the
     rate the report shows, and the PM5's drive and recovery leave out a moment between them."""
+    if pm5 is None and camera.recovery_s > th.rest_recovery_s:
+        pm5 = Rest(camera.recovery_s, "camera")
+    if isinstance(pm5, Rest):
+        return _skip(5, rest_note(pm5))
     rate = 60.0 / (camera.drive_s + camera.recovery_s)
     if rate > th.easy_rate_max_spm:
         return _skip(5, f"rate {rate:.0f} spm is above an easy rate ({th.easy_rate_max_spm:g} spm)")
@@ -378,8 +414,8 @@ def rule_consistency(metrics: list[dict[str, float]], i: int, th: Thresholds) ->
 
 
 def score(k: Kinematics, strokes: list[Stroke], th: Thresholds | None = None,
-          pm5: list[Timing | None] | None = None) -> list[StrokeResult]:
-    """`pm5`, beside `strokes`, holds the PM5's times of each stroke it timed (rowform.join.pm5.own_timings)."""
+          pm5: list[Timing | Rest | None] | None = None) -> list[StrokeResult]:
+    """`pm5`, beside `strokes`, holds what the PM5 says of each stroke's rhythm (rowform.join.pm5.rhythm_readings)."""
     th = th or Thresholds()
     metrics = [_consistency_metrics(k, s) for s in strokes]
     pm5 = pm5 or [None] * len(strokes)

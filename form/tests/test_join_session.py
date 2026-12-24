@@ -3,7 +3,8 @@ measures and verdicts, linked to the bridge session id; `row form report` and th
 Intent (joined report counts only the strokes the PM5 counted): on a row with PM5 strokes, the report and
 the daily line count and judge only the camera strokes the PM5 also counted and show the others apart; a
 row with no PM5 strokes keeps counting every camera stroke. Intent (ROT-130): rhythm gives the verdict the PM5's
-own drive and recovery times give wherever a stroke has them, the camera's elsewhere, and the report says which."""
+own drive and recovery times give wherever a stroke has them, the camera's elsewhere, and the report says which.
+Intent (ROT-132): rhythm does not judge a stroke the rower rested after, and the report says why."""
 
 import json
 import re
@@ -117,6 +118,22 @@ def test_rhythm_is_judged_on_the_pm5s_times_wherever_a_stroke_has_them_and_the_r
 
     _, _, no_pm5 = joined(with_pm5=False)
     assert no_pm5.summary()["rules"]["rhythm"]["timed_by"] == {"PM5": 0, "camera": 7}
+
+
+def test_a_stroke_the_rower_rested_after_is_not_judged_on_rhythm_and_the_report_says_why(tmp_path):
+    # The rower rests 15 s in the third stroke's recovery (navy_row's rest_s), so the PM5 counts 103 more than 5 s
+    # after 102, and 102's camera recovery runs across the rest.
+    side = navy_row(rest_s=15.0)
+    messages = pm5_messages(catches_of(side), LAG)
+    note = f"rested after it: the PM5 counted the next stroke {messages[3]['t'] - messages[2]['t']:.1f} s later"
+    data = json.loads(save(join_row(side, None, [PM5Stroke.from_message(m) for m in messages]), tmp_path).read_text())
+    rhythm = next(r for r in data["strokes"][2]["views"]["side"]["rules"] if r["key"] == "rhythm")
+    assert data["strokes"][2]["pm5"]["stroke"] == 102
+    assert (rhythm["status"], rhythm["note"]) == ("skip", note)
+    assert data["summary"]["rules"]["rhythm"]["rested"] == 1
+    text = render(data, detail=True)
+    assert re.search(r"\n  5  Rhythm +\d+/\d+ +timed by .*; not judged on 1 the rower rested after\n", text)
+    assert f"5 Rhythm: not judged ({note})" in text
 
 
 def test_camera_strokes_the_pm5_never_counted_are_left_out_of_the_count_and_the_verdicts_and_shown_apart(tmp_path):
