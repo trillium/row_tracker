@@ -37,7 +37,8 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   `tri.judge`'s kinematics, never the side track's directly.
 - `row form voice` (`form/rowform/voice/`, README's Voice section) rebuilds a kept row's sound from Talon and Handy
   recordings on the MacBook, on m1studio1 only; the hub copies them while a row films. `sessions/voice/` holds what
-  was said: never commit or post it, and test fixtures carry no sound or dictated text.
+  was said: never commit or post it, and test fixtures carry no sound or dictation
+  (only short Talon command names).
 - `row health` (`health/chain.py`, stdlib Python 3.9) checks each link of the
   live chain (PM5 link, bridge, db writes, tailnet, /obs/ws, Caddy,
   row_tracker/Slack, camera hub) and names the first broken one; run it on the

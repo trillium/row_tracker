@@ -5,8 +5,9 @@ clip by its write time and length, read the two clocks' offset, check it against
 under the kept video with the pictures copied, and run only on m1studio1.
 
 fixtures/voice_readings.json holds readings of a real row: names, tags, write times, lengths, loudness every
-50 ms, Handy's log lines, picture stamps and stroke messages. It holds no sound and no dictated text, so the
-tests make sound of the recorded length (noise at the recorded loudness, or a tone).
+50 ms, Handy's log lines, picture stamps and stroke messages. It holds no sound and no dictation (only the short
+Talon commands that name its files), so the tests make sound of the recorded length (noise at the recorded
+loudness, or a tone).
 """
 
 from __future__ import annotations
