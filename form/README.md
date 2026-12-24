@@ -22,6 +22,8 @@ It needs [uv](https://docs.astral.sh/uv/) (`brew install uv`). The first run
 creates `form/.venv` with MediaPipe, OpenCV, numpy, aiohttp, PyAV and rtmlib, and downloads the pose
 model (about 30 MB for the heavy model used on videos, 9 MB for the full model
 used live) to `~/.cache/rowform` (set `ROWFORM_MODEL_DIR` to keep it elsewhere).
+The models Core ML runs are compiled once into `coreml/` beside them and reused by
+later runs; the folder can be deleted while nothing is loading a model.
 The camera hub's first re-score of a side view also downloads RTMPose
 whole-body there (a 213 MB zip, checked against its published SHA-256, kept as
 a 229 MB model).
