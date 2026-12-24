@@ -2,7 +2,8 @@
 measures and verdicts, linked to the bridge session id; `row form report` and the daily row line read it.
 Intent (joined report counts only the strokes the PM5 counted): on a row with PM5 strokes, the report and
 the daily line count and judge only the camera strokes the PM5 also counted and show the others apart; a
-row with no PM5 strokes keeps counting every camera stroke."""
+row with no PM5 strokes keeps counting every camera stroke. Intent (ROT-130): rhythm gives the verdict the PM5's
+own drive and recovery times give wherever a stroke has them, the camera's elsewhere, and the report says which."""
 
 import json
 import re
@@ -12,7 +13,7 @@ import os
 
 import pytest
 
-from rowfixtures import catches_of, navy_row, pm5_messages, second_camera, symmetric_front
+from rowfixtures import REAL_STROKES, catches_of, navy_row, pm5_messages, second_camera, symmetric_front
 from rowform import daily
 from rowform.join.pm5 import PM5Stroke
 from rowform.join.session import FORMAT, join_row, save
@@ -43,7 +44,7 @@ def test_each_stroke_holds_its_pm5_fields_and_both_views_verdicts_linked_to_the_
     for i, stroke in enumerate(data["strokes"]):
         assert stroke["pm5"]["stroke"] == 100 + i
         assert stroke["pm5"]["session"] == 38
-        assert stroke["pm5"]["drive_time_s"] == 0.9
+        assert stroke["pm5"]["drive_time_s"] == REAL_STROKES[i]["drive_time_s"]
         assert [r["key"] for r in stroke["views"]["side"]["rules"]][:2] == ["catch", "drive_order"]
         assert len(stroke["views"]["side"]["rules"]) == 7
         assert [r["key"] for r in stroke["views"]["front45"]["rules"]] == ["lr_timing", "knees_in_line", "hands_level"]
@@ -55,7 +56,7 @@ def test_each_stroke_holds_its_pm5_fields_and_both_views_verdicts_linked_to_the_
 
 def test_the_side_views_seven_verdicts_are_the_same_with_or_without_the_other_view():
     _, _, both = joined()
-    _, _, alone = joined(with_front=False, with_pm5=False)
+    _, _, alone = joined(with_front=False)
     for a, b in zip(both.strokes, alone.strokes):
         assert [(r.key, r.status) for r in a.side.rules] == [(r.key, r.status) for r in b.side.rules]
 
@@ -92,13 +93,30 @@ def test_report_and_daily_line_read_the_joined_session(tmp_path):
     assert re.search(r"Front-left camera: stamps \+12\d ms", text)
     assert "PM5 lag: +0.45 s from the catch" in text
     assert "8 complete strokes matched to a PM5 stroke" in text
-    assert "PM5 stroke 100: drive 0.9 s" in text
+    assert "PM5 stroke 100: drive 0.88 s, recovery before it 1.53 s" in text  # line 1 of pm5-strokes.jsonl
     assert "10 Level hands" in text
 
     day = data["recorded_at"][:10]
     line = daily.summary_line(sessions, day)
     assert line.startswith("Form: 0/8 strokes passed every rule")  # the Navy clips are mistake demonstrations
     assert "(side + front-left views; 8 matched to the PM5)" in line
+
+
+def test_rhythm_is_judged_on_the_pm5s_times_wherever_a_stroke_has_them_and_the_report_says_which(tmp_path):
+    # Stroke 100+i carries line i's times of pm5-strokes.jsonl (REAL_STROKES), so stroke 100 is judged on 230's
+    # drive 0.88 s and the recovery 231's line brings, 1.62 s: 1.84. Stroke 105, at 31 spm, is not judged. The last,
+    # 107, has no next count, so the camera times it: by eye a 1.1 s drive and a 3.2 s recovery (test_rules), a fail.
+    _, _, session = joined()
+    data = json.loads(save(session, tmp_path).read_text())
+    rhythm = [next(r for r in s["views"]["side"]["rules"] if r["key"] == "rhythm") for s in data["strokes"]]
+    assert rhythm[0]["checks"] == [{"name": "PM5 recovery / drive", "value": 1.84, "target": "1.5-2.5", "ok": True}]
+    assert rhythm[5]["status"] == "skip"
+    assert rhythm[7]["status"] == "fail" and rhythm[7]["checks"][0]["name"] == "camera recovery / drive"
+    assert data["summary"]["rules"]["rhythm"]["timed_by"] == {"PM5": 6, "camera": 1}
+    assert re.search(r"\n  5  Rhythm +6/7 +timed by the PM5 on 6 and the camera on 1\n", render(data))
+
+    _, _, no_pm5 = joined(with_pm5=False)
+    assert no_pm5.summary()["rules"]["rhythm"]["timed_by"] == {"PM5": 0, "camera": 7}
 
 
 def test_camera_strokes_the_pm5_never_counted_are_left_out_of_the_count_and_the_verdicts_and_shown_apart(tmp_path):

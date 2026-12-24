@@ -294,6 +294,10 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
             continue
         tally = f"{r['pass']}/{judged}"
         colour = c["grn"] if r["fail"] == 0 else c["red"]
+        timers = [f"the {by} on {n}" for by, n in r.get("timed_by", {}).items() if n]
+        if timers:
+            lines.append(f"  {number:<2} {title:<18} {colour}{tally:<8}{c['rst']}timed by {' and '.join(timers)}")
+            continue
         lines.append(f"  {number:<2} {title:<18} {colour}{tally}{c['rst']}")
 
     posture = posture_lines([s["views"]["side"] for s in strokes])
@@ -310,7 +314,8 @@ def render_joined(session: dict, detail: bool = False, color: bool = False) -> s
                          f"recovery {side['recovery_s']:g} s, length {side['length_cm']:g} cm")
             if s["pm5"]:
                 p = s["pm5"]
-                lines.append(f"    PM5 stroke {p['stroke']}: drive {p['drive_time_s']} s, recovery {p['recovery_time_s']} s, "
+                lines.append(f"    PM5 stroke {p['stroke']}: drive {p['drive_time_s']} s, "
+                             f"recovery before it {p['recovery_time_s']} s, "
                              f"length {p['drive_length_m']} m, peak {p['peak_force_lbf']} lbf, "
                              f"force flags {','.join(p['flags']) if p['flags'] else '-'}")
             for view in ("side", "front45"):

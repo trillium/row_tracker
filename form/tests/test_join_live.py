@@ -1,6 +1,8 @@
 """Intent (ROT-26): send live verdicts to the bridge's PUT on the tailnet address (never 127.0.0.1:8765, the
 voice server on m1studio1), one per matched stroke per view, within the bridge's field limits, and never let a
-failed PUT stop the hub; the bridge's stroke messages reach the join and are kept beside the row's tracks."""
+failed PUT stop the hub; the bridge's stroke messages reach the join and are kept beside the row's tracks.
+Intent (ROT-130): the live rhythm verdict is the one the PM5's own drive and recovery times give wherever a stroke
+has them, and the camera's elsewhere."""
 
 import asyncio
 import json
@@ -11,12 +13,13 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from rowfixtures import catches_of, navy_row, pm5_messages, second_camera, symmetric_front
+from rowfixtures import catches_of, counted_catches, navy_row, pm5_messages, second_camera, symmetric_front
 from rowform.hub import CAMERA_URL, server
 from rowform.hub.gate import BridgeWatcher, CaptureGate
 from rowform.hub.server import Hub
 from rowform.join.live import LiveJoin, flags_for
-from rowform.rules import Check, RuleResult
+from rowform.join.pm5 import REST_GAP_S
+from rowform.rules import Check, RuleResult, Thresholds
 from rowform.track import JOINT_NAMES, PoseTrack
 
 # The bridge's own limits (pm5_camera.py in pm5-ha-bridge: VIEWS, MAX_FLAGS, MAX_TITLE, MAX_NOTE, FLAG_ID);
@@ -43,7 +46,7 @@ def until(track: PoseTrack, now: float, window: float = 25.0) -> PoseTrack:
 def row():
     side = navy_row()
     front = second_camera(symmetric_front(side), 0.123)
-    return side, front, pm5_messages(catches_of(side), 0.45)
+    return side, front, pm5_messages(counted_catches(side), 0.45)
 
 
 def test_the_bridges_flag_limits_hold_for_a_long_failure():
@@ -73,6 +76,32 @@ def test_each_stroke_gets_one_verdict_per_view_once_it_can_be_paired_with_its_pm
     assert all(b["session"] == 38 for b in sent)
     assert all(f["id"] for b in sides for f in b["flags"]) and all(b["flags"] for b in sides)  # the Navy clips err
     assert not any(b["flags"] for b in fronts)  # the symmetric body is clean
+
+
+def test_a_side_verdict_waits_for_the_pm5s_next_count_and_without_one_is_judged_on_the_camera_s_times():
+    """The PM5's next count brings a stroke's recovery (rowform.join.pm5.own_timings). Here the bridge's link to the
+    PM5 drops after stroke 103, so no count brings 103's. The rhythm range is narrowed to 1.5-1.6 so that every
+    stroke's rhythm verdict shows in its flags: 100 is judged on 230's drive 0.88 s and 231's recovery 1.62 s (lines
+    1 and 2 of pm5-strokes.jsonl), 1.84; 101 on 0.89 s and 1.45 s, 1.63; 102 on 0.89 s and 1.46 s, 1.64."""
+    side, front, _ = row()
+    pending = pm5_messages(catches_of(side)[:4], 0.45)
+    last_count = pending[-1]["t"]
+    live, t0, heard, sent = LiveJoin(Thresholds(rhythm_ratio_max=1.6)), float(side.meta["t0"]), set(), {}
+    for now in np.arange(8.0, side.t[-1] + 1.0, 1.0):
+        while pending and pending[0]["t"] - t0 <= now:
+            heard.add(pending[0]["stroke"])
+            live.add_stroke(pending.pop(0))
+        for body in live.poll(until(side, now), until(front, now)):
+            if body["view"] == "side":
+                sent[body["stroke"]] = (next(f["note"] for f in body["flags"] if f["id"] == "rhythm"), set(heard), now)
+    assert {n: note for n, (note, _, _) in sent.items() if n < 103} == {
+        100: "PM5 recovery / drive 1.84, want 1.5-1.6", 101: "PM5 recovery / drive 1.63, want 1.5-1.6",
+        102: "PM5 recovery / drive 1.64, want 1.5-1.6"}
+    assert all(n + 1 in before for n, (_, before, _) in sent.items() if n < 103)
+    note, _, at = sent[103]
+    assert note.startswith("camera recovery / drive ") and note.endswith(", want 1.5-1.6")
+    assert t0 + at > last_count + REST_GAP_S
+    assert sorted(sent) == [100, 101, 102, 103]
 
 
 def test_without_the_front_view_only_the_side_verdict_is_sent():
@@ -268,7 +297,7 @@ def test_with_the_side_laptop_turned_no_side_verdict_is_sent_until_the_cameras_a
     """Intent (the rower, 2026-12-22): both laptops at 45 degrees. A verdict read off a turned picture is wrong, and an
     empty one would show as a clean stroke, so the first strokes' wait and are then sent, not dropped."""
     side, front, rig = at_45_degrees()
-    live, sent, pending = LiveJoin(), {"before": [], "after": []}, pm5_messages(catches_of(navy_row()), 0.45)
+    live, sent, pending = LiveJoin(), {"before": [], "after": []}, pm5_messages(counted_catches(navy_row()), 0.45)
     t0 = float(side.meta["t0"])
     for now in np.arange(8.0, side.t[-1] + 1.0, 1.0):
         while pending and pending[0]["t"] - t0 <= now:
@@ -294,7 +323,7 @@ def test_a_square_side_cameras_live_verdicts_are_the_same_with_and_without_a_rig
         live = LiveJoin()
         if rig is not None:
             live.use(rig, placed=False)  # an earlier row's: its lag is not this row's, so it is still learned
-        sent[name] = [b for b in run_live(live, side, front, pm5_messages(catches_of(navy_row()), 0.45))
+        sent[name] = [b for b in run_live(live, side, front, pm5_messages(counted_catches(navy_row()), 0.45))
                       if b["view"] == "side"]
         assert live.offset_s == pytest.approx(0.12, abs=0.01)
     assert len(sent["rig"]) == 8 and {f["id"] for b in sent["rig"] for f in b["flags"]} > {"catch"}

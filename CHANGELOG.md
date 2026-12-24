@@ -1,5 +1,37 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — rhythm is judged on the PM5's own drive and recovery times
+
+Files: form/README.md, form/rowform/rules.py, form/rowform/join/, form/rowform/report.py,
+form/tests/, CHANGELOG.md
+
+Rule 5 wants a recovery 1.5 to 2.5 times the drive. The camera times the drive
+from the handle's nearest point to its farthest, about 0.3 s longer than the
+drive the PM5 times (the flywheel speeding up), while the two recoveries agree,
+so on every row the camera's ratio read low and failed strokes the PM5's times
+put in range.
+
+- On a joined row and in the live verdicts, rule 5 reads the PM5's drive of
+  each stroke and the recovery after it wherever the PM5 timed the stroke, and
+  the camera's times elsewhere. Whether a stroke is at an easy rate is still
+  read from the camera's catch-to-catch rate.
+- A stroke message carries its own drive but the recovery before it: on one
+  827-stroke row, 824 messages hold the recovery the bridge's database keeps for
+  the stroke before. So the recovery comes from the next stroke's message, and a
+  stroke with no next count within 5 s (the last, the one before a rest, a lost
+  message) is judged on the camera's times. The report's `--detail` line now
+  calls that field "recovery before it".
+- The live side verdict waits for the PM5's next count, about a second more,
+  or 5 s without one.
+- The check is named `PM5 recovery / drive` or `camera recovery / drive`, also
+  in the bridge's flag note, and the joined report's rule 5 line says how many
+  strokes each timed.
+
+Verified: the form tests, and the five kept rows joined again from copies of
+their tracks with the old and the new code. On the four Dec 22 and 23 rows rule
+5 passed 534 of 1,108 easy strokes, against 256 before; every other rule's
+verdicts are the same.
+
 ## 2026-12-24 — the hub copies a short row's recordings after it ends
 
 Files: form/README.md, form/rowform/hub/server.py, form/rowform/voice/gather.py,

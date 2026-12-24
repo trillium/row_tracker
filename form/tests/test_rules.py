@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from rowform.kinematics import compute
-from rowform.rules import Thresholds, _consistency_metrics, rule_consistency, score
+from rowform.rules import Thresholds, Timing, _consistency_metrics, rule_consistency, score
 from rowform.session import view_warnings
 from rowform.strokes import segment
 from rowform.track import JOINT_NAMES, read_csv
@@ -83,6 +83,19 @@ def test_rule5_rhythm_wants_a_recovery_1_5_to_2_5_times_the_drive(scored):
     # The slow teaching stroke drives for 3.4 s and recovers in about the same.
     _, _, demo = scored("navy-demo-stroke")
     assert demo[0].rule("rhythm").status == "fail"
+
+
+def test_rule5_rhythm_is_judged_on_the_pm5s_times_where_it_timed_the_stroke_and_names_who_timed_it(scored):
+    # Intent (ROT-130): the verdict the PM5's own drive and recovery times give, else the camera's. The camera passes
+    # the knees-early clip's first stroke and fails its second (the test above); the PM5 times given here are real
+    # strokes (tests/fixtures): 797's drive 1.07 s with 798's recovery 1.52 s, 1.42, and 230's 0.88 s with 231's
+    # 1.62 s, 1.84.
+    k, strokes, by_camera = scored("navy-knees-early")
+    first, second = (r.rule("rhythm") for r in score(k, strokes, TH, [Timing(1.07, 1.52, "PM5"),
+                                                                       Timing(0.88, 1.62, "PM5")]))
+    assert first.status == "fail" and check(first, "PM5 recovery / drive").value == 1.42
+    assert second.status == "pass" and check(second, "PM5 recovery / drive").value == 1.84
+    assert [c.name for s in by_camera for c in s.rule("rhythm").checks] == ["camera recovery / drive"] * 2
 
 
 def test_rule5_rhythm_is_not_judged_above_an_easy_rate(scored):

@@ -102,7 +102,7 @@ camera's knee estimate is good to.
 | 2 | Drive order: knees reach about 150° before the torso swings back; elbows straight until the knees pass about 160° | the knee angle when the torso leaves its most forward angle of the drive for good (by more than 3°), and when the elbows bend below 160° for good |
 | 3 | Finish: knees > 170°, torso 20-30° behind vertical, wrists between the belly button and the lower ribs | at the finish, the frame where the handle is farthest from the feet; the wrist's height along the hip-to-shoulder line, 0.25-0.70 of the way up |
 | 4 | Recovery order: arms straighten, then the torso tips forward, before the knees bend more than about 20° | the time after the finish of each event; the torso counts as tipped once it is 10° forward |
-| 5 | Rhythm: recovery 1.5-2.5 times the drive, at easy rates | drive is catch to finish, recovery finish to next catch; not judged above 24 strokes a minute |
+| 5 | Rhythm: recovery 1.5-2.5 times the drive, at easy rates | on a joined row, the PM5's own times wherever it timed the stroke (Joining a row with the PM5 below); else the camera's: drive is catch to finish, recovery finish to next catch. The check's name says which: `PM5 recovery / drive` or `camera recovery / drive`. Not judged above 24 strokes a minute, by the camera's catch-to-catch rate |
 | 6 | Handle path: wrist height within a few cm during the drive | the spread of the wrist's height over the middle 80% of the drive, between its 10th and 90th percentiles, within 5 cm |
 | 7 | Consistency: stroke length and catch/finish angles barely vary (Cerne et al. 2013) | each stroke against the session's median: length within 5%, catch and finish knee and torso angles within 5° |
 
@@ -642,6 +642,16 @@ replaces a session joined from that stretch alone.
   report lists those under "Left out and not judged" with their time, rate and length, the session
   keeps them in `camera_only`, and the `row` line says how many were left out. A row with no PM5
   strokes, or too few pairs to join, counts every camera stroke.
+- **Rhythm from the PM5.** Rule 5 reads the PM5's own drive time, the time the flywheel speeds up, and the
+  recovery after it, wherever the PM5 timed the stroke. A stroke message carries its own drive but the recovery
+  *before* it, so the recovery comes from the PM5's next stroke: a stroke with no next count within `REST_GAP_S`
+  (the last of a row, the one before a rest, a lost message) is judged on the camera's times. The report's rule 5 line
+  says how many strokes each timed, as `timed by the PM5 on 167 and the camera on 46`, and `--detail` names the
+  times on each stroke's check. The PM5's drive is about 0.3 s shorter than the camera's catch to finish, while
+  the two recoveries agree: on four rows of Dec 22 and 23, the strokes the PM5 timed had a median ratio of 1.5 to
+  1.8 by the PM5 and 1.15 to 1.3 by the camera, and rule 5 passed 534 of 1,108 easy strokes where on the camera's
+  times alone it passed 256. The 1.5-2.5 range centres the coaches' 2:1, which names no start or end of the drive;
+  Concept2's ErgData shows that ratio from these same PM5 times.
 - **Front-left checks** (numbers in `Thresholds`): 8 the left and right knees reach half their drive range,
   and the left and right hands half their travel, within 8% of the drive's time of each other; 9 knee
   spread over foot spread stays 0.8-1.25; 10 the hands' height difference moves no more than 0.12 torso
@@ -654,9 +664,10 @@ replaces a session joined from that stretch alone.
   19 strokes of 20. Rule 9's and rule 10's numbers are still starting points.
 - **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
   each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
-  bridge, one body per view: the side body when the stroke pairs, the front-left body once that
-  view's frames reach the stroke's finish (`--camera-url`, default the bridge's tailnet name; never
-  `127.0.0.1:8765`, which is the voice server on m1studio1). A refused or failed PUT is logged and
+  bridge, one body per view: the side body when the stroke pairs and the PM5 has counted the next
+  stroke, which brings its recovery (Rhythm from the PM5; 5 s after the stroke without one), the
+  front-left body once that view's frames reach the stroke's finish (`--camera-url`, default the
+  bridge's tailnet name; never `127.0.0.1:8765`, which is the voice server on m1studio1). A refused or failed PUT is logged and
   the hub carries on. `--no-verdicts` turns it off. The bridge keeps them in memory only.
 - **Limits.** The strokes come from the side view; a row with no side track is not joined.
 
