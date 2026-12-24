@@ -734,6 +734,8 @@ replaces a session joined from that stretch alone.
   square and level by eye) rule 8 passes 430 strokes and rule 10 434; read off the picture, as they first were,
   they failed 420 and 171. The 8% is tuned on that row: the pose model's own error puts the two sides up to 6% apart in
   19 strokes of 20. Rule 9's and rule 10's numbers are still starting points.
+- **Knees in line needs a view across the rower.** Rule 9 compares how far apart the knees and the feet look. A camera
+  within 40 degrees of square, on either side, hardly sees either gap, so it shows `-` from there.
 - **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
   each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
   bridge, one body per view: the side body when the stroke pairs and the PM5 has counted the next
@@ -789,7 +791,7 @@ How it works, and what it leans on:
   from the side picture's own outline and need it square. The live back curve (Camera hub above) is read from both
   cameras and holds at any angle.
 
-On a simulated rower filmed from 40 pairs of spots, 1 to 3.2 m away and up to 1 m above the seat, both cameras were found
+On a simulated rower filmed from 47 pairs of spots, 1 to 3.2 m away and up to 1 m above the seat, both cameras were found
 within 3 degrees. Filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
 come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
 from the hands to the feet: a joint that fewer than two of its four sightings show is left blank, and an angle or the

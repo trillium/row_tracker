@@ -61,6 +61,14 @@ def test_a_rower_whose_halves_move_as_one_passes_wherever_the_front_left_camera_
         assert check(stroke.rule("hands_level"), LEVEL).value == pytest.approx(0.0, abs=0.01)
 
 
+# The rower, 2026-12-24, on where the laptops stand: "Allow it to be configurable based on whatever I want".
+@pytest.mark.parametrize("facing, knees", [(-90.0, "pass"), (-135.0, "pass"), (-150.0, "skip"), (180.0, "skip"),
+                                           (135.0, "pass"), (45.0, "pass")])
+def test_a_rower_whose_knees_are_in_line_never_fails_for_where_the_laptop_stands(facing, knees):
+    for stroke in judged(rower(), Laptop(facing, away=1.8)):
+        assert [r.status for r in stroke.rules] == ["pass", knees, "pass"]
+
+
 @pytest.mark.parametrize("joints, late, in_time", [
     (("left_knee", "left_hip", "left_ankle"), KNEE, HAND), (("left_wrist", "left_elbow"), HAND, KNEE)])
 def test_a_leg_or_an_arm_a_fifth_of_a_second_late_fails_left_right_timing(joints, late, in_time):

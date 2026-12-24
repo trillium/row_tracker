@@ -2,8 +2,8 @@
 
 ## 2026-12-24 — the two laptops can stand anywhere
 
-Files: form/README.md, form/rowform/tri/calibrate.py, form/rowform/tri/judge.py, form/rowform/hub/server.py,
-form/tests/, CHANGELOG.md
+Files: form/README.md, form/rowform/tri/calibrate.py, form/rowform/tri/judge.py, form/rowform/join/front.py,
+form/rowform/hub/server.py, form/tests/, CHANGELOG.md
 
 The hub found the two laptops only near the spots it assumed: one at the rower's right, from square to the front, and
 one at the front left, both about as high as the rower. Elsewhere it refused, or settled on a wrong place.
@@ -14,6 +14,9 @@ one at the front left, both about as high as the rower. Elsewhere it refused, or
   the camera pages say which way to move one, instead of "keep rowing" for good.
 - **A side laptop a little behind square is read with the other one.** Its own picture was judged, 4 degrees off, because
   the shoulders look close together from there. Where the hub found it now decides alone.
+
+- **Knees in line (rule 9) is not judged from nearly square.** Within 40 degrees of square the second camera cannot see
+  how far apart the knees are, and failed a rower whose knees were in line on every stroke.
 
 Finding the laptops for the first time takes about twice as long to work out as before; after that nothing changes.
 
