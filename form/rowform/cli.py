@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -204,6 +205,44 @@ def cmd_join(args: argparse.Namespace) -> None:
         path = save_joined(session, args.sessions_dir)
         if not args.json:
             print(f"\nSaved {path}")
+
+
+def cmd_clip(args: argparse.Namespace) -> None:
+    import cv2
+
+    from .clip import job
+    from .clip.footage import ClipError
+
+    os.nice(20)  # the lowest priority (macOS stops at 20): a row being filmed comes first
+    cv2.setNumThreads(2)
+    try:
+        made = job.make(Path(args.sessions_dir), args.row, args.start, args.end, args.fill, args.room_too)
+    except ClipError as exc:
+        raise SystemExit(str(exc))
+    print("\n".join(made.lines()))
+
+
+def cmd_clip_outline(args: argparse.Namespace) -> None:
+    from .clip import machine
+    from .clip.footage import ClipError, Footage, find_video, parse_time
+
+    try:
+        film = Footage(find_video(Path(args.sessions_dir), args.row))
+        numbers = film.between(parse_time(args.at, film.ms[0]), float("inf"))
+        if not len(numbers):
+            raise ClipError(f"no picture at {args.at}: the video runs {film.seconds.max():.0f} s")
+        image = next(film.pictures(numbers[:1]))[1]
+        if args.picture:
+            import cv2
+
+            cv2.imwrite(args.picture, image)
+            print(f"Picture to trace on: {args.picture}")
+        if args.outline:
+            path = machine.save(Path(args.sessions_dir), args.name or film.path.stem,
+                                json.loads(Path(args.outline).read_text()), image)
+            print(f"Kept the outline at {path}")
+    except (ClipError, ValueError) as exc:
+        raise SystemExit(str(exc))
 
 
 def cmd_hub(args: argparse.Namespace) -> None:
@@ -407,6 +446,22 @@ def build_parser() -> argparse.ArgumentParser:
     td = sub.add_parser("today", help="one-line summary of a day's sessions")
     td.add_argument("--day", help="YYYY-MM-DD (default today)")
     td.set_defaults(func=cmd_today)
+    cl = sub.add_parser("clip", help="a silent video of a stretch of a kept row with the room removed, the machine kept")
+    cl.add_argument("row", help="the kept row's stamp (20261222T201936) or front-left video")
+    cl.add_argument("start", help="seconds into the video (395.4), M:SS (6:35) or a clock time (20:26:12)")
+    cl.add_argument("end", help="the same forms as start")
+    cl.add_argument("--fill", default="black", help="what replaces the room: black (default), blur, or a picture file")
+    cl.add_argument("--room-too", action="store_true", help="also write the removed room alone")
+    cl.set_defaults(func=cmd_clip)
+
+    co = sub.add_parser("clip-outline", help="keep a traced machine outline for a camera placement (once per placement)")
+    co.add_argument("row", help="a kept row filmed from that placement")
+    co.add_argument("at", help="the moment to trace on, in clip's time forms")
+    co.add_argument("outline", nargs="?", help='JSON: {"parts": [{"name", "kind": "fixed"|"seat", "poly"}]} in its pixels')
+    co.add_argument("--name", help="what to call the outline (default: the video's name)")
+    co.add_argument("--picture", help="write the moment's picture here, to trace on")
+    co.set_defaults(func=cmd_clip_outline)
+
     hb = sub.add_parser("hub", help="the camera hub: laptop cameras in, private pose tracks out")
     hb.add_argument("action", nargs="?", default="run", choices=["run", "cert", "rescore", "keep"],
                     help="run the hub (default); cert: renew its tailnet certificate; rescore: re-run a stream's pose track (a kept video's too); keep: copy a re-scored stream small and delete its spool")
@@ -427,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "clip", "clip-outline", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)

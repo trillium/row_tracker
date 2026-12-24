@@ -11,6 +11,7 @@ row form erg.mov              # score a recorded side-view video
 row form live                 # score live from the camera; q (or Ctrl-C) stops
 row form report               # print the latest saved session again
 row form today                # one line on today's sessions
+row form clip ROW 6:35 6:48   # a kept row with the room removed, the machine kept (Clips below)
 row form --help               # every option
 ```
 
@@ -192,6 +193,55 @@ common coaching targets, not lab standards. With two cameras neither has to be
 square (see The side view from two cameras below).
 Later options: foot force plates, a load cell on the handle (S-type
 cell and HX711), or Open Rowing Monitor for the flywheel.
+
+## Clips (`row form clip`)
+
+A silent video of a stretch of a kept row's front-left camera with the room removed: you, the handle, the chain
+and the machine stay. It runs on the hub's computer, where the kept rows are, at the lowest priority, and writes
+into `sessions/clips/`, which git ignores like the rest of the sessions. It posts nothing.
+
+```
+row form clip 20261222T201936 6:35 6:48                 # seconds (395.4), M:SS into the video, or a clock time (20:26:12)
+row form clip 20261222T201936 20:26:12 20:26:25 --fill blur --room-too
+```
+
+| Option | |
+| --- | --- |
+| `--fill black\|blur\|PICTURE` | what replaces the room: black (default), the blurred room, or a still picture you choose |
+| `--room-too` | also write the removed room alone, with everything kept cut out in black |
+
+`ROW` is the row's stamp (either camera's) or its kept front-left video. It needs that video in
+`sessions/video/`, its pose track (the teacher track from `row form reread` when there is one) and a machine
+outline for the camera's placement (below). A clip takes a few minutes: the matting model takes about two thirds
+of a second a picture on m1studio1.
+
+How a picture is put together:
+
+- **Room.** The per-pixel median of one picture a second from five minutes either side of the clip, with you
+  (MediaPipe's selfie segmenter and the pose) and the chain masked out. No empty-room capture is needed.
+- **You.** [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (ResNet-50), with 3 s of
+  warm-up. Its code and weights are GPL-3.0, so the weights are downloaded at the first run into the model cache
+  and checked against a pinned SHA-256, never kept in this repository.
+- **Room check.** Matting that matches the room average is dropped, except the body's solid core and the pose's
+  thighs and shins at nine tenths of their width.
+- **Handle, chain, machine.** A bar between the wrists; the straight line from the handle that differs most from
+  the room; the traced outline.
+
+**Machine outline.** Traced once per camera placement and kept in `sessions/machine/`. A still corner of the room
+says whether a row was filmed from that placement, a nudged camera included (up to 120 px); the outline then
+follows one fixed part of the machine, the anchor, which can move by a different amount than the corner. A row
+filmed from a new placement needs a new outline:
+
+```
+row form clip-outline ROW 6:35 --picture trace.png      # the moment's picture, to trace on
+row form clip-outline ROW 6:35 outline.json             # keep the traced outline
+```
+
+`outline.json` is `{"parts": [{"name": "rail", "kind": "fixed", "poly": [[x, y], ...]}, ...]}` in that picture's
+pixels. A `fixed` part shows whatever the camera sees there; the `seat` part (the path it slides along) only
+where it differs from the room. `"anchor"` names the fixed part to follow (default: the last one listed; pick one
+you never cover, such as the rear stand). `"still": [x0, y0, x1, y1]` names the corner when the default, top
+right, is not one you never enter.
 
 ## Camera hub (`row form hub`)
 
