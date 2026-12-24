@@ -2,7 +2,8 @@
 
 The hub runs this every few minutes while a row films, since Handy's log rolls over within the hour, and
 again once the row ends. A copy that fails (the MacBook asleep) leaves the row's manifest incomplete, which
-the hub tries again (unfinished).
+the hub tries again (unfinished). The hub lists a row as it begins filming (listed), so a row that ends
+before its first copy, or that a restart came between, is still copied once it ends.
 """
 
 from __future__ import annotations
@@ -114,13 +115,25 @@ def write_manifest(path: Path, manifest: dict) -> None:
     os.replace(part, path / "manifest.json")
 
 
+def listed(sessions_dir: Path, row: str, row_ms: float) -> None:
+    """Lists a row the hub films as unfinished until a copy has everything, unless it is listed already."""
+    into = folder(sessions_dir, row)
+    if (into / "manifest.json").exists():
+        return
+    into.mkdir(parents=True, exist_ok=True)
+    into.parent.chmod(0o700)
+    write_manifest(into, {"row": row, "start_ms": row_ms, "files": {}, "complete": False})
+
+
 def unfinished(sessions_dir: Path, now_s: float | None = None) -> list[str]:
     """Rows whose recordings are not all here yet, recent enough that the MacBook should still hold them."""
     now_s = time.time() if now_s is None else now_s
     out = []
     for path in sorted((Path(sessions_dir) / FOLDER).glob("*/manifest.json")):
         manifest = read_manifest(path.parent)
-        if not manifest.get("complete") and now_s - manifest.get("asked_at", 0) < RETRY_DAYS * 86400:
+        # A row listed but never asked for counts from its start.
+        since = manifest.get("asked_at", manifest.get("start_ms", 0) / 1000)
+        if not manifest.get("complete") and now_s - since < RETRY_DAYS * 86400:
             out.append(path.parent.name)
     return out
 

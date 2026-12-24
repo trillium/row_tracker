@@ -272,10 +272,12 @@ time, length, how it was placed and what was said. It holds dictation, so read i
 video must be kept or exported first, which the hub does once nobody rows.
 
 - **Gathering.** The hub copies a row's recordings every 10 minutes while it films and again 70 s after it ends,
-  since Handy's log held 48 minutes when measured. A copy that fails (the MacBook asleep) is tried again every
-  10 minutes for 7 days, and every `row form voice` copies what is new first. Taken: Talon's FLACs and command
-  records and Handy's WAVs of the row and a minute either side; of Handy's `history.db` a backup cut to those
-  WAVs, and of its log only the "recording stopped" lines.
+  since Handy's log held 48 minutes when measured. It lists the row in `sessions/voice/<row>/` as filming starts,
+  so the copy after the end comes however short the row and across restarts, and the next row beginning within
+  those 70 s does not put it off; a restarted hub also copies 70 s after it starts. A copy that fails (the MacBook
+  asleep) is tried again every 10 minutes for 7 days, and every `row form voice` copies what is new first. Taken:
+  Talon's FLACs and command records and Handy's WAVs of the row and a minute either side; of Handy's `history.db`
+  a backup cut to those WAVs, and of its log only the "recording stopped" lines.
 - **Talon** clips start at their write time less the `total_ms` and `audio_ms` in their tags. The `timestamp_s`
   tag is another clock, seen 50 s off.
 - **Handy** writes a WAV as recording stops and leaves pauses out of it. Its log gives the full length, so the

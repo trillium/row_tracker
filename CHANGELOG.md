@@ -1,5 +1,27 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — the hub copies a short row's recordings after it ends
+
+Files: form/README.md, form/rowform/hub/server.py, form/rowform/voice/gather.py,
+form/tests/, CHANGELOG.md
+
+A row filmed for under 10 minutes never got its Talon and Handy recordings
+copied: the copy after a row only revisited rows an earlier copy had listed,
+and the first copy while filming comes 10 minutes in. A hub restarted early in
+a row moved that first copy 10 minutes further on.
+
+- The hub lists each row in `sessions/voice/<row>/` as its first recording
+  starts, and on a restart that films on, so the copy 70 s after the row ends
+  comes however short the row, and a failed one is tried again for 7 days.
+- The next row beginning within those 70 s no longer puts that copy off by
+  10 minutes, and a restarted hub's first copy comes 70 s after it starts,
+  also when it films on a row.
+
+Verified: the form tests, and a lab run of the hub with its real 70 s and
+600 s timing and the real copy process: a 20 s row, and a row whose hub
+restarted 10 s in, each got one copy 70 s after the cameras went off, a clock
+reading and a complete copy; before the change neither got any.
+
 ## 2026-12-24 — the hub accounts for a row's first PM5 strokes
 
 Files: form/, CHANGELOG.md

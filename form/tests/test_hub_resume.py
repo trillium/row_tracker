@@ -22,7 +22,7 @@ from rowform.hub.pipeline import Recording
 from rowform.hub.protocol import JPEG, Frame, pack
 from rowform.hub.rowjoin import StrokeLog
 from rowform.hub.server import Hub
-from rowform.hub.spool import read_meta, read_spool
+from rowform.hub.spool import read_meta, read_spool, stamp
 
 from conftest import FIXTURES
 from test_hub_server import FakeProc, next_of, page_now, sync_clock, until
@@ -53,9 +53,9 @@ def joins(monkeypatch):
     return done
 
 
-def a_hub(tmp_path, grace_s=60.0, rescores=None):
+def a_hub(tmp_path, grace_s=60.0, rescores=None, voice=None):
     return Hub(tmp_path, gate=CaptureGate(grace_s=grace_s), rescorer=rescores if rescores is not None else Rescores(),
-               exporter=lambda *a: FakeProc(), camera_url=None)
+               exporter=lambda *a: FakeProc(), camera_url=None, voice=voice)
 
 
 async def filmed_row_then_stopped(tmp_path, ago_s, strokes=6):
@@ -112,6 +112,33 @@ async def test_a_restart_mid_row_films_on_into_the_same_spools_and_stroke_log_an
     assert sorted(rescores) == metas(tmp_path)
     (job,) = joins
     assert sorted(job.metas.values()) == metas(tmp_path) and job.strokes == log
+    await hub.stop()
+
+
+async def test_a_row_a_restart_came_into_is_asked_for_once_it_ends(tmp_path, joins, monkeypatch):
+    """Intent (the README's Voice section; a bug fixed): a hub restarted early in a row still copies the row's
+    recordings about 70 s after it ends. The restart put the row's first copy a whole interval off, and a row
+    ending before that copy was listed nowhere, so it was never asked for."""
+    monkeypatch.setattr(server, "VOICE_AFTER_S", 0.05)
+    asked = []
+
+    def copy(row, sessions_dir):
+        asked.append(row)
+        return FakeProc()
+
+    await filmed_row_then_stopped(tmp_path, ago_s=2.0)  # by a hub with no copier, so the one filming on lists it
+    hub = a_hub(tmp_path, voice=copy)
+    hub.voice_every_s, hub.export_poll_s = 100.0, 0.01
+    await hub.start()
+    assert sorted(hub.recordings) == ["front45", "side"]
+    row = stamp(hub._row_ms)
+    await asyncio.sleep(0.1)
+    assert asked == [row]  # a start's first copy comes VOICE_AFTER_S in, with a row it films on too
+    hub.gate.update(False)
+    hub.gate.resume(61.0)  # the PM5 has been gone past the grace
+    await hub.on_gate(False)
+    await asyncio.sleep(0.15)
+    assert asked == [row, row]
     await hub.stop()
 
 

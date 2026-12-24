@@ -796,3 +796,61 @@ async def test_a_rows_recordings_are_asked_for_while_it_films_and_once_after(tmp
         assert asked == [row]
     finally:
         await hub.stop()
+
+
+def copying_hub(tmp_path, monkeypatch):
+    """A hub whose copy of a row's recordings only notes the row it was asked for. VOICE_AFTER_S is cut to 50 ms
+    and the in-row copies set 100 s apart, so within a test only a row's end or the hub's start asks."""
+    monkeypatch.setattr(server, "VOICE_AFTER_S", 0.05)
+    FakeRecording.made.clear()
+    asked = []
+
+    def copy(row, sessions_dir):
+        asked.append(row)
+        return FakeProc()
+
+    hub = Hub(tmp_path, gate=CaptureGate(grace_s=0.3), recording_factory=FakeRecording,
+              rescorer=lambda *a: FakeProc(), exporter=lambda *a: FakeProc(), voice=copy)
+    hub.voice_every_s, hub.export_poll_s = 100.0, 0.01
+    return hub, asked
+
+
+async def film(hub):
+    """The cameras come on and a page's first frame starts the row's recording. Returns the row's stamp."""
+    await hub.on_gate(True)
+    hub._recording_for(server.Client("side", ws=None), time.time() * 1000.0)
+    return stamp(hub._row_ms)
+
+
+async def test_a_row_shorter_than_the_copy_interval_is_asked_for_once_it_ends(tmp_path, monkeypatch):
+    """Intent (the README's Voice section; a bug fixed): every row's recordings are copied about 70 s after it
+    ends. A row that ended before its first copy while filming was listed nowhere, so it was never asked for."""
+    hub, asked = copying_hub(tmp_path, monkeypatch)
+    await hub.start()
+    try:
+        await asyncio.sleep(0.1)  # past the start's own copy, which finds no row
+        row = await film(hub)
+        await asyncio.sleep(0.1)
+        assert asked == []
+        await hub.on_gate(False)
+        await asyncio.sleep(0.15)
+        assert asked == [row]
+    finally:
+        await hub.stop()
+
+
+async def test_a_row_is_asked_for_once_it_ends_though_the_next_row_has_begun(tmp_path, monkeypatch):
+    """Intent (the README's Voice section; a bug fixed): the copy about 70 s after a row ends comes though the
+    next row begins within those 70 s, whose start used to put it off by a whole copy interval."""
+    hub, asked = copying_hub(tmp_path, monkeypatch)
+    await hub.start()
+    try:
+        await asyncio.sleep(0.1)
+        first = await film(hub)
+        await asyncio.sleep(1.01 - time.time() % 1)  # into the next second: a row's stamp is its start's second
+        await hub.on_gate(False)
+        second = await film(hub)
+        await asyncio.sleep(0.15)
+        assert asked == [second, first]  # the row being filmed goes first
+    finally:
+        await hub.stop()

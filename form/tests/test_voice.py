@@ -29,6 +29,7 @@ import pytest
 
 from rowform import cli
 from rowform.clip.job import Writer
+from rowform.hub.spool import read_meta
 from rowform.join.pm5 import PM5Stroke, hub_times
 from rowform.voice import VoiceError, gather, job, mix, place, strokefit
 
@@ -146,6 +147,16 @@ def test_a_copy_that_fails_is_asked_for_again(row_folder, monkeypatch):
     with pytest.raises(VoiceError):
         gather.gather(sessions, row, "macbook")
     assert gather.unfinished(sessions) == [row]
+
+
+def test_a_row_listed_as_it_films_is_asked_for_until_seven_days_after_its_start(row_folder):
+    """Intent (the README's Voice section): a row's copy is tried again for 7 days. A row the hub listed as it
+    began filming, and never asked for, counts them from its start."""
+    sessions, row = row_folder
+    row_ms = read_meta(next((sessions / "video").glob("*-hub-side.json")))["row_ms"]
+    gather.listed(sessions, row, row_ms)
+    assert gather.unfinished(sessions, now_s=row_ms / 1000 + 6 * 86400) == [row]
+    assert gather.unfinished(sessions, now_s=row_ms / 1000 + 8 * 86400) == []
 
 
 def test_only_named_files_leave_the_answer(tmp_path):
