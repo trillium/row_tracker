@@ -49,7 +49,7 @@ TEACHER_DIR = "teacher"
 CHECKPOINT_EVERY = 200  # pictures between the checkpoint's flushes
 LOOK_EVERY_S = 1.0  # how often the cameras' state is read
 ROW_GAP_S = 30.0  # a side and a front-left stream that started this close are one row
-PM5_GAP_S = 120.0  # the PM5 file is named for the row's own start, a little before its streams'
+PM5_GAP_S = 120.0  # without row_ms: the PM5 file, named for the row's start, is this close before its streams
 
 
 class Busy(RuntimeError):
@@ -100,6 +100,7 @@ class View:
     view: str
     meta_path: Path
     started_ms: float
+    row_ms: float | None = None  # when the hub's row began, which its PM5 log is named for
 
     @property
     def film(self) -> Path:
@@ -124,7 +125,8 @@ def _views(sessions_dir: Path) -> list[View]:
         film = meta_path.with_suffix(".mp4")
         if meta.get("state") == "kept" and meta.get("view") in ("side", "front45") and film.exists() \
                 and film.with_suffix(".timestamps.txt").exists():
-            out.append(View(meta_path.stem, meta["view"], meta_path, float(meta["started_ms"])))
+            row_ms = float(meta["row_ms"]) if "row_ms" in meta else None
+            out.append(View(meta_path.stem, meta["view"], meta_path, float(meta["started_ms"]), row_ms))
     return out
 
 
@@ -134,6 +136,17 @@ def _stamped(name: str) -> float | None:
         return datetime.strptime(name[:15], "%Y%m%dT%H%M%S").timestamp()
     except ValueError:
         return None
+
+
+def _pm5_log(sessions_dir: Path, side: View, strokes: list[tuple[float, Path]]) -> Path | None:
+    """The row's PM5 stroke log. The hub names it for the row's own start, row_ms, which can be minutes before the
+    cameras' (4 min 18 s on the row of Dec 23, 2026). A video kept before the hub noted row_ms is matched by time."""
+    if side.row_ms is not None:
+        named = sessions_dir / f"{stamp(side.row_ms)}-hub-pm5.strokes.jsonl"
+        return named if named.exists() else None
+    at = side.started_ms / 1000.0
+    nearest = min(strokes, key=lambda s: abs(s[0] - at), default=None)
+    return nearest[1] if nearest is not None and abs(nearest[0] - at) <= PM5_GAP_S else None
 
 
 def find_rows(sessions_dir: Path) -> list[Row]:
@@ -147,10 +160,7 @@ def find_rows(sessions_dir: Path) -> list[Row]:
         front = min(fronts, key=lambda f: abs(f.started_ms - side.started_ms), default=None)
         if front is not None and abs(front.started_ms - side.started_ms) > ROW_GAP_S * 1000:
             front = None
-        at = side.started_ms / 1000.0
-        pm5 = min(strokes, key=lambda s: abs(s[0] - at), default=None)
-        rows.append(Row(stamp(side.started_ms), side, front,
-                        pm5[1] if pm5 is not None and abs(pm5[0] - at) <= PM5_GAP_S else None))
+        rows.append(Row(stamp(side.started_ms), side, front, _pm5_log(sessions_dir, side, strokes)))
     return rows
 
 
@@ -234,16 +244,18 @@ def _numbers(side_path: Path | None, front_path: Path | None, pm5: list[PM5Strok
 def reread_row(sessions_dir: Path, row: Row, open_reader: Callable, quiet: Callable[[], None],
                models: tuple[str, ...] = MODELS, stride: int = STRIDE) -> Path:
     """Every model over both of a row's cameras, then the median track of each camera and the record of the
-    checks. A row already recorded for these models, stride and cameras is left alone."""
+    checks. A row already recorded for these models, stride, cameras and PM5 log is left alone."""
     sessions_dir = Path(sessions_dir)
     record = record_path(sessions_dir, row)
     views = [row.side] + ([row.front] if row.front is not None else [])
     if record.exists():
         done = json.loads(record.read_text())
         # The hub keeps a row's videos one after the other, 16 minutes apart for a 35-minute row, so a row can have
-        # been recorded from its side video alone. A camera missing now went to the free-space floor.
+        # been recorded from its side video alone. A camera missing now went to the free-space floor. A record that
+        # names another PM5 log than the row's, or none, is made again from the finished tracks, reading no picture.
         if done.get("models") == list(models) and done.get("stride") == stride \
-                and {v.view for v in views} <= set(done.get("tracks", {})):
+                and {v.view for v in views} <= set(done.get("tracks", {})) \
+                and done.get("pm5") == (row.pm5.name if row.pm5 is not None else None):
             return record
     tracks = {v.view: {m: read_pass(sessions_dir, v, m, open_reader, quiet, stride) for m in models} for v in views}
     teacher = {}

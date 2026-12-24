@@ -374,6 +374,37 @@ def test_a_row_re_read_before_its_second_video_was_kept_is_finished_from_that_ca
     assert read == set() and again == body
 
 
+def test_a_row_whose_cameras_came_on_minutes_after_it_began_gets_its_pm5_strokes_and_its_record_is_made_again(
+        kept, tmp_path):
+    """The bug of Dec 23, 2026: that row began 4 min 18 s before its side camera, and the job looked for the PM5 log
+    within two minutes of the camera, so the row was recorded with none of its 827 strokes. The hub names the log for
+    the row's own start, which each kept video's json holds as row_ms. That record is to be made again with them."""
+    sessions, started, reads, names = kept
+    shutil.copytree(sessions / "video", tmp_path / "video")
+    row_ms = started - 258141.0  # side started_ms minus row_ms in that row's kept json
+    for name in names.values():
+        meta_path = tmp_path / "video" / f"{name}.json"
+        meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), "row_ms": row_ms}))
+    messages = pm5_messages(catches_of(reads["rtmpose-x"]["side"]), 0.0)
+    pm5 = tmp_path / f"{stamp(row_ms)}-hub-pm5.strokes.jsonl"
+
+    def run() -> tuple[dict, set[str]]:
+        seen: list = []
+        (record,) = job.run(tmp_path, lambda model: FakeModel(reads[model], seen), stride=1, quiet=lambda: None)
+        return json.loads(record.read_text()), {view for view, _ in seen}
+
+    before, _ = run()  # no log yet: recorded as the job of Dec 23 recorded that row
+    assert before["pm5"] is None and before["checks"]["median"]["side"]["length_gap_cm"] is None
+    pm5.write_text("".join(json.dumps(m) + "\n" for m in messages))
+    assert job.find_rows(tmp_path)[0].pm5 == pm5
+    after, read = run()
+    assert read == set()
+    assert (after["pm5"], after["pm5_strokes"]) == (pm5.name, len(messages))
+    for view in ("side", "front45"):
+        assert after["checks"]["median"][view]["matched"] >= 6
+        assert after["checks"]["median"][view]["length_gap_cm"] is not None
+
+
 def test_a_pass_that_stopped_part_way_continues_from_its_checkpoint_and_reads_no_picture_twice(kept, tmp_path):
     sessions, started, reads, _ = kept
     shutil.copytree(sessions / "video", tmp_path / "video")
