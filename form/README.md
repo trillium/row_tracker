@@ -786,7 +786,8 @@ On a simulated rower filmed by two cameras at 45 degrees, with a pose model's er
 come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
 from the hands to the feet: a joint that fewer than two of its four sightings show is left blank, and an angle or the
 wrist's height is read only where its joints were there for most of the half second around, as in one camera's picture.
-With the feet out of both pictures the leg checks show `-` and the rest is still judged.
+With the feet out of both pictures the leg checks show `-` and the rest is still judged. Laptops 1.1 and 1.3 m from the
+rower could not fit a whole body at any tilt on two real rows; at 45 degrees about 1.8 m does.
 
 `rowform.tri.angles.triangulate` gives each joint's point in space from the same placing.
 

@@ -114,7 +114,7 @@ def with_the_feet_cut_off(track, late=0):
 
 @pytest.fixture(scope="module")
 def feet_cut_off(body, front):
-    """Both laptops at 45 degrees with their lids too high, as they filmed the rows of 2026-12-23."""
+    """Both laptops at 45 degrees and too near for the feet to be in either picture."""
     return join_row(with_the_feet_cut_off(film(body, FRONT_RIGHT, "side", 2.5)),
                     with_the_feet_cut_off(front, late=40), []).to_dict()
 
