@@ -12,6 +12,7 @@ row form live                 # score live from the camera; q (or Ctrl-C) stops
 row form report               # print the latest saved session again
 row form today                # one line on today's sessions
 row form clip ROW 6:35 6:48   # a kept row with the room removed, the machine kept (Clips below)
+row form voice ROW            # a kept row's video with its sound rebuilt (Voice below)
 row form --help               # every option
 ```
 
@@ -242,6 +243,50 @@ pixels. A `fixed` part shows whatever the camera sees there; the `seat` part (th
 where it differs from the room. `"anchor"` names the fixed part to follow (default: the last one listed; pick one
 you never cover, such as the rear stand). `"still": [x0, y0, x1, y1]` names the corner when the default, top
 right, is not one you never enter.
+
+## Voice (`row form voice`)
+
+The cameras record no sound, but Talon and Handy on the MacBook keep what they heard through the same microphone.
+This puts those recordings back under a kept row, each at the moment it was said. It runs only on m1studio1,
+copies only audio and text there, never moves the video and posts nothing.
+
+```
+row form voice 20261223T153559                     # the side video with its sound
+row form voice 20261223T153559 --view front45
+row form voice 20261223T153559 --clip form/sessions/clips/NAME.mp4     # a `row form clip` video
+row form voice 20261223T153559 --drop N5m0XsuT,handy-1798072865        # leave clips out
+```
+
+| Option | |
+| --- | --- |
+| `--view side\|front45` | which kept video (default side) |
+| `--clip FILE` | a `row form clip` video instead of the whole row |
+| `--drop IDS` | leave these clips out, by their ids in the clip list |
+| `--no-gather` | mix what was already copied |
+| `--gather-only` | only copy the recordings and read the clock, as the hub does |
+| `--from HOST` | the computer that recorded (default `macbook`, over ssh on the tailnet) |
+
+It writes into `sessions/voice/<row>/`, which git ignores: `NAME.voice.m4a` (48 kHz AAC), `NAME.voice.mp4` (the
+video's pictures copied, with that sound) and `NAME.voice.json`, the clip list: each clip's id, source, file, hub
+time, length, how it was placed and what was said. It holds dictation, so read it before sharing the video. The
+video must be kept or exported first, which the hub does once nobody rows.
+
+- **Gathering.** The hub copies a row's recordings every 10 minutes while it films and again 70 s after it ends,
+  since Handy's log held 48 minutes when measured. A copy that fails (the MacBook asleep) is tried again every
+  10 minutes for 7 days, and every `row form voice` copies what is new first. Taken: Talon's FLACs and command
+  records and Handy's WAVs of the row and a minute either side; of Handy's `history.db` a backup cut to those
+  WAVs, and of its log only the "recording stopped" lines.
+- **Talon** clips start at their write time less the `total_ms` and `audio_ms` in their tags. The `timestamp_s`
+  tag is another clock, seen 50 s off.
+- **Handy** writes a WAV as recording stops and leaves pauses out of it. Its log gives the full length, so the
+  clip starts at write time less that. The cut time goes back into the middle of the stretches that stay quiet for
+  a second or more, or in front where there is none. A clip with no log line ends at its write time and is marked
+  estimated. Where Handy and Talon overlap, Handy is heard. A Handy clip can be off by up to about half a second:
+  where exactly it paused is not recorded.
+- **Clocks.** Each copy reads the MacBook's clock against the hub's by round trips (the hub's own rule, above).
+  The rowing checks it: the flywheel is faintly audible, and one offset for the whole row is fitted to the PM5's
+  strokes over every stretch of sound of 5 s or more. It moves the sound only when there is no clock reading or
+  the two differ by over 0.5 s, and only when 4 of 6 sound bands name it and it beats chance. The list says which.
 
 ## Camera hub (`row form hub`)
 

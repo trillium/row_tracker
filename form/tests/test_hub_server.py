@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from rowform import framing
 from rowform.hub import server, webpose
+from rowform.hub.spool import stamp
 from rowform.hub.gate import BridgeWatcher, CaptureGate
 from rowform.hub.pipeline import PREVIEW_JOINTS, PoseMeter, Recording, preview_pose
 from rowform.hub.protocol import H264_KEY, pack
@@ -757,3 +758,41 @@ async def test_the_back_check_serves_only_the_moments_gifs_and_answers_only_from
     assert (await client.post("/api/moments/answer", json={**answer, "answer": "sometimes"})).status == 400
     rows = (await (await client.get("/api/moments")).json())["rows"]
     assert rows[0]["moments"][0]["answer"] is None
+
+
+# -- what was said during a row (rowform.voice) ------------------------------
+
+
+async def test_a_rows_recordings_are_asked_for_while_it_films_and_once_after(tmp_path, monkeypatch):
+    """Intent (approved plan): the hub copies a row's recordings every few minutes while it films, since
+    Handy's log rolls over, and again when the row ends."""
+    monkeypatch.setattr(server, "VOICE_AFTER_S", 0.05)
+    FakeRecording.made.clear()
+    asked = []
+
+    def copy(row, sessions_dir):
+        asked.append(row)
+        return FakeProc()
+
+    gate = CaptureGate(grace_s=0.3)
+    hub = Hub(tmp_path, gate=gate, recording_factory=FakeRecording, rescorer=lambda *a: FakeProc(),
+              exporter=lambda *a: FakeProc(), voice=copy)
+    hub.voice_every_s, hub.export_poll_s = 0.1, 0.01
+    hub._voice_due = time.monotonic()
+    await hub.start()
+    try:
+        await hub.on_gate(True)
+        row = stamp(hub._row_ms)
+        await asyncio.sleep(0.35)
+        assert len(asked) >= 2 and set(asked) == {row}
+        folder = tmp_path / "voice" / row  # what the copy leaves until it has everything
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"files": {}, "complete": False, "asked_at": time.time()}))
+        hub.voice_every_s = 100.0  # from here only the row's end can ask again soon
+        await asyncio.sleep(0.15)
+        asked.clear()
+        await hub.on_gate(False)
+        await asyncio.sleep(0.09)
+        assert asked == [row]
+    finally:
+        await hub.stop()

@@ -1,5 +1,14 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — a row video's sound, rebuilt (`row form voice`)
+
+Files: form/, row.sh, AGENTS.md, CHANGELOG.md
+
+- `row form voice ROW` writes a kept row's video with its sound, rebuilt from the
+  Talon and Handy recordings on the MacBook, with a list of the clips to review
+  and `--drop`. It runs on m1studio1 and posts nothing.
+- The camera hub copies a row's recordings while it films and after it ends.
+
 ## 2026-12-23 — `row form clip` runs when it starts at the lowest priority
 
 Files: form/, CHANGELOG.md
@@ -7,6 +16,7 @@ Files: form/, CHANGELOG.md
 Started at nice 20, the level the hub gives its own jobs, the command stopped
 with a permission error: macOS refuses to add to a priority already at its end.
 It now sets the lowest priority instead of adding to it.
+
 
 ## 2026-12-23 — the PM5 bridge keeps every stroke message
 

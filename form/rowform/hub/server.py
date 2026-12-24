@@ -39,11 +39,12 @@ from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, excl
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose
+from ..voice import gather as voice
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
 from .resume import Unfinished, unfinished
 from .rowjoin import JoinJob, StrokeLog, put_camera, run_join
-from .spool import KEEP_CHOICES, Paths, apply_retention, write_meta
+from .spool import KEEP_CHOICES, Paths, apply_retention, stamp, write_meta
 from .video import FrameDecoder
 
 log = logging.getLogger("rowform.hub")
@@ -52,6 +53,8 @@ PAGE = Path(__file__).with_name("camera.html")
 BACK_PAGE = Path(__file__).with_name("back.html")
 GIF_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.moment-\d{2}\.gif$")
 TLS_RETRY_S = 60.0
+VOICE_EVERY_S = 600.0  # Handy's log held 48 minutes when it was measured
+VOICE_AFTER_S = 70.0  # after a row: the recordings written up to a minute past it are wanted too
 CERT_DIR = Path.home() / ".config" / "rowform" / "certs"
 JITTER_LIMIT_MS = 5.0
 # A page opens with this many pings and holds its frames until told its clock is set. The first ones to reach a hub
@@ -122,13 +125,16 @@ class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
                  recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL,
                  place_try_s: float = PLACE_TRY_S, placer: Executor | None = None, exporter=start_export, keeper=start_keep,
-                 floor_bytes: int = FLOOR_BYTES):
+                 floor_bytes: int = FLOOR_BYTES, voice=None):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
         self.gate = gate or CaptureGate()
         self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
         self._keeper, self.floor_bytes = keeper, floor_bytes
+        self._voice = voice  # starts the copy of a row's recordings (rowform.voice.gather); None where there is no one to ask
+        self.voice_every_s = VOICE_EVERY_S
+        self._voice_due = time.monotonic() + VOICE_AFTER_S  # a row a restart found uncopied goes first
         self.clients: dict[str, Client] = {}
         self._links: dict[tuple[str, int], PostLink] = {}  # by page id and attempt
         self.recordings: dict[str, Recording] = {}
@@ -197,6 +203,8 @@ class Hub:
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop()),
                        asyncio.create_task(self._link_loop()), asyncio.create_task(self._body_loop())]
+        if self._voice is not None:
+            self._tasks.append(asyncio.create_task(self._voice_loop()))
 
     async def stop(self) -> None:
         """Leaves a row being filmed for the next hub to film on, and closes the pages' sockets so they hold
@@ -236,6 +244,7 @@ class Hub:
         self.live = LiveJoin()
         self._row_ms = row_ms
         self._stroke_log = StrokeLog(self.sessions_dir, row_ms)
+        self._voice_due = time.monotonic() + self.voice_every_s
 
     async def on_gate(self, on: bool) -> None:
         log.info("cameras %s", "on" if on else "off")
@@ -279,6 +288,8 @@ class Hub:
         # Taken with the recordings, before any await: a PM5 that reconnects while a recording finishes
         # opens the next row's log, which this row must not clear.
         stroke_log, self._stroke_log = self._stroke_log, None
+        # The row's last recordings, once those of the minute after it are written too.
+        self._voice_due = time.monotonic() + VOICE_AFTER_S
         if stroke_log is not None:
             stroke_log.close()
         loop = asyncio.get_running_loop()
@@ -301,6 +312,33 @@ class Hub:
             job.metas[rec.view] = rec.paths.meta
         if job.metas:  # queued behind the re-scores, so the joined session reads the re-scored tracks
             self._queue_join(job)
+
+    async def _voice_loop(self) -> None:
+        """Every VOICE_EVERY_S while a row films, and once it is over, copies what was said during it from the
+        computer that recorded it (rowform.voice). A row whose copy did not finish is asked for again."""
+        while True:
+            while (wait := self._voice_due - time.monotonic()) > 0:
+                await asyncio.sleep(min(wait, self.export_poll_s))
+            self._voice_due = time.monotonic() + self.voice_every_s
+            try:
+                rows = voice.unfinished(self.sessions_dir)
+                if self._row_ms is not None and self._stroke_log is not None:
+                    rows = [stamp(self._row_ms)] + [r for r in rows if r != stamp(self._row_ms)]
+                for row in rows:
+                    proc = self._voice(row, self.sessions_dir)
+                    try:
+                        while proc.poll() is None:
+                            await asyncio.sleep(self.export_poll_s)
+                    except asyncio.CancelledError:
+                        proc.terminate()
+                        raise
+                    if proc.poll():
+                        log.warning("could not copy row %s's recordings; tried again in %d min", row,
+                                    self.voice_every_s // 60)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("copying the row's recordings could not start")
 
     # -- where the cameras stand ----------------------------------------------
     def _load_rig(self) -> Rig | None:

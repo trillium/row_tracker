@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -223,6 +224,28 @@ def cmd_clip(args: argparse.Namespace) -> None:
     print("\n".join(made.lines()))
 
 
+def cmd_voice(args: argparse.Namespace) -> None:
+    import socket
+
+    from .voice import HOST, VoiceError, gather, job
+
+    if socket.gethostname().split(".")[0] != HOST:
+        raise SystemExit(f"row form voice runs only on {HOST}, where the videos and strokes are")
+    os.nice(20)  # as for clips: a row being filmed comes first
+    sessions = Path(args.sessions_dir)
+    try:
+        if args.gather_only:
+            manifest = gather.gather(sessions, gather.find_row(sessions, args.row), args.source)
+            print(f"{len(manifest['files'])} recordings of row {manifest['row']} copied"
+                  + ("" if manifest["complete"] else ", more may come"))
+            return
+        made = job.make(sessions, args.row, args.view, args.clip,
+                        tuple(i for i in args.drop.split(",") if i), None if args.no_gather else args.source)
+    except (VoiceError, OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        raise SystemExit(str(exc))
+    print("\n".join(made.lines()))
+
+
 def cmd_clip_outline(args: argparse.Namespace) -> None:
     from .clip import machine
     from .clip.footage import ClipError, Footage, find_video, parse_time
@@ -249,6 +272,7 @@ def cmd_clip_outline(args: argparse.Namespace) -> None:
 def cmd_hub(args: argparse.Namespace) -> None:
     import asyncio
     import logging
+    import socket
 
     from .hub import server
 
@@ -267,7 +291,11 @@ def cmd_hub(args: argparse.Namespace) -> None:
 
         keep_stream(Path(args.target), sessions)
     else:
-        hub = server.Hub(sessions, keep=args.keep, camera_url=None if args.no_verdicts else args.camera_url)
+        from .voice import HOST, gather
+
+        voice = gather.start_gather if socket.gethostname().split(".")[0] == HOST else None
+        hub = server.Hub(sessions, keep=args.keep, camera_url=None if args.no_verdicts else args.camera_url,
+                         voice=voice)
         try:
             asyncio.run(server.serve(hub, args.bridge, args.port, args.tls_port, args.local_only))
         except KeyboardInterrupt:
@@ -455,6 +483,17 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--room-too", action="store_true", help="also write the removed room alone")
     cl.set_defaults(func=cmd_clip)
 
+    vo = sub.add_parser("voice", help="a kept row's video with its sound rebuilt from the Talon and Handy recordings")
+    vo.add_argument("row", help="the row's stamp (20261223T153559) or one of its videos'")
+    which = vo.add_mutually_exclusive_group()
+    which.add_argument("--view", default="side", choices=["side", "front45"], help="the kept video (default side)")
+    which.add_argument("--clip", metavar="FILE", help="a video `row form clip` made, instead of the whole row")
+    vo.add_argument("--drop", default="", metavar="IDS", help="leave these clips out: ids from the .voice.json, comma-separated")
+    vo.add_argument("--from", dest="source", default="macbook", help="the computer that recorded (default macbook)")
+    vo.add_argument("--no-gather", action="store_true", help="mix what was already copied")
+    vo.add_argument("--gather-only", action="store_true", help="only copy the recordings and read the clock (the hub does this)")
+    vo.set_defaults(func=cmd_voice)
+
     co = sub.add_parser("clip-outline", help="keep a traced machine outline for a camera placement (once per placement)")
     co.add_argument("row", help="a kept row filmed from that placement")
     co.add_argument("at", help="the moment to trace on, in clip's time forms")
@@ -483,7 +522,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "clip", "clip-outline", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "clip", "clip-outline", "voice", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)
