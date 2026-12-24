@@ -1,5 +1,25 @@
 # row_tracker — Changelog
 
+## 2026-12-24 — two laptops that cut off the feet: a steady hint, no leg guesses, no row read backwards
+
+Files: form/README.md, form/rowform/framing.py, form/rowform/kinematics.py, form/tests/, CHANGELOG.md
+
+On the two rows of Dec 23 both laptops' pictures ended at the ankles, where the pose model guesses the feet.
+
+- **The camera page's hint stays up through the stroke.** A hint had to hold for a full second, but the guessed ankles
+  stray in and out of the picture within every stroke, so the side camera's page showed none for 51% and 97% of the
+  rowing. A hint now answers for the last 3 seconds together.
+- **The side view built from both laptops leaves the legs out.** The few guesses that strayed inside both pictures gave
+  it knee and shin angles no leg can have. They now have to be there for most of half a second, as in one camera's picture.
+- **That view is never read backwards.** Which way the rower faces was asked of the ankles, so a few guessed ones could
+  turn a whole row round, its finishes read as catches. The built view is drawn with the feet to the right.
+
+The last two only show once the side laptop is turned: a square one is judged from its own picture.
+
+Verified: the form tests, and copies of the Dec 22 and 23 tracks read with the old and the new code. The hint now shows
+for 97% and 94% of the rowing on the side camera's page, no leg angle is left in the stretches that had impossible ones,
+and a stretch of a Dec 22 row the old code read backwards reads the right way round.
+
 ## 2026-12-24 — rhythm is not judged on a stroke the rower rested after
 
 Files: form/README.md, form/rowform/rules.py, form/rowform/join/, form/rowform/report.py,

@@ -476,8 +476,7 @@ function cameraOff() {
   stream.getTracks().forEach((t) => t.stop()); stream = null; $('preview').srcObject = null; pose = null; draw();
   showHint(null); showPosture(null);
 }
-// The hub names the one change to this camera that would help its checks most; it holds a hint a second
-// before showing or clearing it.
+// The hub names the one change to this camera that would help its checks most, steady over a stroke (rowform.framing).
 function showHint(text) { $('hint').hidden = !text; $('hint').textContent = text || ''; }
 // Hinge: the shoulder-to-hip line from vertical, + toward the feet.
 function showPosture(p) {

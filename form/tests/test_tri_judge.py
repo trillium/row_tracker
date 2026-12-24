@@ -8,10 +8,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from conftest import FIXTURES
 from rowfixtures import navy_row
 from rowform.join.session import join_row
 from rowform.rules import RULES
-from rowform.track import JOINT_NAMES, PoseTrack
+from rowform.track import JOINT_NAMES, PoseTrack, read_csv
 from rowform.tri import judge
 from tririg import FRONT_LEFT, FRONT_RIGHT, H, SQUARE, W, Laptop, film, rower
 
@@ -97,6 +98,44 @@ def test_a_turned_side_camera_with_no_second_view_is_not_judged_rather_than_judg
     body_rules = [v[:4] for v in verdicts(data)]  # rules 1 to 4 read the body's angles
     assert {status for row in body_rules for status in row} == {"skip"}
     assert any("stands at an angle" in w for w in data["warnings"])
+
+
+def with_the_feet_cut_off(track, late=0):
+    """The track with its ankles where the live model really put them when a picture ended above the feet: the
+    readings of navy-feet-cut, played over and over, `late` pictures into them."""
+    cut = read_csv(FIXTURES / "navy-feet-cut.pose.csv")
+    at = (np.arange(len(track)) // 2 + late) % len(cut)  # it was read at every second picture
+    xy, vis = track.xy.copy(), track.vis.copy()
+    for ankle in (JOINT_NAMES.index("left_ankle"), JOINT_NAMES.index("right_ankle")):
+        xy[:, ankle] = cut.xy[at, ankle] / [cut.width, cut.height] * [W, H]
+        vis[:, ankle] = cut.vis[at, ankle]
+    return replace(track, xy=xy, vis=vis)
+
+
+@pytest.fixture(scope="module")
+def feet_cut_off(body, front):
+    """Both laptops at 45 degrees and too near for the feet to be in either picture."""
+    return join_row(with_the_feet_cut_off(film(body, FRONT_RIGHT, "side", 2.5)),
+                    with_the_feet_cut_off(front, late=40), []).to_dict()
+
+
+def measured(data, name):
+    return [c["value"] for s in data["strokes"] for r in s["views"]["side"]["rules"] for c in r["checks"]
+            if c["name"] == name]
+
+
+def test_legs_are_not_judged_from_guessed_feet_that_stray_into_the_picture(feet_cut_off):
+    # The few pictures whose guessed ankles lay inside the edge gave the built view shins 146 degrees from upright:
+    # the ankle above the knee.
+    assert feet_cut_off["views"]["side"]["angles"]["angles"] == "both cameras"
+    for name in ("shin from vertical", "knee"):
+        assert set(measured(feet_cut_off, name)) == {None}
+
+
+def test_a_rower_whose_feet_neither_laptop_shows_is_not_read_backwards(feet_cut_off, turned):
+    # Guessed ankles behind the hips turned the rower round: each finish was read as a catch and each catch as a finish.
+    for name in ("torso forward", "torso back"):
+        assert measured(feet_cut_off, name) == pytest.approx(measured(turned, name), abs=1.0)
 
 
 def filmed_from_two_places(body, before, after, view):

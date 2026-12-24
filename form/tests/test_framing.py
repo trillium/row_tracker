@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from rowform import framing
-from rowform.framing import HOLD_S, Framing
+from rowform.framing import STROKE_S, Framing
 from rowform.track import read_csv
 
 from conftest import FIXTURES
@@ -54,7 +54,18 @@ def test_the_framings_the_rules_are_tested_on_show_no_hint(name):
     assert {f.update(t, lm, shape) for t, lm, shape in pictures(name)} == {None}
 
 
-def test_a_hint_waits_a_second_to_show_and_to_clear():
+def test_a_camera_that_cuts_off_the_feet_says_so_soon_and_through_the_whole_stroke():
+    # The rower's goal, 2026-12-22: the leg rules work from two turned laptops, which takes both cameras seeing the
+    # feet. On the next day's rows the side camera cut them off, and its page showed no hint for 51% and 97% of the
+    # rowing: the model's guess at a cut-off ankle strays in and out of the picture within every stroke, so the same
+    # hint hardly ever held for a full second.
+    f = Framing("side")
+    shown = [(t, f.update(t, lm, shape)) for t, lm, shape in pictures("navy-ankles-cut")]
+    assert shown[-1][0] > 8.0  # two strokes
+    assert {h for t, h in shown if t >= 2.0} == {framing.DOWN}
+
+
+def test_a_hint_waits_a_second_to_show_and_clears_within_a_strokes_time():
     # The camera turned mid-row: cut off at the left for two seconds, then the whole body, side-on, from the
     # demonstration's cut to the side (1.0 s into its clip).
     f = Framing("side")
@@ -64,5 +75,5 @@ def test_a_hint_waits_a_second_to_show_and_to_clear():
               for t, lm, shape in pictures("navy-demo-stroke") if t >= 1.0]
     first = next(t for t, h in shown if h == framing.LEFT)
     cleared = next(t for t, h in shown if t > first and h is None)
-    assert first == pytest.approx(HOLD_S, abs=0.1)
-    assert cleared - switch == pytest.approx(HOLD_S, abs=0.1)
+    assert first == pytest.approx(1.0, abs=0.1)
+    assert 0 < cleared - switch < STROKE_S

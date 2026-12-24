@@ -29,7 +29,11 @@ the hips, every second frame, and read by RTMPose (`rtmpose-m`, Halpe26 points).
 and ankles are the model's guesses at what lies below the picture. RTMPose reads
 no world coordinates, so those columns are empty.
 
-`navy-hands-cut.pose.csv` is the same seconds read the same way, cropped to
+`navy-ankles-cut.pose.csv` is seconds 164-172.5 ("opening the back early", two strokes at rowing speed) as a camera whose
+picture ends at the ankles sees them: cropped to 300,196,1320,500, every second frame, read by RTMPose the same way. The
+guessed ankles stray over the picture's lower edge and back within each stroke.
+
+`navy-hands-cut.pose.csv` is seconds 100-110.5 read the same way, cropped to
 330,540,960,540, whose upper edge runs below the hands: only the legs are in the
 picture, and the hands, shoulders and elbows are the model's guesses.
 
