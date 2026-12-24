@@ -70,23 +70,34 @@ def symmetric_front(side: PoseTrack, foot_gap_px: float = 40.0) -> PoseTrack:
     return out
 
 
+REAL_STROKES = [json.loads(line) for line in (FIXTURES / "pm5-strokes.jsonl").read_text().splitlines()]
+
+
 def pm5_messages(catches: list[float], lag_s: float, session: int = 38, first: int = 100) -> list[dict]:
-    """Stroke messages for a PM5 that counts each stroke `lag_s` after the given hub times. The delay on
-    each message's arrival repeats the real series of tests/fixtures/pm5-strokes.jsonl (arrival minus
-    elapsed, less its smallest), and elapsed_s is the PM5's own steady clock."""
-    real = [json.loads(line) for line in (FIXTURES / "pm5-strokes.jsonl").read_text().splitlines()]
-    delay = [m["t"] - m["elapsed_s"] for m in real]
+    """Stroke messages for a PM5 that counts each stroke `lag_s` after the given hub times. Message i holds
+    what line i of tests/fixtures/pm5-strokes.jsonl (REAL_STROKES, repeated) says about its stroke, and the
+    delay on its arrival is that line's too (arrival minus elapsed, less its smallest); elapsed_s is the PM5's
+    own steady clock."""
+    delay = [m["t"] - m["elapsed_s"] for m in REAL_STROKES]
     delay = [d - min(delay) for d in delay]
     base = 1000.0  # where the PM5's piece clock starts: only differences matter
     out = []
     for i, c in enumerate(catches):
         true = c + lag_s
-        out.append({"type": "stroke", "session": session, "stroke": first + i, "t": true + delay[i % len(delay)],
-                    "elapsed_s": true - (T0 - base), "drive_time_s": 0.9, "recovery_time_s": 1.5,
-                    "drive_length_m": 1.3, "peak_force_lbf": 98.0, "avg_force_lbf": 79.0, "flags": []})
+        real = REAL_STROKES[i % len(REAL_STROKES)]
+        out.append({**real, "session": session, "stroke": first + i, "t": true + delay[i % len(delay)],
+                    "elapsed_s": true - (T0 - base)})
     return out
 
 
 def catches_of(track: PoseTrack) -> list[float]:
     k = compute(track)
     return [float(track.meta["t0"]) + float(k.t[s.catch]) for s in segment(k.handle_cm)]
+
+
+def counted_catches(track: PoseTrack) -> list[float]:
+    """The catches a PM5 counts a stroke from on this track: every complete stroke's, and the one that ends the
+    last of them, whose drive the camera saw begin and the PM5 counts once it ends."""
+    k = compute(track)
+    strokes = segment(k.handle_cm)
+    return catches_of(track) + [float(track.meta["t0"]) + float(k.t[strokes[-1].next_catch])]

@@ -11,7 +11,8 @@ standards; every number lives in Thresholds so it can be tuned to one body.
                     between the belly button and the lower ribs.
   4 Recovery order  arms straighten, then the torso tips forward, before the
                     knees bend more than about 20 deg.
-  5 Rhythm          recovery 1.5-2.5x as long as the drive, at easy rates.
+  5 Rhythm          recovery 1.5-2.5x as long as the drive, at easy rates; timed by
+                    the PM5 wherever it timed the stroke, else by the camera.
   6 Handle path     wrist height stays within a few cm during the drive.
   7 Consistency     stroke length and catch/finish angles barely vary from
                     stroke to stroke (what set elite rowers apart in Cerne et
@@ -58,7 +59,9 @@ class Thresholds:
     recovery_knee_bend: float = 20.0
     # "Torso tips forward": past vertical by half the catch lean minimum.
     recovery_torso_forward: float = 10.0
-    # Rule 5
+    # Rule 5. Centred on the coaches' 2:1 recovery to drive, which names no start or end of the drive. Concept2's
+    # ErgData shows that ratio from the PM5's own times, which the rule reads wherever it has them; their drive, the
+    # flywheel speeding up, is about 0.3 s shorter than the camera's catch to finish on the rows filmed so far.
     rhythm_ratio_min: float = 1.5
     rhythm_ratio_max: float = 2.5
     easy_rate_max_spm: float = 24.0
@@ -111,6 +114,30 @@ RULES = [
     (7, "consistency", "Consistency"),
 ]
 RULE_KEYS = [key for _, key, _ in RULES]
+
+
+@dataclass(frozen=True)
+class Timing:
+    """One stroke's drive and the recovery after it, in seconds, and who timed them."""
+    drive_s: float
+    recovery_s: float
+    by: str  # one of TIMERS
+
+
+TIMERS = ("PM5", "camera")
+
+
+def camera_timing(k: Kinematics, s: Stroke) -> Timing:
+    return Timing(float(k.t[s.finish] - k.t[s.catch]), float(k.t[s.next_catch] - k.t[s.finish]), "camera")
+
+
+def rhythm_check(by: str) -> str:
+    return f"{by} recovery / drive"
+
+
+def timed_by(rhythm: RuleResult) -> str | None:
+    """Which of TIMERS timed a rhythm verdict; None for one not judged."""
+    return next((by for by in TIMERS for c in rhythm.checks if c.name == rhythm_check(by)), None)
 
 
 @dataclass
@@ -290,15 +317,16 @@ def rule_recovery_order(k: Kinematics, s: Stroke, th: Thresholds) -> RuleResult:
     return _result(4, checks, note)
 
 
-def rule_rhythm(k: Kinematics, s: Stroke, th: Thresholds) -> RuleResult:
-    drive = k.t[s.finish] - k.t[s.catch]
-    recovery = k.t[s.next_catch] - k.t[s.finish]
-    rate = 60.0 / (k.t[s.next_catch] - k.t[s.catch])
+def rule_rhythm(camera: Timing, th: Thresholds, pm5: Timing | None = None) -> RuleResult:
+    """Whether the rate is easy is the camera's catch-to-catch rate also where the PM5 timed the stroke: it is the
+    rate the report shows, and the PM5's drive and recovery leave out a moment between them."""
+    rate = 60.0 / (camera.drive_s + camera.recovery_s)
     if rate > th.easy_rate_max_spm:
         return _skip(5, f"rate {rate:.0f} spm is above an easy rate ({th.easy_rate_max_spm:g} spm)")
-    ratio = recovery / drive if drive > 0 else float("inf")
+    timed = pm5 or camera
+    ratio = timed.recovery_s / timed.drive_s if timed.drive_s > 0 else float("inf")
     return _result(5, [
-        Check("recovery / drive", round(float(ratio), 2), f"{th.rhythm_ratio_min:g}-{th.rhythm_ratio_max:g}",
+        Check(rhythm_check(timed.by), round(float(ratio), 2), f"{th.rhythm_ratio_min:g}-{th.rhythm_ratio_max:g}",
               th.rhythm_ratio_min <= ratio <= th.rhythm_ratio_max),
     ])
 
@@ -349,9 +377,12 @@ def rule_consistency(metrics: list[dict[str, float]], i: int, th: Thresholds) ->
     return _result(7, checks)
 
 
-def score(k: Kinematics, strokes: list[Stroke], th: Thresholds | None = None) -> list[StrokeResult]:
+def score(k: Kinematics, strokes: list[Stroke], th: Thresholds | None = None,
+          pm5: list[Timing | None] | None = None) -> list[StrokeResult]:
+    """`pm5`, beside `strokes`, holds the PM5's times of each stroke it timed (rowform.join.pm5.own_timings)."""
     th = th or Thresholds()
     metrics = [_consistency_metrics(k, s) for s in strokes]
+    pm5 = pm5 or [None] * len(strokes)
     results = []
     for i, s in enumerate(strokes):
         rules = [
@@ -359,7 +390,7 @@ def score(k: Kinematics, strokes: list[Stroke], th: Thresholds | None = None) ->
             rule_drive_order(k, s, th),
             rule_finish(k, s, th),
             rule_recovery_order(k, s, th),
-            rule_rhythm(k, s, th),
+            rule_rhythm(camera_timing(k, s), th, pm5[i]),
             rule_handle_path(k, s, th),
             rule_consistency(metrics, i, th),
         ]

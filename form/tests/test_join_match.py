@@ -2,7 +2,8 @@
 elapsed over the row), match each side-camera stroke to its PM5 stroke by time, and learn the lag as the
 median over the row, never assuming where in the stroke the PM5 marks it. Intent (joined report counts only
 the strokes the PM5 counted): the PM5's clock stops in a rest, so the mapping restarts after each rest, or
-every stroke after the first rest finds no camera stroke to pair with."""
+every stroke after the first rest finds no camera stroke to pair with. Intent (ROT-130): rhythm is judged on the
+PM5's own drive and recovery times wherever a stroke has them."""
 
 import numpy as np
 import pytest
@@ -10,8 +11,9 @@ import pytest
 from conftest import FIXTURES
 from rowfixtures import navy_row, pm5_messages
 from rowform.join.match import CameraStroke, match_strokes
-from rowform.join.pm5 import PM5Stroke, arrival_offsets, hub_times, read_strokes
+from rowform.join.pm5 import PM5Stroke, arrival_offsets, hub_times, own_timings, read_strokes
 from rowform.kinematics import compute
+from rowform.rules import Timing
 from rowform.strokes import segment
 
 
@@ -53,6 +55,26 @@ def test_after_a_rest_the_pm5_time_is_lined_up_again_from_the_strokes_after_it()
     times = hub_times(strokes)
     assert all(t <= s.t + 1e-6 for t, s in zip(times, strokes))
     assert max(s.t - t for t, s in zip(times, strokes)) == pytest.approx(0.264, abs=0.001)
+
+
+def test_a_strokes_pm5_times_are_its_own_drive_and_the_recovery_its_next_count_brings():
+    # A stroke's message carries the recovery before its drive (rowform.join.pm5.own_timings), so stroke 230 of
+    # tests/fixtures/pm5-strokes.jsonl is timed by its own drive, 0.88 s, and the recovery on 231's line, 1.62 s
+    # (its own line reads 1.53). The last line, 239, has no next count to bring its recovery.
+    timed = own_timings(read_strokes(FIXTURES / "pm5-strokes.jsonl"))
+    assert timed[(38, 230)] == Timing(0.88, 1.62, "PM5")
+    assert timed[(38, 238)] == Timing(0.89, 1.41, "PM5")
+    assert sorted(n for _, n in timed) == list(range(230, 239))
+
+
+def test_a_stroke_the_rower_rested_after_has_no_pm5_times():
+    # tests/fixtures/pm5-rest-strokes.jsonl: 799 came 16.9 s after 798 and 800 18.4 s after 799, while their lines
+    # read recoveries of 1.52 and 2.31 s. The strokes away from a rest keep their times: 797's drive 1.07 s with
+    # 798's recovery 1.52 s, 800's drive 2.0 s with 801's recovery 2.05 s.
+    timed = own_timings(read_strokes(FIXTURES / "pm5-rest-strokes.jsonl"))
+    assert sorted(n for _, n in timed) == [796, 797, 800, 801, 802, 803, 804]
+    assert timed[(40, 797)] == Timing(1.07, 1.52, "PM5")
+    assert timed[(40, 800)] == Timing(2.0, 2.05, "PM5")
 
 
 def test_a_stroke_sent_twice_is_kept_once_and_other_messages_are_skipped(tmp_path):

@@ -20,6 +20,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..rules import Timing
+
 # The shortest gap seen to stop the PM5's clock was 6.9 s, on a real row; strokes come 2-4 s apart.
 REST_GAP_S = 5.0
 DETAIL_KEYS = ("drive_time_s", "recovery_time_s", "drive_length_m", "peak_force_lbf", "avg_force_lbf")
@@ -100,3 +102,23 @@ def hub_times(strokes: list[PM5Stroke]) -> list[float]:
     """Each stroke's time on the hub's clock. A stroke with no elapsed time keeps its arrival time."""
     offsets = arrival_offsets(strokes)
     return [s.t if o is None else s.elapsed_s + o for s, o in zip(strokes, offsets)]
+
+
+def own_timings(strokes: list[PM5Stroke]) -> dict[tuple[int | None, int], Timing]:
+    """The PM5's drive of each stroke and the recovery after it, by (piece, stroke count).
+
+    A stroke's message carries its own drive but the recovery before it: on one 827-stroke row, 824 messages hold
+    the recovery the bridge's database keeps for the stroke before, and on four rows the camera's recovery agrees
+    with the next message's to 0.06-0.10 s (median), with its own message's to 0.13-0.19 s. So the recovery comes
+    from the next count's message. A stroke with no next count within REST_GAP_S has none: across a rest that
+    message's recovery is not the rest (a 16.9 s rest in tests/fixtures/pm5-rest-strokes.jsonl reads 1.52 s)."""
+    by_count = {(s.session, s.stroke): s for s in strokes}
+    out = {}
+    for s in strokes:
+        after = by_count.get((s.session, s.stroke + 1))
+        if after is None or after.t - s.t > REST_GAP_S:
+            continue
+        drive, recovery = dict(s.detail).get("drive_time_s"), dict(after.detail).get("recovery_time_s")
+        if isinstance(drive, (int, float)) and isinstance(recovery, (int, float)) and drive > 0 and recovery > 0:
+            out[(s.session, s.stroke)] = Timing(float(drive), float(recovery), "PM5")
+    return out

@@ -18,20 +18,21 @@ A row with no PM5 strokes, or none that pair, counts every camera stroke.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
-from ..rules import RULES, StrokeResult, Thresholds, score
+from ..rules import RULES, TIMERS, StrokeResult, Thresholds, score, timed_by
 from ..session import camera_info, link_row, view_warnings
 from ..strokes import segment
 from ..track import PoseTrack
 from .front import FRONT_RULES, FrontStroke, score_stroke, signals, skipped
 from .match import CameraStroke, match_strokes
 from .offsets import PAIR_TOLERANCE_S, absolute_times, learn_offset, pair_frames
-from .pm5 import PM5Stroke, hub_times
+from .pm5 import PM5Stroke, hub_times, own_timings
 from ..tri.angles import THREE_D_RULES, rule_hip
 from ..tri.calibrate import Rig
 from ..tri.judge import SIDE_CAMERA, compare, read_row
@@ -102,6 +103,8 @@ class JoinedSession:
                 view = s.front45 if (number, key, title) in FRONT_RULES else s.side
                 counts[next((r.status for r in view.rules if r.key == key), "skip")] += 1
             rules[key] = {"number": number, "title": title, **counts}
+        timers = Counter(timed_by(s.side.rule("rhythm")) for s in self.strokes)
+        rules["rhythm"]["timed_by"] = {by: timers[by] for by in TIMERS}
         return {
             "strokes": len(self.strokes),
             "passed": sum(1 for s in self.strokes if s.passed),
@@ -211,9 +214,12 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
         fronts = [skipped("front view: not filmed") for _ in segments]
 
     judged = [segments[i] for i in counted]
-    results = score(k, judged, th)
+    timed = own_timings(pm5)
+    times = [timed.get((paired_pm5[i].session, paired_pm5[i].stroke)) if i in paired_pm5 else None for i in counted]
+    results = score(k, judged, th, times)
     if reading.built is not None:
-        views["side"]["angles"] = {**reading.info, "built_view": compare(results, score(reading.built, judged, th))}
+        views["side"]["angles"] = {**reading.info,
+                                   "built_view": compare(results, score(reading.built, judged, th, times))}
     if k.hip is not None:
         for stroke, res in zip(judged, results):
             res.rules.append(rule_hip(k, stroke, th))
