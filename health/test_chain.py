@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -249,6 +250,85 @@ class Tailnet(unittest.TestCase):
         ms = chain.connect_ms("127.0.0.1", port)
         self.assertIsInstance(ms, float)
         self.assertLess(ms, 1000)
+
+
+class BridgeClass(unittest.TestCase):
+    """On Dec 23 the bridge logged the camera hub's feed socket falling behind again and again
+    mid-row. Two plain readers opened beside it on the same computer fell behind at the same
+    moments by the same counts, while the hub answered in under half a second: the bridge's own
+    loop went up to 20 s at a time without a turn, because its plist had no ProcessType and
+    launchd ran it throttled at priority 20 while phone checks loaded the computer. So row health names
+    a bridge job in that class, with the fix, even while it still answers quickly.
+    fixtures/launchctl-bridge-interactive.txt is the bridge's job after the fix, and
+    launchctl-agent-daemon.txt a LaunchAgent with no ProcessType on the same computer."""
+
+    PLIST = "/Users/m1studio1/Library/LaunchAgents/com.m1studio1.pm5bridge.plist"
+    FIX = ("to run the bridge at the normal priority (the PM5 link drops for a few seconds): give "
+           "~/Library/LaunchAgents/com.m1studio1.pm5bridge.plist ProcessType Interactive, as pm5-ha-bridge's own "
+           "copy has, then run launchctl bootout gui/501/com.m1studio1.pm5bridge && launchctl bootstrap gui/501 "
+           "~/Library/LaunchAgents/com.m1studio1.pm5bridge.plist")
+
+    def with_job(self, spawn_type, priority):
+        r = fixture("readings-healthy.json")
+        r["launchd"].update(spawn_type=spawn_type, priority=priority, path=self.PLIST)
+        return r
+
+    def verdicts_on_the_bridges_computer(self, r):
+        with mock.patch.dict(os.environ, {"HOME": "/Users/m1studio1"}), mock.patch.object(chain.os, "getuid",
+                                                                                          return_value=501):
+            return verdicts(r)
+
+    def test_a_throttled_bridge_that_still_answers_quickly_is_named_with_the_fix(self):
+        got, line, notes = self.verdicts_on_the_bridges_computer(self.with_job("daemon (3)", 20))
+        self.assertEqual(got["bridge"], (chain.WARN, (
+            "running (pid 80448, answers in 479 ms), but launchd runs it as a throttled daemon at priority 20, "
+            "so under load its loop goes seconds without a turn and every socket of the feed falls behind "
+            "(see the note for the fix)")))
+        self.assertEqual(line, "All links OK. Check: bridge, camera hub.")
+        self.assertIn(self.FIX, notes)
+
+    def test_a_stalling_throttled_bridge_names_its_class_beside_the_load(self):
+        # The gaps a plain reader of the feed saw at 4:58 PM that day, in seconds: each is a
+        # stretch the loop had no turn, which an answer waits out too. The load was 840 on 10
+        # cores later in that row.
+        r = self.with_job("daemon (3)", 20)
+        r["http"] = [{"status": 200, "seconds": s} for s in (0.978, 3.964, 3.834, 5.255, 7.666)]
+        r["load"] = {"one_minute": 840.0, "cores": 10}
+        got, line, notes = self.verdicts_on_the_bridges_computer(r)
+        self.assertEqual(got["bridge"], (chain.FAIL, (
+            "its loop is stalling: answers took up to 7.7 s, so strokes reach the page late; launchd runs it as a "
+            "throttled daemon at priority 20 (see the note for the fix); this computer's load is 840 on 10 cores")))
+        self.assertTrue(line.startswith("Broken: bridge. Its loop is stalling"), line)
+        self.assertIn(self.FIX, notes)
+
+    def test_an_interactive_bridge_reads_ok_with_no_fix(self):
+        got, _, notes = self.verdicts_on_the_bridges_computer(self.with_job("interactive (4)", 31))
+        self.assertEqual(got["bridge"], (chain.OK, "running (pid 80448, answers in 479 ms)"))
+        self.assertFalse([n for n in notes if "bridge at the normal priority" in n], notes)
+
+    def test_a_plist_path_with_a_space_is_quoted_whole_in_the_fix(self):
+        r = self.with_job("daemon (3)", 20)
+        r["launchd"]["path"] = "/Users/m1studio1/Library/Launch Agents/com.m1studio1.pm5bridge.plist"
+        _, _, notes = self.verdicts_on_the_bridges_computer(r)
+        fix = next(n for n in notes if "bridge at the normal priority" in n)
+        self.assertTrue(fix.endswith(
+            "launchctl bootstrap gui/501 '/Users/m1studio1/Library/Launch Agents/com.m1studio1.pm5bridge.plist'"), fix)
+
+    def probe(self, name, ps):
+        with open(os.path.join(HERE, "fixtures", name), encoding="utf-8") as f:
+            answers = {"launchctl": f.read(), "ps": ps}
+        with mock.patch.object(chain, "run", lambda argv, **_: (0, answers[argv[0]], "")):
+            return chain.probe_launchd("com.m1studio1.pm5bridge")
+
+    def test_reads_the_bridge_jobs_class_from_launchctl(self):
+        self.assertEqual(self.probe("launchctl-bridge-interactive.txt", "  31\n"), {
+            "label": "com.m1studio1.pm5bridge", "loaded": True, "pid": 69922, "last_exit": 0,
+            "spawn_type": "interactive (4)", "path": self.PLIST, "priority": 31})
+
+    def test_reads_a_launch_agent_with_no_process_type_as_a_daemon(self):
+        got = self.probe("launchctl-agent-daemon.txt", "  20\n")
+        self.assertEqual((got["spawn_type"], got["priority"], got["last_exit"]), ("daemon (3)", 20, "(never exited)"))
+        self.assertIsInstance(got["pid"], int)
 
 
 class FeedReader(unittest.TestCase):
