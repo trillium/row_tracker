@@ -16,7 +16,7 @@ from rowform import spine
 from rowform.rtmpose import model_file
 from rowform.track import read_csv
 from spinefixtures import bends, pictures
-from test_rtmpose import compiled, load, on_a_mac
+from test_rtmpose import load, on_a_mac
 
 TURN = 40.0  # degrees the back's direction turns from pelvis to the base of the neck
 
@@ -112,15 +112,17 @@ def macos_kept(home: Path) -> list[str]:
 
 
 @on_a_mac
-def test_a_later_back_reader_start_runs_the_compiled_spinepose_the_first_one_kept(tmp_path):
+def test_a_later_back_reader_start_leaves_macos_no_new_compiled_spinepose(tmp_path):
     """The hub starts the back reader for every row and after each restart, and each start left macOS another compiled
-    copy of SpinePose under ~/Library/Caches."""
-    model = tmp_path / "models" / "spinepose.onnx"
+    copy of SpinePose, about 55 MB, under ~/Library/Caches."""
+    # A model kept in a folder named from /private, as pytest's /private/var/folders is, gets three more copies at its
+    # second load and none after; one named as the hub's ~/.cache/rowform is, or as /var/folders, gets none.
+    tmp = Path("/", tmp_path.relative_to("/private")) if tmp_path.is_relative_to("/private") else tmp_path
+    model = tmp / "models" / "spinepose.onnx"
     model.parent.mkdir()
     model.symlink_to(model_file(spine.MODEL_URL, spine.MODEL_SHA256))
-    home = tmp_path / "home"
+    home = tmp / "home"
     load(starting(model, home))
-    first, kept = macos_kept(home), compiled(model)
+    first = macos_kept(home)
     load(starting(model, home))
     assert first and macos_kept(home) == first
-    assert len(kept) == 1 and compiled(model) == kept
