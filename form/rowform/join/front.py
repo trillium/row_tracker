@@ -1,4 +1,4 @@
-"""Starter checks for the camera about 45 degrees front-left of the rower.
+"""Starter checks for the second camera, usually about 45 degrees front-left of the rower.
 
 Three checks, numbered 8-10 after the side view's seven. Each stroke's drive
 (catch to finish) comes from the side view, whose catch and finish are the
@@ -12,7 +12,8 @@ views describe the same instants.
   10 Level hands        the two wrists stay at one height difference.
 
 A 45 degree view foreshortens everything, and the near half of the body unlike the
-far one. A knee's timing and the knees' spread over the feet's hold all the same. The
+far one. A knee's timing holds all the same, and the knees' spread over the feet's from
+anywhere but nearly square to the rower, where it is not judged. The
 hands do not compare in the picture, so they are read as places along the machine
 and above it (rowform.tri.oneview), which takes knowing where the cameras stand:
 without that, 8 and 10 are not judged. The arms are timed by the hands, not the
@@ -43,6 +44,9 @@ FRONT_RULES = [
     (10, "hands_level", "Level hands"),
 ]
 FRONT_KEYS = [key for _, key, _ in FRONT_RULES]
+# From nearer to square than this the knees and the feet hardly look apart, and much of the gap comes of one leg being
+# nearer the camera: a rower whose knees stand 1.2 times as far apart as the feet reads up to 1.6 at 30 degrees.
+KNEES_FROM_DEG = 40.0
 
 
 @dataclass
@@ -86,9 +90,14 @@ class FrontSignals:
     placed: bool  # whether it is known where the cameras stood
 
 
+def _in_force(t: np.ndarray, rigs: Sequence[tuple[float, Rig]]) -> np.ndarray:
+    """Per frame, which rig it is read with: the last one to begin by then."""
+    return np.maximum(np.searchsorted([since for since, _ in rigs], t, side="right") - 1, 0)
+
+
 def _hands(track: PoseTrack, t: np.ndarray, rigs: Sequence[tuple[float, Rig]]) -> dict[str, np.ndarray]:
-    """Each hand's (N, 2) metres forward and up, every frame read with the last rig to begin by then."""
-    which = np.maximum(np.searchsorted([since for since, _ in rigs], t, side="right") - 1, 0)
+    """Each hand's (N, 2) metres forward and up."""
+    which = _in_force(t, rigs)
     out = {}
     for half in ("left", "right"):
         at = np.full((len(t), 2), np.nan)
@@ -121,6 +130,9 @@ def signals(track: PoseTrack, offset_s: float, paired: np.ndarray,
         knee_sep = np.abs(j["left_knee"][:, 0] - j["right_knee"][:, 0])
         foot_sep = np.abs(j["left_ankle"][:, 0] - j["right_ankle"][:, 0])
         ratio = np.where(foot_sep > 0, knee_sep / foot_sep, np.nan)
+    if rigs:
+        across = np.abs([np.sin(np.radians(rig.facing_deg(VIEW))) for _, rig in rigs]) >= np.sin(np.radians(KNEES_FROM_DEG))
+        ratio = np.where(across[_in_force(t, rigs)], ratio, np.nan)
     return FrontSignals(
         t=t,
         knee={s: smooth(_angle(j[f"{s}_hip"], j[f"{s}_knee"], j[f"{s}_ankle"]), window) for s in ("left", "right")},

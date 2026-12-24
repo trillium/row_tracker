@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +29,7 @@ import numpy as np
 from ..join.offsets import absolute_times, learn_offset
 from ..kinematics import TORSO_CM, compute
 from ..strokes import segment
-from ..track import JOINT_NAMES, PoseTrack
+from ..track import JOINT_NAMES, MIN_VISIBILITY, PoseTrack
 from .body import SOFT_PX, WIDTHS, Sightings, at_times, places, rays, trust
 
 VIEWS = ("side", "front45")
@@ -53,10 +54,14 @@ LIMB_SPREAD_M = 0.02  # a limb keeps its length all stroke long: how much the fo
 LIMB_SURE = 0.1  # a limb seen less surely than this, on average, counts for its share of it
 PRIOR_PX = 0.5
 
-# Where the fit starts: which way each camera faces, in degrees from square to the rower's side. The right-hand
-# laptop stands square or half-way round to the front, the other half-way round on the left.
-STARTS = ((0.0, -135.0), (-45.0, -135.0))
-START_M = 1.4
+# Where the fit starts: from what each picture says of its own camera (`_seen_from`), wherever the laptops stand, and
+# from the places they usually have, as (facing in degrees from square to the rower's right side, metres away).
+STARTS = (((0.0, 1.4), (-135.0, 1.4)), ((-45.0, 1.4), (-135.0, 1.4)))
+DOWN_DEG = (0.0, 15.0)  # a laptop at the rower's height looks level, one on a table down at them
+HEAD_ON_DEG = 50.0  # a picture taken from farther round than this tells poorly which way the rower goes across it
+# How many rounds the tries still in the race get, and how many of them go on. Half-way from a wrong start already
+# looks believable, so more than one is followed to where it settles.
+RACE = ((3, 3), (6, 2), (50, 1))
 MAX_MISS_PX = 15.0  # a fit whose sightings miss by more than this, at the median, is refused
 MAX_WIDTH_OFF_M = 0.075  # joints this much nearer together or farther apart than an adult's: not a person
 MIN_TURN_DEG = 35.0  # cameras closer in direction than this, or to facing each other, cannot tell near from far
@@ -66,6 +71,23 @@ MIN_TRAVEL_M = 0.4  # the hands' travel over the stretch: less is not rowing
 
 class CalibrationError(ValueError):
     """The stretch cannot place the cameras; the message says why."""
+
+
+class SpotsError(CalibrationError):
+    """The laptops stand where no two views can be read together; `advice` tells the rower what to move."""
+
+    def __init__(self, apart_deg: float):
+        super().__init__(apart_deg)  # and no more: the hub's placing process sends the error back by its arguments
+        self.apart_deg = apart_deg
+
+    def __str__(self) -> str:
+        return f"the cameras face {self.apart_deg:.0f} degrees apart, which cannot tell near from far"
+
+    @property
+    def advice(self) -> str:
+        if self.apart_deg < 90:
+            return "Both laptops see you from nearly the same side: move one of them farther round you."
+        return "The laptops face each other across you: move one of them a foot or two to the side."
 
 
 @dataclass
@@ -257,19 +279,20 @@ class _Stretch:
                 return p, cost, True
         return p, cost, False
 
-    def start(self, facing_deg: float, other_deg: float, lag_s: float) -> np.ndarray:
-        """Two level cameras at START_M from the rower, facing these ways and looking straight at them."""
+    def start(self, one: tuple[float, float], other: tuple[float, float], down_deg: float, lag_s: float) -> np.ndarray:
+        """Two cameras facing these ways from so far off, `down_deg` below level, looking straight at the rower."""
+        (facing_deg, away), (other_deg, other_away) = one, other
+        level, down = np.cos(np.radians(down_deg)), np.sin(np.radians(down_deg))
+
         def looks(deg: float) -> np.ndarray:  # rows: the picture's right, down and away, in forward, down, left
             a = np.radians(deg)
-            z = np.array([np.sin(a), 0, np.cos(a)])
-            return np.stack([np.cross([0, 1.0, 0], z), [0, 1.0, 0], z])
+            x, z = np.array([np.cos(a), 0, -np.sin(a)]), np.array([np.sin(a) * level, down, np.cos(a) * level])
+            return np.stack([x, np.cross(z, x), z])
 
-        a, b = looks(facing_deg), looks(other_deg)
-        R = b @ a.T
-        rower = np.array([0, 0, START_M])
-        T = rower - R @ rower
+        R = looks(other_deg) @ looks(facing_deg).T
+        T = np.array([0, 0, other_away]) - R @ np.array([0, 0, away])
         return np.concatenate([cv2.Rodrigues(R)[0].ravel(), T, [0, 0, lag_s, np.radians(facing_deg),
-                                                                START_M * np.cos(np.radians(facing_deg))], self.usual])
+                                                                away * level * np.cos(np.radians(facing_deg))], self.usual])
 
     def start_from(self, rig: Rig) -> np.ndarray:
         focal = [np.log(rig.K[v][0, 0] / (FOCAL_GUESS * rig.size[v][0])) for v in VIEWS]
@@ -286,6 +309,28 @@ class _Stretch:
                    len(self), created)
 
 
+def _seen_from(track: PoseTrack) -> list[tuple[float, float]]:
+    """Roughly which way the camera faces, in degrees from square to the rower's right side, and how many metres off it
+    stands, from its picture alone: across it lie the shoulders by the sine of the angle and the reach by its cosine.
+    Both ways round where the rower comes nearly straight at the camera or goes straight from it."""
+    left, right, hip, wrist = (np.where(track.joint_vis(j)[:, None] >= MIN_VISIBILITY, track.joint(j), np.nan)
+                               for j in ("left_shoulder", "right_shoulder", "right_hip", "right_wrist"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a joint never seen is all NaN
+        # A torso leaning toward the camera looks short: the longest it gets is the ruler.
+        torso = np.nanpercentile(np.linalg.norm(right - hip, axis=1), 90)
+        across = np.nanmedian(right[:, 0] - left[:, 0]) / torso * (TORSO_CM / 100) / (2 * WIDTHS["shoulder"][0])
+        ahead = np.nanmedian(wrist[:, 0] - hip[:, 0])
+    if not np.isfinite([torso, across, ahead]).all():
+        return []
+    a = float(np.degrees(np.arcsin(np.clip(across, -1, 1))))
+    ways = [a, np.copysign(180.0, a) - a]
+    if ahead < 0:
+        ways.reverse()
+    return [(way, float(FOCAL_GUESS * track.width * TORSO_CM / 100 / torso))
+            for way in (ways if abs(a) > HEAD_ON_DEG else ways[:1])]
+
+
 def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None = None,
               now: datetime | None = None) -> Rig:
     """The rig, from a stretch of rowing both cameras filmed; CalibrationError where the stretch cannot tell.
@@ -298,10 +343,15 @@ def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None 
     if near is not None and near.size == stretch.size:
         best = stretch.fit(stretch.start_from(near), 20)
     if best is None or not best[2] or np.median(stretch.px) > MAX_MISS_PX:
-        # From where a laptop no longer stands the way is long, and half-way there already looks believable.
-        # A few rounds tell the starts apart; only the better one is worth finishing.
-        tries = [stretch.fit(stretch.start(a, b, lag_s), 8) for a, b in STARTS] + ([best] if best else [])
-        best = stretch.fit(min(tries, key=lambda t: t[1])[0], 50)
+        seen = [(a, b) for a in _seen_from(side) for b in _seen_from(front)]
+        tries = [stretch.start(a, b, down, lag_s) for a, b in seen for down in DOWN_DEG] \
+            + [stretch.start(a, b, 0.0, lag_s) for a, b in STARTS]
+        if best:
+            tries.append(best[0])
+        for rounds, stay in RACE:
+            fits = sorted((stretch.fit(p, rounds) for p in tries), key=lambda fit: fit[1])[:stay]
+            tries = [fit[0] for fit in fits]
+        best = stretch.fit(tries[0], 5)  # once more, so that the body and the misses kept are the winner's
     rig = stretch.rig(best[0], now)
     hands = stretch.body.reshape(len(stretch), len(FITTED), 4)[:, FITTED.index("wrist"), 0]
     if np.subtract(*np.percentile(hands, [95, 5])) < MIN_TRAVEL_M:
@@ -313,23 +363,28 @@ def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None 
         raise CalibrationError(f"the body that fits both views has no person's {' and '.join(odd)}s")
     apart = float(np.degrees(np.arccos(np.clip(rig.R[2, 2], -1, 1))))
     if not MIN_TURN_DEG <= apart <= 180 - MIN_TURN_DEG / 2:
-        raise CalibrationError(f"the cameras face {apart:.0f} degrees apart, which cannot tell near from far")
+        raise SpotsError(apart)
     return rig
 
 
-def _rowing(side: PoseTrack) -> np.ndarray:
+def _rowing(side: PoseTrack, front: PoseTrack) -> np.ndarray:
     """Which of the side view's pictures lie inside a stroke. A rower who gets off and walks about is no longer
-    over the rail, and would bend the fit."""
-    k = compute(side)
-    inside = np.zeros(len(side), dtype=bool)
-    for s in segment(k.handle_cm):
-        inside[s.catch : s.next_catch + 1] = True
-    return inside
+    over the rail, and would bend the fit. A camera straight ahead of the rower sees no stroke go across its picture,
+    so the one that sees more of them tells."""
+    t, found = absolute_times(side), []
+    for track in (side, front):
+        inside = np.zeros(len(side), dtype=bool)
+        if len(track) >= 2:
+            its = absolute_times(track)
+            for s in segment(compute(track).handle_cm):
+                inside |= (t >= its[s.catch]) & (t <= its[s.next_catch])
+        found.append(inside)
+    return found[0] if np.count_nonzero(found[0]) >= 0.8 * np.count_nonzero(found[1]) else found[1]
 
 
 def place(side: PoseTrack, front: PoseTrack, near: Rig | None = None) -> Rig:
     """The rig, from any stretch of a row: its strokes are found and the clocks' lag learned first."""
-    inside = _rowing(side) if len(side) >= 2 else np.zeros(len(side), dtype=bool)
+    inside = _rowing(side, front)
     if np.count_nonzero(inside) < MIN_ROWING_S * 30:
         raise CalibrationError(f"less than {MIN_ROWING_S:g} seconds of rowing to tell from")
     lag = learn_offset(side, front)

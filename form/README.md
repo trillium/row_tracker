@@ -315,8 +315,8 @@ row form reread              # read kept rows again with the slow models (overni
 ```
 
 - **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
-  laptop at the rower's right: square to them, or farther round to about 45°
-  front-right) and `.../camera?view=front45` (about 45° front-left). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
+  laptop at the rower's right) and `.../camera?view=front45` (the one at the front
+  left). Both may stand anywhere (The side view from two cameras below). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
   sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
@@ -734,6 +734,8 @@ replaces a session joined from that stretch alone.
   square and level by eye) rule 8 passes 430 strokes and rule 10 434; read off the picture, as they first were,
   they failed 420 and 171. The 8% is tuned on that row: the pose model's own error puts the two sides up to 6% apart in
   19 strokes of 20. Rule 9's and rule 10's numbers are still starting points.
+- **Knees in line needs a view across the rower.** Rule 9 compares how far apart the knees and the feet look. A camera
+  within 40 degrees of square, on either side, hardly sees either gap, so it shows `-` from there.
 - **Live verdicts.** About once a second the hub scores the strokes that just finished and, once
   each pairs with a PM5 stroke (after three have paired), sends `PUT /api/form/camera` to the
   bridge, one body per view: the side body when the stroke pairs and the PM5 has counted the next
@@ -746,14 +748,18 @@ replaces a session joined from that stretch alone.
 
 ## The side view from two cameras (`rowform.tri`)
 
-The laptops can stand at about 45 degrees on either side of the rower, front-right and front-left, so that both
-screens can be seen while rowing. A picture taken from there is foreshortened: read as a side view it puts the torso
-10 degrees and more off. So the hub works out where the two cameras stand and builds the picture a camera square to
+The laptops can stand wherever the rower wants them: in front, beside or behind, on the floor or on a table, near or
+far, and with the two sides swapped. There is no setting for it. Two spots cannot work together, whatever the distance:
+two that see the rower from nearly the same side (under 35 degrees apart) and two that face each other (over about 160).
+The camera pages then say which way to move one of them.
+
+A picture not taken from square is foreshortened: read as a side view it puts the torso 10 degrees and more off. So the
+hub works out where the two cameras stand and builds the picture a camera square to
 the rower would have taken, and the seven rules, the strokes and the centimetres read that.
 
 **There is nothing to calibrate.** While a row is filmed, the hub finds the cameras from the rowing itself
 (`rowform.tri.calibrate.place`): half a minute of strokes is enough, and it looks again every minute, so a laptop that
-was moved is found where it now stands. The page at the right says "Working out where the laptops stand: keep rowing,
+was moved is found where it now stands. The pages say "Working out where the laptops stand: keep rowing,
 about half a minute." until then; the first strokes' live verdicts wait for it rather than being guessed. The
 placing is kept (`sessions/rig-calibration.json`) with the look of each camera's room (`sessions/rig-reference.npz`,
 feature points, not pictures), and the next row uses it from its first stroke if neither room has shifted since
@@ -768,9 +774,12 @@ How it works, and what it leans on:
   wrists, hips and knees in both pictures belongs to one such body, with an adult's breadths and limbs that keep their
   length. The rower's own torso sets the scale, as with one camera. A twist, or one hand leading the other, is taken for
   noise here; the front-left checks are the ones that look for it.
+- **The search starts from the pictures.** Which way the rower faces in a picture, how wide the shoulders look in it and
+  how long the torso is tell each camera's direction within about 25 degrees and its distance. From there, level and
+  looking down, and from the usual spots, several fits race and the best one is kept.
 - **The built view** (`rowform.tri.sideview`) asks all four sightings of each pair of joints at once, so an arm the
   body hides or a hand past one picture's edge is outvoted. Moments only one camera saw are left blank.
-- **A square side camera still wins** (`rowform.tri.judge`). While it stands within 20 degrees of square, its own
+- **A square side camera still wins** (`rowform.tri.judge`). While it stands within 20 degrees of square, on either side, its own
   picture is judged exactly as with one camera, and the built view is only compared with it:
   `views.side.angles.built_view` in the joined session holds, per rule, how often both said the same, and per
   measure how far the built one was off. `views.side.angles.angles` says which was judged: `side camera`, `both
@@ -782,7 +791,8 @@ How it works, and what it leans on:
   from the side picture's own outline and need it square. The live back curve (Camera hub above) is read from both
   cameras and holds at any angle.
 
-On a simulated rower filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
+On a simulated rower filmed from 47 pairs of spots, 1 to 3.2 m away and up to 1 m above the seat, both cameras were found
+within 3 degrees. Filmed by two cameras at 45 degrees, with a pose model's errors added, the built torso and elbow
 come within about 5 degrees, the knee within about 9 and the stroke's length within 6%. Keep the body in both pictures
 from the hands to the feet: a joint that fewer than two of its four sightings show is left blank, and an angle or the
 wrist's height is read only where its joints were there for most of the half second around, as in one camera's picture.

@@ -79,6 +79,15 @@ def test_a_square_side_camera_is_judged_from_its_own_picture_with_the_built_view
     assert lean["strokes"] == 8 and abs(lean["off"]) < 3.0
 
 
+def test_a_laptop_a_little_behind_square_is_read_together_with_the_other(body, front):
+    # The shoulders look close together from there, so the picture alone passes for a square one and leans 4 degrees off.
+    reading = judge.read_row(film(body, Laptop(30.0), "side", 2.5), front)
+    back = body[:, JOINT_NAMES.index("right_shoulder")] - body[:, JOINT_NAMES.index("right_hip")]
+    lean = np.degrees(np.arctan2(back[:, 0], back[:, 1]))[: len(reading.kinematics)]
+    assert reading.source == "both cameras"
+    assert np.nanmedian(np.abs(reading.kinematics.lean - lean)) < 1.5
+
+
 def test_the_hip_angle_is_judged_wherever_both_cameras_were_placed(turned, square):
     for data in (turned, square):
         hips = [r for s in data["strokes"] for r in s["views"]["side"]["rules"] if r["key"] == "hip_hinge"]

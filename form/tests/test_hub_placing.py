@@ -19,7 +19,7 @@ from rowform.hub.server import Hub
 from rowform.tri import viewcheck
 from rowform.tri.calibrate import RIG_FILE, Rig
 from test_hub_server import FakeProc, FakeRecording, page_now, sync_clock, until
-from tririg import FRONT_LEFT, FRONT_RIGHT, film, rower, true_rig
+from tririg import FRONT_LEFT, FRONT_RIGHT, Laptop, film, rower, true_rig
 
 UNREADY = "Working out where the laptops stand: keep rowing, about half a minute."
 READY = "Your side view is worked out from both laptops together."
@@ -90,11 +90,12 @@ def rowed(hub, seconds):
 
 
 async def told(ws, seconds):
-    """The next thing a page is told of where the laptops stand, past the empty line that shows nothing."""
-    while True:
-        msg = json.loads((await ws.receive(timeout=seconds)).data)
-        if msg["type"] == "rig" and msg["text"]:
-            return msg
+    """The next thing a page is told within so long of where the laptops stand, past the empty line that shows nothing."""
+    async with asyncio.timeout(seconds):
+        while True:
+            msg = json.loads((await ws.receive()).data)
+            if msg["type"] == "rig" and msg["text"]:
+                return msg
 
 
 async def test_rowing_alone_places_the_laptops_and_the_page_says_so(rowing, room, tmp_path):
@@ -112,6 +113,16 @@ async def test_rowing_alone_places_the_laptops_and_the_page_says_so(rowing, room
     await until(lambda: (tmp_path / RIG_FILE).exists())
     assert Rig.load(tmp_path / RIG_FILE).facing_deg("side") == pytest.approx(status["side_deg"], abs=0.1)
     assert set(viewcheck.load_references(tmp_path / viewcheck.REFERENCE_FILE)) == {"side", "front45"}
+
+
+async def test_a_page_says_what_to_move_where_the_two_views_cannot_be_read_together(rowing, tracks, body, room, monkeypatch):
+    # The rower, 2026-12-24: the laptops may stand wherever they want, so a pair of spots that cannot work must say so.
+    monkeypatch.setitem(tracks, "front45", film(body, Laptop(-65.0), "front45", 2.5, seed=2))
+    client, hub = rowing
+    pages = await begin(client, hub, {"side": room, "front45": room})
+    assert (await told(pages["side"], 10.0))["text"] == UNREADY
+    move = await told(pages["side"], 40.0)
+    assert move["ready"] is False and "move one of them farther round" in move["text"]
 
 
 @pytest.mark.parametrize("front_moved_px, used", [(0, True), (30, False)])
