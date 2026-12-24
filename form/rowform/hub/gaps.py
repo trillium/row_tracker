@@ -9,6 +9,10 @@ the same piece comes first, or when the PM5's own count, which the bridge's stat
 past the newest logged stroke by the time the PM5 left the piece. The hub then opens the feed again, asking
 from the first missing stroke. Strokes 1 and 2, which the bridge may never read at a row's start, are not
 counted: a piece's numbers run from the first stroke the hub logs.
+
+The cameras can go off and on again inside one piece, as when the bridge feed stalls past the gate's grace; each
+stretch gets a stroke log of its own, and the strokes the bridge counted between them reach neither. So a log whose
+first stroke is of the piece the log before it ended on counts that piece on from the earlier log's newest stroke.
 """
 
 from __future__ import annotations
@@ -51,8 +55,9 @@ class StrokeGaps:
     messages, `counted` the PM5's count, `params` is what a new feed connection asks the bridge for, and
     `wants_replay` says once when the feed should open again for it."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, after: tuple[int, int] | None = None):
         self.name = name  # the stroke log's file, for the hub's log lines
+        self._after = after  # the bridge piece the stroke log before this one ended on, and its newest stroke there
         self.session: int | None = None  # the bridge's id of the newest piece, once a message has carried it
         self.newest: int | None = None  # the highest stroke of that piece logged
         self.missing: dict[int, int] = {}  # stroke -> times a replay has come without it
@@ -69,6 +74,13 @@ class StrokeGaps:
     def took(self, stroke: PM5Stroke, quiet: bool = False) -> None:
         """A stroke message the log has just kept: each stroke once. `quiet` for a reopened log's own lines."""
         n = stroke.stroke
+        if self.newest is None and self._after is not None:
+            (session, newest), self._after = self._after, None
+            if stroke.session == session and n > newest:
+                self.session, self.newest = session, newest
+                if not quiet:
+                    log.info("%s: piece %d goes on from stroke %d, the newest in the stroke log before this one",
+                             self.name, session, newest)
         if self.newest is None or self._new_piece(stroke):
             self._end_piece()
             self.session, self.newest = stroke.session, n

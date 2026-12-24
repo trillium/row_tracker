@@ -502,7 +502,11 @@ row form reread              # read kept rows again with the slow models (overni
   asks do not bring, one older than that, or one of a piece the bridge has left
   is lost. The hub's log names each skipped, recovered and lost stroke with the
   reason, and at the row's end every stroke its log misses. A stroke sent again
-  is added to the log when it comes, so its lines are in arrival order.
+  is added to the log when it comes, so its lines are in arrival order. When
+  the cameras go off and on again inside one piece (a bridge feed stalled past
+  the gate's 60 s grace), the second stroke log counts the piece on from the
+  first one's newest stroke, so the strokes counted between the two are asked
+  for or named too.
 - **tailscaled.** Every link above crosses tailscaled on m1studio1: the pages'
   frames, the agent's bridge feed (traffic to the computer's own tailnet
   address goes out through tailscaled and back in) and Caddy's copy of the
