@@ -349,6 +349,8 @@ def test_a_row_already_re_read_with_the_same_models_is_not_read_again(kept):
 
 
 def test_a_row_re_read_before_its_second_video_was_kept_is_finished_from_that_camera_alone(kept, tmp_path):
+    """The bug of Dec 23, 2026: the hub keeps a row's two videos one after the other, and a job that started between
+    them recorded the row from its side video alone, so it never read the other and the row got no training labels."""
     sessions, _, reads, names = kept
     shutil.copytree(sessions / "video", tmp_path / "video")
     late = tmp_path / "video" / f"{names['front45']}.json"
