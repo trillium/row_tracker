@@ -430,12 +430,13 @@ row form reread              # read kept rows again with the slow models (overni
   `127.0.0.1:8765` default: on m1studio1 another local service listens on
   `127.0.0.1:8765`, and a connection to that address reaches it instead of the
   bridge, which listens on every address.
-- **Every stroke.** The bridge sends each socket its messages through a queue of
-  8 that drops the oldest when full (`pm5_obs._offer`), so a stroke message can
-  be pushed out behind status messages when the bridge handles a backlog of PM5
-  frames at once. The hub keeps its stroke log whole (`rowform/hub/gaps.py`): a
-  stroke of the piece that comes after a gap, or the PM5's own count (which the
-  status messages carry) running past the newest logged stroke when the PM5
+- **Every stroke.** A socket that falls behind on the bridge drops its oldest
+  status messages first and never a stroke message, and the bridge logs each
+  drop (`pm5_sendq` in pm5-ha-bridge). Before that, the status messages of a
+  backlog of PM5 frames pushed stroke messages out. The hub still keeps its
+  stroke log whole, for a stroke missed some other way (`rowform/hub/gaps.py`):
+  a stroke of the piece that comes after a gap, or the PM5's own count (which
+  the status messages carry) running past the newest logged stroke when the PM5
   leaves the piece, makes the hub open the feed again at once, asking from the
   stroke before the first one missing. The cameras keep filming through it. The
   bridge keeps its piece's newest 30 stroke messages to send again; a stroke two

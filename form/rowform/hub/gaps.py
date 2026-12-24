@@ -1,10 +1,10 @@
 """Keeps a row's PM5 strokes whole on the hub: which strokes the bridge feed skipped, what to ask the bridge
 for again, and why a stroke the hub could not get is lost.
 
-The bridge sends each socket its messages through a short queue that drops the oldest message when full
-(`pm5_obs._offer`), so a stroke message can be pushed out by the status messages behind it when the bridge
-handles a backlog of PM5 frames in one go. It keeps its open piece's newest stroke messages and sends those
-numbered above N to a feed that opens with `?strokes_after=N`. So a stroke is missing when a later stroke of
+The bridge's socket queue never drops a stroke message (`pm5_sendq` in pm5-ha-bridge); an older bridge let
+the status messages of a backlog of PM5 frames push stroke messages out. The hub still checks, for a stroke
+missed some other way. The bridge keeps its open piece's newest stroke messages and sends those numbered
+above N to a feed that opens with `?strokes_after=N`. So a stroke is missing when a later stroke of
 the same piece comes first, or when the PM5's own count, which the bridge's status messages carry, had run
 past the newest logged stroke by the time the PM5 left the piece. The hub then opens the feed again, asking
 from the first missing stroke. Strokes 1 and 2, which the bridge may never read at a row's start, are not
@@ -20,7 +20,7 @@ from ..join.pm5 import PM5Stroke
 log = logging.getLogger("rowform.hub.gaps")
 
 BRIDGE_KEEPS = 30  # pm5_obs.STROKE_REPLAY: how many of its open piece's newest stroke messages the bridge sends again
-# Asks for one stroke before it counts as lost. The second covers a replay the bridge's queue pushed out too.
+# Asks for one stroke before it counts as lost. The second covers a replay lost with a socket that ended first.
 ASKS = 2
 
 REFUSED = "the bridge did not send it again when asked: it never had the stroke, or no longer kept it"

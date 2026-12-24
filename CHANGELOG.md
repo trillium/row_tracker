@@ -1,5 +1,16 @@
 # row_tracker — Changelog
 
+## 2026-12-23 — the PM5 bridge keeps every stroke message
+
+Files: form/README.md, form/rowform/hub/gaps.py, CHANGELOG.md
+
+The PM5 bridge (pm5-ha-bridge, which has its own repository) no longer drops a
+stroke message from a socket that falls behind: its status messages go first,
+and every message it drops for a socket with no proxy header is in its log.
+This was the cause of the strokes missing from the hub's Dec 22 log. The hub's
+own check for missing strokes stays, for a stroke missed some other way; these
+files now say so.
+
 ## 2026-12-23 — a room-removed clip of any kept row (`row form clip`)
 
 Files: form/, row.sh, AGENTS.md, CHANGELOG.md
