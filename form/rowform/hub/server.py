@@ -28,7 +28,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from .. import moments
 from ..join.live import LiveJoin
 from ..tri import viewcheck
-from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, place
+from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, SpotsError, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
 from .backlive import BackLive
@@ -168,6 +168,7 @@ class Hub:
         self.place_try_s = place_try_s
         self._placer = placer  # where the placing runs: a process of its own, so its arithmetic cannot delay a clock ping
         self.place_error: str | None = None  # why the latest try could not tell
+        self.place_advice: str | None = None  # and what the rower can move about it, where the spots are to blame
         self.view_checks: dict[str, dict] = {}  # this row's room check per view: ViewShift.to_dict()
         self._check_tries: dict[str, int] = {}
         self._room: dict[str, viewcheck.Reference] = {}
@@ -247,7 +248,8 @@ class Hub:
                  ", ".join(self.recordings), len(self._stroke_log))
 
     def _begin_row(self, row_ms: float) -> None:
-        self.view_checks, self._check_tries, self._new_room, self.place_error = {}, {}, None, None
+        self.view_checks, self._check_tries, self._new_room = {}, {}, None
+        self.place_error = self.place_advice = None
         self._room, self._saved_rig = self._load_room(), self._load_rig()
         self.live = LiveJoin()
         self._row_ms = row_ms
@@ -387,7 +389,10 @@ class Hub:
             try:
                 rig = await loop.run_in_executor(self._placer, place, *tails, live.rig)
             except CalibrationError as exc:
-                self.place_error = str(exc)
+                self.place_error, said = str(exc), self.rig_message()
+                self.place_advice = exc.advice if isinstance(exc, SpotsError) else None
+                if self.rig_message() != said:
+                    await self._broadcast(self.rig_message())
                 continue
             except BrokenProcessPool:
                 log.error("the camera placing process died; a new one takes over")
@@ -399,7 +404,8 @@ class Hub:
             if live is not self.live:  # the row ended while it was worked out
                 continue
             live.use(rig, placed=True)
-            found_at, found_for, self.place_error = time.monotonic(), live, None
+            found_at, found_for = time.monotonic(), live
+            self.place_error = self.place_advice = None
             log.info("cameras placed: side %.0f deg, front-left %.0f deg from square; a joint misses by %.0f px",
                      rig.facing_deg("side"), rig.facing_deg("front45"), rig.miss_px)
             self._new_room = {}  # the next picture of each camera shows the room this rig belongs to
@@ -948,11 +954,13 @@ class Hub:
 
     def rig_message(self) -> dict:
         """What a page says about whose view is judged: nothing while the side camera stands square, as it always
-        did; otherwise that both are read together, or that where they stand is still being worked out."""
+        did; otherwise that both are read together, that where they stand is still being worked out, or what to move
+        where they stand so that their two views cannot be read together."""
         source = self.live.source if self.gate.on else None
         return {"type": "rig", "ready": source != UNREAD, "text": {
             BOTH_CAMERAS: "Your side view is worked out from both laptops together.",
-            UNREAD: "Working out where the laptops stand: keep rowing, about half a minute."}.get(source, "")}
+            UNREAD: self.place_advice or "Working out where the laptops stand: keep rowing, about half a minute."
+        }.get(source, "")}
 
     async def status(self, request: web.Request) -> web.Response:
         now = time.monotonic()

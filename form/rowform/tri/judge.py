@@ -16,7 +16,7 @@ import numpy as np
 from ..join.offsets import absolute_times
 from ..kinematics import SMOOTH_SECONDS, Kinematics, _angle, _fill_gaps, compute, smooth
 from ..rules import StrokeResult
-from ..session import SIDE_ON_WARN, TURNED
+from ..session import TURNED
 from ..track import PoseTrack
 from .calibrate import CalibrationError, Rig, RigMismatch, place
 from .sideview import build_side_view
@@ -38,11 +38,11 @@ class Reading:
 
 
 def is_square(flat: Kinematics, rig: Rig | None) -> bool:
-    """Whether the side camera's own picture can be judged. Its view is set aside only on two witnesses: the rig,
-    and how far apart the shoulders look. Without a rig they alone must leave no doubt."""
+    """Whether the side camera's own picture can be judged: it stands square to either side of the rower. Without a
+    rig, how far apart the shoulders look must leave no doubt that it does not."""
     if rig is None:
         return not flat.side_on_ratio > TURNED
-    return abs(rig.facing_deg("side")) <= SQUARE_DEG or not flat.side_on_ratio > SIDE_ON_WARN
+    return abs(np.sin(np.radians(rig.facing_deg("side")))) <= np.sin(np.radians(SQUARE_DEG))
 
 
 def _hip(track: PoseTrack, k: Kinematics) -> np.ndarray:

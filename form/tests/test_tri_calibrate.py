@@ -2,10 +2,12 @@
 another way to do that." Where the two laptops stand is worked out from the rowing they filmed, again when one was
 moved, and never from something that is not rowing. Expected directions and lags are the ones typed into tririg's cameras."""
 
+import pickle
+
 import numpy as np
 import pytest
 
-from rowform.tri.calibrate import CalibrationError, Rig, place
+from rowform.tri.calibrate import CalibrationError, Rig, SpotsError, place
 from tririg import FRONT_LEFT, FRONT_RIGHT, SQUARE, Laptop, film, rower, true_rig
 
 NOISE_PX = 2.5  # how far a pose model's joints jitter on a 1280-pixel picture
@@ -29,6 +31,19 @@ def test_half_a_minute_of_rowing_tells_which_way_both_laptops_face_and_how_late_
     assert rig.lag_s == pytest.approx(0.12, abs=0.01)
 
 
+@pytest.mark.parametrize("side, front", [
+    (Laptop(45.0), Laptop(-105.0)),  # behind the rower on the right, and nearly square on the left
+    (Laptop(-90.0), Laptop(-135.0)),  # straight ahead of the rower, where no stroke goes across the picture
+    (Laptop(-45.0, away=2.5, above=0.6), Laptop(-135.0, away=2.5, above=0.6)),  # both on tables
+    (Laptop(150.0, above=0.6), Laptop(-45.0, above=0.6)),  # the two swapped: this one behind on the left
+], ids=["behind", "ahead", "on tables", "swapped"])
+def test_the_laptops_are_found_wherever_the_rower_puts_them(body, side, front):
+    # The rower, 2026-12-24, on where the two laptops stand: "Allow it to be configurable based on whatever I want".
+    rig = place(film(body, side, "side", NOISE_PX), film(body, front, "front45", NOISE_PX, seed=2))
+    assert rig.facing_deg("side") == pytest.approx(side.facing, abs=4.0)
+    assert rig.facing_deg("front45") == pytest.approx(front.facing, abs=4.0)
+
+
 def test_a_laptop_moved_since_the_last_placing_is_found_where_it_stands_now(body, front):
     before = true_rig(body, SQUARE, FRONT_LEFT, 0.12)
     rig = place(film(body, FRONT_RIGHT, "side", NOISE_PX), front, near=before)
@@ -50,10 +65,13 @@ def test_someone_sitting_still_places_nothing(body):
         place(film(still, SQUARE, "side", NOISE_PX), film(still, FRONT_LEFT, "front45", NOISE_PX))
 
 
-def test_two_laptops_side_by_side_place_nothing(body):
-    beside = Laptop(-20.0)
-    with pytest.raises(CalibrationError, match="do not fit one body"):
-        place(film(body, SQUARE, "side", NOISE_PX), film(body, beside, "front45", NOISE_PX, seed=2))
+@pytest.mark.parametrize("front, move", [(Laptop(-20.0), "farther round"), (Laptop(-175.0), "to the side")],
+                         ids=["side by side", "face to face"])
+def test_two_laptops_whose_views_cannot_be_read_together_say_which_way_to_move_one(body, front, move):
+    with pytest.raises(SpotsError) as refused:
+        place(film(body, SQUARE, "side", NOISE_PX), film(body, front, "front45", NOISE_PX, seed=2))
+    # The hub reads the error on the far side of a process.
+    assert move in pickle.loads(pickle.dumps(refused.value)).advice
 
 
 def test_a_rig_saved_and_read_back_is_the_same_rig(body, tmp_path):
