@@ -31,6 +31,7 @@ from ..tri import viewcheck
 from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
 from . import CAMERA_URL
+from .backlive import BackLive
 from .body3d import WINDOW_S as BODY_WINDOW_S, live_body
 from .clock import ClockSync
 from .export import start_export, unexported
@@ -39,7 +40,7 @@ from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, excl
                    start_keep, to_keep)
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
-from .. import rtmpose
+from .. import rtmpose, spine
 from ..voice import gather as voice
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
@@ -173,6 +174,7 @@ class Hub:
         self._saved_rig: Rig | None = None  # an earlier row's, used only once the room checks say neither camera moved
         self._new_room: dict[str, viewcheck.Reference] | None = None  # the rooms of a rig just found, as they come in
         self._told_source: str | None = None  # what the pages were last told about whose view is judged
+        self.back: BackLive | None = None  # the row's live back curve, from both views through the rig
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -219,6 +221,9 @@ class Hub:
             except Exception:  # the other view must still be left whole
                 log.exception("could not suspend the %s recording", rec.view)
         self.recordings = {}
+        if self.back is not None:
+            self.back.suspend()
+            self.back = None
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -247,6 +252,7 @@ class Hub:
         self.live = LiveJoin()
         self._row_ms = row_ms
         self._stroke_log = StrokeLog(self.sessions_dir, row_ms, after=earlier_piece(self.sessions_dir, row_ms))
+        self.back = BackLive(self.sessions_dir, row_ms)
         self._voice_due = time.monotonic() + self.voice_every_s
 
     async def on_gate(self, on: bool) -> None:
@@ -291,11 +297,14 @@ class Hub:
         # Taken with the recordings, before any await: a PM5 that reconnects while a recording finishes
         # opens the next row's log, which this row must not clear.
         stroke_log, self._stroke_log = self._stroke_log, None
+        back, self.back = self.back, None
         # The row's last recordings, once those of the minute after it are written too.
         self._voice_due = self._voice_soon = time.monotonic() + VOICE_AFTER_S
         if stroke_log is not None:
             stroke_log.close()
         loop = asyncio.get_running_loop()
+        if back is not None:
+            await loop.run_in_executor(None, back.finish)
         job = JoinJob(self.sessions_dir, strokes=stroke_log.path if stroke_log and len(stroke_log) else None,
                       rig=self.live.rig)
         finished = []
@@ -472,6 +481,9 @@ class Hub:
             await asyncio.sleep(DRAIN_S)
             for rec in list(self.recordings.values()):
                 rec.drain()
+            if self.back is not None:
+                self.back.set_geometry(self.live.rig, self.live.offset_s)
+                self.back.drain()
 
     async def _page_loop(self) -> None:
         """Tells every open page when the camera page changes on disk, as a pull onto new code does, so each
@@ -668,7 +680,9 @@ class Hub:
                 continue
             failed = None
             if body is not None:
-                self.pose_out("body3d", body.message())
+                back = self.back
+                curve = back.spine_at(body.t) if back is not None and body.t is not None else None
+                self.pose_out("body3d", body.message(curve, back.now() if back is not None else None))
 
     # -- frames ------------------------------------------------------------
     def pose_source(self, client: Client, now: float | None = None) -> str:
@@ -735,7 +749,9 @@ class Hub:
         self._pose_out_at[view] = now
         message = {"type": "pose", "view": view, "w": width, "h": height, "pts": pts}
         if look and "posture" in look:
-            message["posture"] = look["posture"]
+            # A side camera turned from square sends no hinge (Recording.look), but the back is read from both.
+            message["posture"] = {**(look["posture"] or {"hinge": None}),
+                                  "back": self.back.now() if self.back is not None else None}
         self.pose_out(view, message)
 
     def accept_frame(self, client: Client, data: bytes) -> None:
@@ -760,6 +776,8 @@ class Hub:
         source = self.pose_source(client)
         self._tell_source(client, source)
         self._recording_for(client, frame.capture_ms).feed(frame, live=source == "hub")
+        if self.back is not None:
+            self.back.feed(client.view, frame)
 
     def accept_landmarks(self, client: Client, data: dict) -> None:
         """One frame's landmarks from the page's own pose model, stamped like its frame. Not taken for a
@@ -923,6 +941,8 @@ class Hub:
                 rec = self.recordings.get(client.view)
                 if rec is not None:
                     rec.feed_reset()
+                if self.back is not None:
+                    self.back.feed_reset(client.view)
         except (KeyError, TypeError, ValueError) as exc:
             log.warning("%s sent a bad message: %s", client.view, exc)
 
@@ -972,7 +992,8 @@ class Hub:
                                               "placed": rig.created, "miss_px": round(rig.miss_px, 1),
                                               "side_deg": round(rig.facing_deg("side"), 1),
                                               "front45_deg": round(rig.facing_deg("front45"), 1)})},
-                                  "load_average": os.getloadavg()})
+                                  "load_average": os.getloadavg(),
+                                  "back": self.back.status() if self.back is not None else None})
 
     # -- the after-row question about the back ----------------------------
     async def back_page(self, request: web.Request) -> web.Response:
@@ -1093,6 +1114,10 @@ async def serve(hub: Hub, bridge_url: str, port: int, tls_port: int, local_only:
             rtmpose.model_file()
         except Exception as exc:  # the side view's live process tries again when the cameras come on
             log.error("cannot fetch the side view's pose model: %s", exc)
+        try:
+            rtmpose.model_file(spine.MODEL_URL, spine.MODEL_SHA256)
+        except Exception as exc:  # the live back curve's process tries again when it starts
+            log.error("cannot fetch the back curve's model: %s", exc)
 
     asyncio.get_running_loop().run_in_executor(None, fetch_models)
     watcher = watch_bridge(hub, bridge_url)

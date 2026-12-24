@@ -91,3 +91,16 @@ forward neck by the track (`places`, as stroke index and place; strokes as
 `rowform.strokes` splits these tracks). Per picture: its track time `t`, the
 box around the track's landmarks it was given (pixels), and RTMPose's first 17
 points (COCO's body points, x and y in pixels) with their scores.
+
+`navy-spinepose.json` and `lifting-spinepose.json` hold what SpinePose
+(`rowform.spine`, the spinepose-m 256x192 model, whose first 26 points are
+Halpe26's and the rest run along the spine) read in the same videos'
+pictures: every third picture (10 a second) of the four Navy clips, at
+their seconds and crops above, and every second picture (12 a second) of
+the lifting clip. Each picture was read in the box around the matching
+track's landmarks, so the model reads the rower or lifter the track
+follows and not the instructor standing behind. `points` names the points
+kept (the back's chain from pelvis to the top of the neck, the nose,
+shoulders, wrists, hips and ankles); per clip, `frames` holds each
+picture's time in the track and its points as x, y in pixels of the
+cropped picture and the model's score, or null where no box was found.

@@ -34,7 +34,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   pose tracks in `form/tests/fixtures/`, no camera needed. Two cameras (`form/rowform/tri/`):
   the hub works out where the laptops stand from the rowing itself (no calibration step, by the rower's wish) and,
   unless the side camera is within 20 degrees of square, the rules read a side view built from both; rules must read
-  `tri.judge`'s kinematics, never the side track's directly.
+  `tri.judge`'s kinematics, never the side track's directly. The live back curve (`rowform.hub.backlive`) runs
+  SpinePose, whose weights are CC BY-NC (non-commercial use only), in a process of its own at nice 10 beside the
+  pose readers and only once the cameras are placed; `rowform.backwatch` decides when its catch reading is trusted
+  enough to warn.
 - `row form voice` (`form/rowform/voice/`, README's Voice section) rebuilds a kept row's sound from Talon and Handy
   recordings on the MacBook, on m1studio1 only; the hub copies them while a row films. `sessions/voice/` holds what
   was said: never commit or post it, and test fixtures carry no sound or dictation

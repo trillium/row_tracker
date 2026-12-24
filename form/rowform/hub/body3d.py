@@ -6,9 +6,9 @@ side camera's frame into the rower's own axes, which the rig found while placing
 page draws the same figure however the laptops stand: f along the rail toward the feet, l to the rower's left, u
 up, in metres.
 
-`LiveBody.message()` is what goes up the bridge feed, `{"type": "body3d", "state": ..., "pts": ...}`. A later
-per-frame reading of the same moment (a curve along the back, say) joins that message as a field of its own, with
-its points put in the same axes by `to_rower(xyz, body.axes)`.
+`LiveBody.message()` is what goes up the bridge feed, `{"type": "body3d", "state": ..., "pts": ...}`. The live
+back reading of the same moment (rowform.hub.backlive) joins an ok body as `spine`, its nine points put in the
+same axes by `to_rower(xyz, body.axes)`, and `back`, the back's bend and whether it warns.
 """
 
 from __future__ import annotations
@@ -41,14 +41,26 @@ class LiveBody:
     joints: Joints3D | None = None
     frame: int | None = None  # the side view's frame that is drawn
     axes: np.ndarray | None = None  # rows f, l, u, in the side camera's frame
+    t: float | None = None  # when the drawn frame was taken, seconds since the epoch on the hub's clock
 
-    def message(self) -> dict:
-        pts = None
-        if self.state == OK:
-            seen = _agreed(self.joints)[self.frame]
-            xyz = to_rower(self.joints.xyz[self.frame], self.axes)
-            pts = {name: [round(float(v), 3) for v in xyz[i]] for name, i in zip(PREVIEW_JOINTS, _SHOWN) if seen[i]}
-        return {"type": "body3d", "state": self.state, "pts": pts}
+    def message(self, spine: np.ndarray | None = None, back: dict | None = None) -> dict:
+        """`spine`, the back reading's points at this moment (BackLive.spine_at), (9, 3) in the side camera's
+        frame, and `back` (BackLive.now()) join an ok body; the page draws the body without them."""
+        message = {"type": "body3d", "state": self.state, "pts": None}
+        if self.state != OK:
+            return message
+        seen = _agreed(self.joints)[self.frame]
+        xyz = to_rower(self.joints.xyz[self.frame], self.axes)
+        message["pts"] = {name: _rounded(xyz[i]) for name, i in zip(PREVIEW_JOINTS, _SHOWN) if seen[i]}
+        if spine is not None:
+            message["spine"] = [_rounded(p) for p in to_rower(spine, self.axes)]
+        if back is not None:
+            message["back"] = back
+        return message
+
+
+def _rounded(point: np.ndarray) -> list[float]:
+    return [round(float(v), 3) for v in point]
 
 
 def to_rower(xyz: np.ndarray, axes: np.ndarray) -> np.ndarray:
@@ -87,4 +99,6 @@ def live_body(rig: Rig | None, side: PoseTrack | None, front: PoseTrack | None,
     frames = np.nonzero(_agreed(j)[:, _SHOWN].sum(1) >= MIN_JOINTS)[0]
     if not len(frames):
         return LiveBody(UNSEEN)
-    return LiveBody(OK, j, int(frames[-1]), rower_axes(rig))
+    frame = int(frames[-1])
+    t0 = side.meta.get("t0")  # a hub track's own start; a track without one cannot be matched to other readings
+    return LiveBody(OK, j, frame, rower_axes(rig), None if t0 is None else float(t0) + float(side.t[frame]))

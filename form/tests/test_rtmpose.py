@@ -199,3 +199,21 @@ def test_a_model_that_does_not_match_its_hash_is_refused(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="sha256"):
         model_file("https://example.org/sdk/some-model.zip", "0" * 64, fetch)
     assert not list((tmp_path / "models").iterdir())
+
+
+def test_a_bare_model_file_is_fetched_and_checked_too(tmp_path, monkeypatch):
+    # SpinePose publishes its model as a bare .onnx file (rowform.spine), not in an OpenMMLab zip.
+    monkeypatch.setenv("ROWFORM_MODEL_DIR", str(tmp_path / "models"))
+    data, fetched = b"spine weights", []
+
+    def fetch(url, to):
+        fetched.append(url)
+        to.write_bytes(data)
+
+    url = "https://example.org/models/some-spine.onnx"
+    path = model_file(url, hashlib.sha256(data).hexdigest(), fetch)
+    assert path.read_bytes() == data
+    assert model_file(url, hashlib.sha256(data).hexdigest(), fetch) == path and fetched == [url]
+    with pytest.raises(ValueError, match="sha256"):
+        model_file("https://example.org/models/another-spine.onnx", "0" * 64, fetch)
+    assert [p.name for p in path.parent.iterdir()] == ["some-spine.onnx"]  # nothing half-written is left
