@@ -53,6 +53,7 @@ log = logging.getLogger("rowform.hub")
 
 PAGE = Path(__file__).with_name("camera.html")
 BACK_PAGE = Path(__file__).with_name("back.html")
+HOME_PAGE = Path(__file__).with_name("home.html")  # the landing page: which view is this device?
 GIF_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.moment-\d{2}\.gif$")
 TLS_RETRY_S = 60.0
 VOICE_EVERY_S = 600.0  # Handy's log held 48 minutes when it was measured
@@ -1004,6 +1005,10 @@ class Hub:
                                   "back": self.back.status() if self.back is not None else None})
 
     # -- the after-row question about the back ----------------------------
+    async def home_page(self, request: web.Request) -> web.Response:
+        return web.Response(body=HOME_PAGE.read_bytes(), content_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+
     async def back_page(self, request: web.Request) -> web.Response:
         return web.Response(body=BACK_PAGE.read_bytes(), content_type="text/html",
                             headers={"Cache-Control": "no-store"})
@@ -1040,6 +1045,7 @@ class Hub:
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=MAX_POST_BYTES)
+        app.router.add_get("/", self.home_page)
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
         app.router.add_post("/link", self.link)

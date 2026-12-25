@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rowing cameras</title>
+<style>
+body{font:17px -apple-system,system-ui,sans-serif;margin:0;padding:28px 20px;background:#111;color:#eee}
+h1{font-size:22px;margin:0 0 6px}p{color:#aaa;margin:0 0 22px}
+a.v{display:block;padding:22px;margin:0 0 14px;border-radius:14px;background:#1e2a3a;color:#fff;text-decoration:none;font-size:21px}
+a.v small{display:block;color:#9ab;font-size:14px;margin-top:6px}
+a.o{color:#8bf}
+</style></head><body>
+<h1>Which view is this device?</h1>
+<p>Pick where this camera sits. The page opens and joins the hub.</p>
+<a class="v" href="/camera?view=side">Side<small id="s-side">the rower's side, square on</small></a>
+<a class="v" href="/camera?view=front45">Front 45<small id="s-front45">in front, about 45 degrees to the rower's right</small></a>
+<p><a class="o" href="/back">Back view and moments</a></p>
+<script>
+fetch('/api/status').then(r=>r.json()).then(s=>{for(const v of ['side','front45']){const x=(s.views||{})[v];if(!x)continue;
+const el=document.getElementById('s-'+v);el.textContent+=x.connected?' (a device is already on this view)':' (free)';}}).catch(()=>{});
+</script>
+</body></html>
