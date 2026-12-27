@@ -126,3 +126,18 @@ def test_a_later_back_reader_start_leaves_macos_no_new_compiled_spinepose(tmp_pa
     first = macos_kept(home)
     load(starting(model, home))
     assert first and macos_kept(home) == first
+
+
+def test_a_back_with_a_hidden_point_still_reads_but_one_with_a_half_hidden_does_not():
+    # The captain chose to "let a bend use partial points" after the back was read in only 16% of moments: a
+    # point or two of a half of the back lost to one camera must not hide the back, and an arc read through its
+    # remaining points is the same arc.
+    full = arc(TURN)
+    assert spine.back_bend_2d(full) == pytest.approx(TURN / 2)
+    # A hidden point between read ones is put on their line, which flattens a bowed back a little: more of them
+    # hidden, more so (4 degrees of 20 with three of seven gone).
+    for hidden, tolerance in ((["spine_01"], 1.0), (["spine_01", "spine_05"], 1.5), (["spine_02", "spine_03", "spine_05"], 5.0)):
+        got = {n: p for n, p in full.items() if n not in hidden}
+        assert spine.back_bend_2d(got) == pytest.approx(TURN / 2, abs=tolerance)
+    for hidden in (["spine_01", "spine_02", "spine_03"], ["spine_04", "spine_05", "neck"]):
+        assert spine.back_bend_2d({n: p for n, p in full.items() if n not in hidden}) is None

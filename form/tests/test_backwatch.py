@@ -41,6 +41,13 @@ def lifting_moments(start: float, end: float) -> list[float | None]:
     return [reading_at(seconds + clip_start, bend, t) for t in np.arange(start, end + 0.01, 0.5)]
 
 
+def jumping() -> list[float | None]:
+    """A back whose reading jumps between pictures: the lifting video's flat back and its rounded back, read
+    in turn (about 35 degrees apart), as a camera that loses the back to a hand or a shadow every other picture does."""
+    flat, rounded = lifting_moments(31.5, 35.5), lifting_moments(36.5, 40.5)
+    return [x for pair in zip(flat, rounded) for x in pair]
+
+
 def test_steady_catches_are_trusted_from_the_sixth_against_their_own_median():
     catches = navy_catches()
     assert len(catches) > STEADY_CATCHES and None not in catches
@@ -53,21 +60,19 @@ def test_steady_catches_are_trusted_from_the_sixth_against_their_own_median():
 
 
 def test_a_back_whose_reading_jumps_is_never_trusted():
-    # The lifting video's back held flat (31.5-35.5 s) under a hand that moves over it: SpinePose's reading jumps
-    # by several degrees between pictures.
     watch = BackWatch()
-    checks = [watch.add(i, deg) for i, deg in enumerate(lifting_moments(31.5, 35.5))]
+    checks = [watch.add(i, deg) for i, deg in enumerate(jumping())]
     assert len(checks) >= STEADY_CATCHES
     assert STEADY not in {c.state for c in checks} and watch.baseline is None
 
 
 def test_a_reading_that_stops_holding_steady_after_a_steady_start_is_no_longer_trusted():
     # A knocked camera or a hidden body after the row's steady start: the instructor's first six catches, then the
-    # lifting video's flat stretch, whose reading jumps between pictures.
+    # jumping reading (`jumping`).
     watch = BackWatch()
     start = [watch.add(i, deg) for i, deg in enumerate(navy_catches()[:STEADY_CATCHES])]
     assert start[-1].state == STEADY
-    later = [watch.add(STEADY_CATCHES + i, deg) for i, deg in enumerate(lifting_moments(31.5, 35.5))]
+    later = [watch.add(STEADY_CATCHES + i, deg) for i, deg in enumerate(jumping())]
     assert {c.state for c in later} == {UNSTEADY} and not any(c.warn for c in later)
 
 

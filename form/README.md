@@ -452,7 +452,12 @@ row form reread              # read kept rows again with the slow models (overni
     scores under 0.3 or whose two lines of sight miss by more than a placing may
     miss by at its median (15 px). The bend is the angle between straight lines through the lower
     four and the upper four of the back's seven points (pelvis to the base of
-    the neck), seen along the line between the hips and shoulders: + rounded,
+    the neck), seen along the line between the hips and shoulders. It is read
+    while at least two of each half's four points are, a hidden one between
+    two read ones put on their line (on the kept rows of Dec 22-23, 2026 that
+    read the back in 32% of moments, against 16% with all seven needed; the
+    catches' readings change more from one to the next, 6.6 degrees at the
+    median against 4.8): + rounded,
     - arched, 0 flat. An angle needs no scale, so the placing's own ruler, the
     rower's torso, serves. Until the cameras are placed there is no reading and
     no process: a picture from 45 degrees foreshortens the back. With the Navy

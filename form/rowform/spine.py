@@ -53,6 +53,7 @@ BODY_POINTS = {"nose": 0, "left_shoulder": 5, "right_shoulder": 6, "left_wrist":
                "right_hip": 12, "left_ankle": 15, "right_ankle": 16}
 POINTS = {**SPINE, **BODY_POINTS}
 POINT_NAMES = list(POINTS)
+MIN_PER_HALF = 2  # of each half's four points that must be read for a bend
 MIN_SCORE = 0.3  # SpinePose's own score; under it the point is a guess
 # How far square to the back's line a sign of the front must lie, as a share of its own length, to be read: the
 # feet of a body standing upright lie straight below the back, and say nothing about which way it faces.
@@ -119,10 +120,11 @@ def _direction(points: np.ndarray) -> np.ndarray:
 
 
 def bend(back: np.ndarray, front: np.ndarray) -> float:
-    """The back's bend in degrees from its seven points (7, 2) in its side plane, pelvis first, and the unit
-    direction (2,) the body's front faces: positive when the upper half's line turns toward the front of the
-    lower half's, which is a back bowed out behind."""
-    lower, upper = _direction(back[:4]), _direction(back[3:])
+    """The back's bend in degrees from its seven points (7, 2) in its side plane, pelvis first (NaN where one is
+    missing), and the unit direction (2,) the body's front faces: positive when the upper half's line turns toward
+    the front of the lower half's, which is a back bowed out behind."""
+    halves = [h[np.isfinite(h).all(axis=1)] for h in (back[:4], back[3:])]
+    lower, upper = _direction(halves[0]), _direction(halves[1])
     angle = math.degrees(math.acos(float(np.clip(lower @ upper, -1.0, 1.0))))
     return angle if (upper - lower) @ front >= 0 else -angle
 
@@ -159,18 +161,19 @@ def _front(chord: np.ndarray, points: dict[str, np.ndarray], across: np.ndarray 
 
 def back_bend_2d(points: dict[str, np.ndarray]) -> float | None:
     """The bend from one picture's points (name: (2,) pixels), for a camera square to the rower's side; None
-    where a point of the back is missing or nothing tells the front. From any other angle the picture shortens the
+    where too few points of the back are there or nothing tells the front. From any other angle the picture shortens the
     back's side plane and this is not its bend: back_bend_3d reads two such cameras."""
     back = _back(points)
     if back is None:
         return None
-    front = _front(back[-1] - back[0], points)
+    seen = back[np.isfinite(back).all(axis=1)]
+    front = _front(seen[-1] - seen[0], points)
     return None if front is None else bend(back, front)
 
 
 def back_bend_3d(points: dict[str, np.ndarray]) -> float | None:
     """The bend from triangulated points (name: (3,), any unit, any orientation): the back's points are laid
-    in the plane square to the hips' (and shoulders') left-to-right line. None where a point of the back, both
+    in the plane square to the hips' (and shoulders') left-to-right line. None where too few points of the back, both
     hip-to-hip and shoulder-to-shoulder lines, or anything telling the front is missing."""
     back = _back(points)
     across = [points[f"left_{j}"] - points[f"right_{j}"] for j in ("hip", "shoulder")
@@ -180,21 +183,37 @@ def back_bend_3d(points: dict[str, np.ndarray]) -> float | None:
         return None
     lr = sum(across)
     lr = lr / np.linalg.norm(lr)
-    flat = back - np.outer(back @ lr, lr)  # the back in its side plane, still in 3D
-    chord = flat[-1] - flat[0]
+    flat = back - np.outer(back @ lr, lr)  # the back in its side plane, still in 3D (NaN where a point is missing)
+    seen = flat[np.isfinite(flat).all(axis=1)]
+    chord = seen[-1] - seen[0]
     if not np.any(chord):
         return None
     front = _front(chord, points, lr)
     if front is None:
         return None
     up = chord / np.linalg.norm(chord)
-    plane = np.stack([(flat - flat[0]) @ up, (flat - flat[0]) @ front], axis=1)
+    plane = np.stack([(flat - seen[0]) @ up, (flat - seen[0]) @ front], axis=1)
     return bend(plane, np.array([0.0, 1.0]))
 
 
 def _back(points: dict[str, np.ndarray]) -> np.ndarray | None:
-    """The back's seven points (7, D), pelvis first, or None where one is missing."""
-    if not all(n in points for n in BACK):
+    """The back's seven points (7, D), pelvis first, NaN beyond the lowest and highest one read; None unless at least half of each
+    half's four points (the thoracolumbar junction belongs to both) are there, so one hidden point does not hide the
+    back. On the captain's kept rows (two cameras, through the rig) it read the back in 32% of moments against 16%
+    with all seven needed, and 980 catches against 562, though a catch's reading then changes more from one catch
+    to the next (median 6.6 degrees against 4.8)."""
+    dims = next((np.shape(p) for p in points.values()), None)
+    if dims is None:
         return None
-    back = np.array([points[n] for n in BACK], dtype=float)
-    return back if np.all(np.isfinite(back)) and np.any(back[-1] - back[0]) else None
+    back = np.array([points.get(n, np.full(dims, np.nan)) for n in BACK], dtype=float)
+    there = np.isfinite(back).all(axis=1)
+    back[~there] = np.nan
+    if there[:4].sum() < MIN_PER_HALF or there[3:].sum() < MIN_PER_HALF:
+        return None
+    # A point hidden between two read ones is put on the line between them, so the halves' lines run through the
+    # same stretch of back whichever points were read; leaving it out turns a bowed back's line toward its chord.
+    first, last = np.flatnonzero(there)[[0, -1]]
+    index = np.arange(first, last + 1)
+    for d in range(back.shape[1]):
+        back[first:last + 1, d] = np.interp(index, np.flatnonzero(there), back[there, d])
+    return back if np.any(back[last] - back[first]) else None
