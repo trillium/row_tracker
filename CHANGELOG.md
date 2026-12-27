@@ -1,5 +1,13 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — a square side camera no longer hides which laptop to move
+
+Files: form/README.md, form/rowform/hub/server.py, form/tests/test_hub_placing.py, CHANGELOG.md
+
+When the two laptops stand where their views cannot be read together, the camera pages say which way to move one. With
+the side camera square to the rower they said nothing, because its own picture is still judged there, while Left-right
+timing and Level hands went without a verdict. They now say it then too, and take it back once a laptop has moved.
+
 ## 2026-12-24 — the two laptops can stand anywhere
 
 Files: form/README.md, form/rowform/tri/calibrate.py, form/rowform/tri/judge.py, form/rowform/join/front.py,

@@ -405,8 +405,10 @@ class Hub:
             if live is not self.live:  # the row ended while it was worked out
                 continue
             live.use(rig, placed=True)
-            found_at, found_for = time.monotonic(), live
+            found_at, found_for, said = time.monotonic(), live, self.rig_message()
             self.place_error = self.place_advice = None
+            if self.rig_message() != said:
+                await self._broadcast(self.rig_message())
             log.info("cameras placed: side %.0f deg, front-left %.0f deg from square; a joint misses by %.0f px",
                      rig.facing_deg("side"), rig.facing_deg("front45"), rig.miss_px)
             self._new_room = {}  # the next picture of each camera shows the room this rig belongs to
@@ -954,14 +956,17 @@ class Hub:
             log.warning("%s sent a bad message: %s", client.view, exc)
 
     def rig_message(self) -> dict:
-        """What a page says about whose view is judged: nothing while the side camera stands square, as it always
-        did; otherwise that both are read together, that where they stand is still being worked out, or what to move
-        where they stand so that their two views cannot be read together."""
-        source = self.live.source if self.gate.on else None
+        """What a page says about whose view is judged: which laptop to move where their two views cannot be read
+        together, also while the side camera stands square, as the left-right checks need both; otherwise nothing while
+        it does, that both are read together, or that where they stand is still being worked out."""
+        if not self.gate.on:
+            return {"type": "rig", "ready": True, "text": ""}
+        if self.place_advice:
+            return {"type": "rig", "ready": False, "text": self.place_advice}
+        source = self.live.source
         return {"type": "rig", "ready": source != UNREAD, "text": {
             BOTH_CAMERAS: "Your side view is worked out from both laptops together.",
-            UNREAD: self.place_advice or "Working out where the laptops stand: keep rowing, about half a minute."
-        }.get(source, "")}
+            UNREAD: "Working out where the laptops stand: keep rowing, about half a minute."}.get(source, "")}
 
     async def status(self, request: web.Request) -> web.Response:
         now = time.monotonic()
