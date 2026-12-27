@@ -98,6 +98,15 @@ async def told(ws, seconds):
                 return msg
 
 
+async def told_ready(ws, seconds):
+    """What a page shows once its view is judged again, however often it is told before that it is not."""
+    async with asyncio.timeout(seconds):
+        while True:
+            msg = json.loads((await ws.receive()).data)
+            if msg["type"] == "rig" and msg["ready"]:
+                return msg["text"]
+
+
 async def test_rowing_alone_places_the_laptops_and_the_page_says_so(rowing, room, tmp_path):
     client, hub = rowing
     rowed(hub, 12.0)  # too few strokes to tell yet
@@ -126,15 +135,13 @@ async def test_a_page_says_what_to_move_where_the_two_views_cannot_be_read_toget
     monkeypatch.setitem(tracks, "front45", film(body, front, "front45", 2.5, seed=2))
     client, hub = rowing
     pages = await begin(client, hub, {"side": room, "front45": room})
-    while (said := await told(pages["side"], 40.0))["text"] == UNREADY:
-        pass
+    async with asyncio.timeout(40.0):
+        while (said := await told(pages["side"], 40.0))["text"] == UNREADY:
+            pass
     assert said["ready"] is False and move in said["text"]
     # One is moved to where they work: the page takes it back.
     monkeypatch.setitem(tracks, "front45", film(body, FRONT_LEFT, "front45", 2.5, seed=2))
-    while move in said["text"]:
-        said = json.loads((await pages["side"].receive(timeout=40.0)).data)
-        said = said if said["type"] == "rig" else {"text": move}
-    assert said == {"type": "rig", "ready": True, "text": READY if side is FRONT_RIGHT else ""}
+    assert await told_ready(pages["side"], 40.0) == (READY if side is FRONT_RIGHT else "")
 
 
 @pytest.mark.parametrize("front_moved_px, used", [(0, True), (30, False)])

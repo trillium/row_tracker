@@ -756,7 +756,8 @@ replaces a session joined from that stretch alone.
 The laptops can stand wherever the rower wants them: in front, beside or behind, on the floor or on a table, near or
 far, and with the two sides swapped. There is no setting for it. Two spots cannot work together, whatever the distance:
 two that see the rower from nearly the same side (under 35 degrees apart) and two that face each other (over about 160).
-The camera pages then say which way to move one of them.
+The camera pages then say which way to move one of them, also while the side camera stands square: its own picture is
+still judged then, but the checks that need both views are not.
 
 A picture not taken from square is foreshortened: read as a side view it puts the torso 10 degrees and more off. So the
 hub works out where the two cameras stand and builds the picture a camera square to
