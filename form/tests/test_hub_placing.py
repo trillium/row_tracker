@@ -19,7 +19,7 @@ from rowform.hub.server import Hub
 from rowform.tri import viewcheck
 from rowform.tri.calibrate import RIG_FILE, Rig
 from test_hub_server import FakeProc, FakeRecording, page_now, sync_clock, until
-from tririg import FRONT_LEFT, FRONT_RIGHT, Laptop, film, rower, true_rig
+from tririg import FRONT_LEFT, FRONT_RIGHT, SQUARE, Laptop, film, rower, true_rig
 
 UNREADY = "Working out where the laptops stand: keep rowing, about half a minute."
 READY = "Your side view is worked out from both laptops together."
@@ -115,14 +115,26 @@ async def test_rowing_alone_places_the_laptops_and_the_page_says_so(rowing, room
     assert set(viewcheck.load_references(tmp_path / viewcheck.REFERENCE_FILE)) == {"side", "front45"}
 
 
-async def test_a_page_says_what_to_move_where_the_two_views_cannot_be_read_together(rowing, tracks, body, room, monkeypatch):
+@pytest.mark.parametrize("side, front, move", [
+    (FRONT_RIGHT, Laptop(-65.0), "move one of them farther round"),
+    (SQUARE, Laptop(180.0), "move one of them a foot or two to the side"),  # its own picture is judged all the same
+], ids=["same side", "face to face"])
+async def test_a_page_says_what_to_move_where_the_two_views_cannot_be_read_together(
+        rowing, tracks, body, room, monkeypatch, side, front, move):
     # The rower, 2026-12-24: the laptops may stand wherever they want, so a pair of spots that cannot work must say so.
-    monkeypatch.setitem(tracks, "front45", film(body, Laptop(-65.0), "front45", 2.5, seed=2))
+    monkeypatch.setitem(tracks, "side", film(body, side, "side", 2.5))
+    monkeypatch.setitem(tracks, "front45", film(body, front, "front45", 2.5, seed=2))
     client, hub = rowing
     pages = await begin(client, hub, {"side": room, "front45": room})
-    assert (await told(pages["side"], 10.0))["text"] == UNREADY
-    move = await told(pages["side"], 40.0)
-    assert move["ready"] is False and "move one of them farther round" in move["text"]
+    while (said := await told(pages["side"], 40.0))["text"] == UNREADY:
+        pass
+    assert said["ready"] is False and move in said["text"]
+    # One is moved to where they work: the page takes it back.
+    monkeypatch.setitem(tracks, "front45", film(body, FRONT_LEFT, "front45", 2.5, seed=2))
+    while move in said["text"]:
+        said = json.loads((await pages["side"].receive(timeout=40.0)).data)
+        said = said if said["type"] == "rig" else {"text": move}
+    assert said == {"type": "rig", "ready": True, "text": READY if side is FRONT_RIGHT else ""}
 
 
 @pytest.mark.parametrize("front_moved_px, used", [(0, True), (30, False)])
