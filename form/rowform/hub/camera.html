@@ -151,6 +151,7 @@ class PostLink {
     this.timer = setTimeout(() => this.post('&open=1'), 0);
   }
   send(data) {
+    if (this.readyState === 3) return;  // closed: a post now would come back refused and close it a second time
     const text = typeof data === 'string', bytes = text ? utf8.encode(data) : data, head = new DataView(new ArrayBuffer(5));
     head.setUint8(0, text ? 0 : 1); head.setUint32(1, bytes.byteLength, true);
     this.out.push(head, bytes); this.bufferedAmount += 5 + bytes.byteLength;
@@ -173,7 +174,10 @@ class PostLink {
     if (answer.closed !== null) this.end(answer.closed);
     else if (!this.posting) this.timer = setTimeout(() => this.post(), this.hurry ? 0 : capturing ? POST_FILMING_MS : POST_IDLE_MS);
   }
-  end(reason) { this.readyState = 3; clearTimeout(this.timer); this.onclose({ reason }); }
+  end(reason) {
+    if (this.readyState === 3) return;  // once: a post still in flight when the hub closed the link fails after it
+    this.readyState = 3; clearTimeout(this.timer); this.onclose({ reason });
+  }
 }
 
 // Every attempt names this page and its number, so the hub can tell a late one this page gave up on from another page.
@@ -192,18 +196,22 @@ function connect(overRequests = false) {
     connect(true);
   }, OPEN_MS);
   ws.binaryType = 'arraybuffer';
+  // Only the newest attempt speaks for the page. An older one that still opens, answers or closes would otherwise send
+  // on the newest before it is open, or start one more chain of attempts, and two chains take the place from each other.
   ws.onopen = () => {
+    if (link !== ws) return;
     retryMs = RETRY_MS;
     if (reloadFrom !== null) reloadFrom = performance.now();
     say({ type: 'link', up: true });
     for (let i = 0; i < 6; i++) setTimeout(ping, i * 250);
-    ws.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', ...size }));
+    link.send(JSON.stringify({ type: 'hello', codec: codec || 'pending', ...size }));
     declarePose();
   };
   ws.onmessage = (e) => {
+    if (link !== ws) return;
     const m = JSON.parse(e.data);
     if (m.type === 'pong') {
-      ws.send(JSON.stringify({ type: 'sample', c0: m.c0, s: m.s, c1: epoch() }));
+      link.send(JSON.stringify({ type: 'sample', c0: m.c0, s: m.s, c1: epoch() }));
       say({ type: 'rtt', rtt: epoch() - m.c0 });
     } else if (m.type === 'clock') {
       clockReady = true;
@@ -221,6 +229,7 @@ function connect(overRequests = false) {
     } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'rig' || m.type === 'pictures') say(m);
   };
   ws.onclose = (e) => {
+    if (link !== ws) return;
     const full = /places are taken/.test(e.reason || '');
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || ''), full });
     // The camera and encoder keep running and their frames are held. The first held one is a keyframe, so

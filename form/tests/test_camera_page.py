@@ -162,6 +162,47 @@ later(() => vm.runInContext('for (let i = 0; i < 30; i++) send(epoch(), pack(KEY
 """
 
 
+# The page's worker as a third laptop, in a browser with no WebSocket to give: the hub refuses it while two other laptops
+# hold both places, until one closes at 12 s. Prints when each link opened and which the hub let join.
+THIRD = r"""
+const vm = require('vm');
+const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+let now = 0;
+const jobs = [], out = { opened: [], joined: [] };
+const later = (f, ms, every) => { const job = { at: now + (ms || 0), f, every }; jobs.push(job); return job; };
+class WebSocket { constructor() { this.readyState = 0; } close() { this.readyState = 3; } }
+const refused = new Set();
+async function fetch(url) {
+  const attempt = url.match(/attempt=(\d+)/)[1], messages = [];
+  if (url.includes('open=1')) {
+    out.opened.push(now);
+    if (now < 12000) { refused.add(attempt); return { ok: true, json: async () => ({ messages: [], closed: 'both camera places are taken' }) }; }
+    out.joined.push(now);
+    messages.push({ type: 'capture', on: false });
+  } else if (refused.has(attempt)) return { ok: false, status: 410 };  // as the hub answers a link it closed
+  return { ok: true, json: async () => ({ messages: messages.map((m) => JSON.stringify(m)), closed: null }) };
+}
+const worker = vm.createContext({
+  WebSocket, fetch, Blob, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, postMessage() {},
+  AbortSignal: { timeout: () => undefined }, clearTimeout: (job) => { if (job && jobs.includes(job)) jobs.splice(jobs.indexOf(job), 1); },
+  setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+});
+vm.runInContext(script, worker);
+worker.onmessage({ data: { type: 'init', url: 'wss://hub/ws?device=laptop-z', origin: 0, place: '' } });
+(async () => {
+  while (now < 30000) {
+    jobs.sort((a, b) => a.at - b.at);
+    const job = jobs.shift();
+    now = job.at;
+    if (job.every) later(job.f, job.every, job.every);
+    job.f();
+    for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
 def run(program, tag, **given):
     html = server.PAGE.read_text().replace("__HUB_MODEL__", "rtmpose-m")
     given["script"] = html.split(tag, 1)[1].split("</script>", 1)[0]
@@ -220,3 +261,12 @@ def test_the_other_cameras_page_names_a_black_picture_until_it_comes_back():
     assert run(LINES, "\n<script>\n", view="front45", messages=told) == [
         "The right-hand camera's picture is black: open that laptop's lid or uncover its camera.", ""]
     assert run(LINES, "\n<script>\n", view="side", messages=told[:1]) == [""]
+
+
+def test_a_third_laptop_waits_with_one_link_and_joins_with_one_when_a_place_frees():
+    """A bug this change fixed before it shipped: a link the hub closed still sent the page's first words, came back
+    refused and closed a second time, which started a second chain of attempts. Two chains then took the place from
+    each other every quarter second once it was free."""
+    seen = run(THIRD, '<script id="worker-source" type="text/js-worker">')
+    assert seen["opened"] == [3000, 11000, 19000]  # each attempt waits 3 s for a WebSocket, then 5 s after a refusal
+    assert seen["joined"] == [19000]
