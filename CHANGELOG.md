@@ -1,5 +1,17 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — the home page counts only this year's rows
+
+Files: src/lib/countRows.ts (was src/lib/countLines.ts), src/components/RowingStats.tsx, src/app/opengraph-image.tsx,
+src/__tests__/countRows.test.ts, CHANGELOG.md
+
+The home page and its link preview counted every line of `rows.txt` as this year's rows: all of 2025, the undated `??`
+lines and one more for the file's last line break. On Dec 27, 2026 they showed 728 rows and 367 ahead. They now count
+only the lines whose timestamp starts with this year, the same count as `row.sh` (361 rows on day 361 that morning,
+even), so the ahead or behind line agrees with the Slack post. The year is read from each timestamp's text, so a late
+Dec 31 row stays in its own year on a build machine running in UTC. Undated `??` lines belong to no year, as in
+`row.sh`.
+
 ## 2026-12-27 — a yearly rowing recap
 
 Files: src/app/wrapped/, src/components/wrapped/, src/lib/wrapped/, src/__tests__/, package.json, AGENTS.md, CHANGELOG.md

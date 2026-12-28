@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { countLines } from "../lib/countLines";
+import { countRowsInYear, readRowsFile } from "../lib/countRows";
 import {
   getTimezone,
   getCurrentDateInTimezone,
@@ -19,7 +19,7 @@ export const contentType = "image/png";
 export default async function Image() {
   const timezone = await getTimezone();
   const today = await getCurrentDateInTimezone(timezone);
-  const rows = await countLines();
+  const rows = countRowsInYear(await readRowsFile(), today.getFullYear());
   const daysPassedThisYear = getDaysPassedThisYear(today);
   const rowBoolean = daysPassedThisYear - rows <= 0;
 
