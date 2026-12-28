@@ -20,6 +20,8 @@
   #rig { margin: 6px 0; font-size: 14px; color: #bbb; }
   #rig.due { color: #ffd54f; }
   #rig:empty { display: none; }
+  #pictures { margin: 6px 0; font-size: 17px; color: #ffd54f; }
+  #pictures:empty { display: none; }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; font: 13px ui-monospace, monospace; color: #bbb; }
 </style>
 </head>
@@ -29,6 +31,7 @@
   <div id="state" class="off">Connecting to the camera hub…</div>
   <a id="back" href="/back" hidden></a>
   <div id="rig" role="status" aria-live="polite"></div>
+  <div id="pictures" role="status" aria-live="polite"></div>
   <div id="stage"><video id="preview" muted playsinline></video><canvas id="overlay"></canvas><div id="hint" role="status" hidden></div></div>
   <dl>
     <dt>clock</dt><dd id="clock">-</dd>
@@ -208,7 +211,7 @@ function connect(overRequests = false) {
     } else if (m.type === 'pose') {
       if (typeof m.t === 'number') noteDrawn('hub', epoch() - m.t);
       say(m);
-    } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'rig') say(m);
+    } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'rig' || m.type === 'pictures') say(m);
   };
   ws.onclose = (e) => {
     say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
@@ -474,7 +477,7 @@ async function cameraOn() {
 function cameraOff() {
   if (!stream) return;
   stream.getTracks().forEach((t) => t.stop()); stream = null; $('preview').srcObject = null; pose = null; draw();
-  showHint(null); showPosture(null);
+  showHint(null); showPosture(null); showPictures([]);
 }
 // The hub names the one change to this camera that would help its checks most, steady over a stroke (rowform.framing).
 function showHint(text) { $('hint').hidden = !text; $('hint').textContent = text || ''; }
@@ -482,6 +485,13 @@ function showHint(text) { $('hint').hidden = !text; $('hint').textContent = text
 function showPosture(p) {
   $('posture').textContent = p && p.hinge != null
     ? `${Math.abs(Math.round(p.hinge))}° ${p.hinge >= 0 ? 'forward' : 'back'}` : '-';
+}
+// Another camera whose picture is black (rowform.framing.black). Its own page shows it as its hint, but a laptop with its
+// lid shut shows nobody that page.
+const VIEW_NAMES = { side: 'right-hand', front45: 'front-left' };
+function showPictures(black) {
+  $('pictures').textContent = black.filter((v) => v !== view)
+    .map((v) => `The ${VIEW_NAMES[v] || v} camera's picture is black: open that laptop's lid or uncover its camera.`).join(' ');
 }
 // Whose view is judged, once the side camera no longer stands square; nothing to do about it either way.
 function showRig(m) { $('rig').textContent = m.text; $('rig').className = m.ready ? '' : 'due'; }
@@ -529,6 +539,7 @@ worker.onmessage = (e) => {
     $('back').textContent = `Back check: ${m.waiting} moment${m.waiting === 1 ? '' : 's'} from your row to look at`;
   }
   else if (m.type === 'rig') showRig(m);
+  else if (m.type === 'pictures') showPictures(m.black || []);
   else if (m.type === 'codec') $('codec').textContent = `${m.codec} ${m.width}x${m.height}`;
   else if (m.type === 'rtt') $('clock').textContent = `round trip ${m.rtt.toFixed(1)} ms`;
   else if (m.type === 'sent') {

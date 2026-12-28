@@ -15,6 +15,14 @@ from rowform.track import read_csv
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
+# The side camera's picture through three rows of Dec 25-27, 2026 that filmed a shut laptop lid, as measured in each
+# row's kept video from 2 s to 50 minutes in: blue 0, green 7, red 0 nearly everywhere, the brightest pixels at
+# (3, 9, 2). Before the camera's first picture of a row, the camera relay on that laptop sends black ones: all 0.
+SHUT_LID = np.zeros((720, 1280, 3), np.uint8)
+SHUT_LID[..., 1] = 7
+SHUT_LID[::40, ::40] = (3, 9, 2)
+RELAY_START = np.zeros((720, 1280, 3), np.uint8)
+
 
 @pytest.fixture
 def scored():

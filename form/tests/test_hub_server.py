@@ -704,6 +704,49 @@ async def test_the_hubs_own_pose_goes_to_the_bridge_with_its_picture_size(client
     await bridge.close()
 
 
+async def test_a_black_picture_is_named_on_the_other_page_up_the_bridge_feed_and_in_status(client, hub, monkeypatch):
+    """On three rows of Dec 25-27, 2026 the side laptop filmed with its lid shut, which shows nobody its own page,
+    and /strokes took the empty figure for an empty room. Once the side camera's hint says its picture is black, the
+    other camera's page is told, a page that opens later too, the side pose up the bridge feed says so, and so does
+    /api/status, until the picture comes back or the cameras go off."""
+    monkeypatch.setattr(server, "POSE_OUT_HZ", 1e6)  # each pose below goes up the bridge feed
+    bridge, watcher, got = await watched_bridge(hub)
+    side = await client.ws_connect("/ws?view=side")
+    await side.receive()
+    await side.send_str(json.dumps({"type": "hello", "codec": "h264", "width": 1280, "height": 720}))
+    await sync_clock(side)
+    front = await client.ws_connect("/ws?view=front45")
+    await send_frame(side, page_now())
+    await until(lambda: FakeRecording.made and FakeRecording.made[0].fed)
+    (rec,) = FakeRecording.made
+    shut = {"hint": framing.BLACK, "posture": None}
+
+    async def views_black():
+        return {v: s["black"] for v, s in (await (await client.get("/api/status")).json())["views"].items()}
+
+    rec.on_pose(None, rec.fed[0].capture_ms, shut)
+    assert (await next_of(front, "pictures"))["black"] == ["side"]
+    await until(lambda: got)
+    assert got[0] == {"type": "pose", "view": "side", "w": 1280, "h": 720, "pts": None, "picture": "black",
+                      "posture": {"hinge": None, "back": None}}
+    assert await views_black() == {"side": True, "front45": False}
+    later = await client.ws_connect("/ws?view=front45")
+    assert (await next_of(later, "pictures"))["black"] == ["side"]
+    rec.on_pose(navy_pose(40), rec.fed[0].capture_ms, {"hint": None, "posture": None})  # the lid opened
+    assert (await next_of(later, "pictures"))["black"] == []
+    await until(lambda: len(got) > 1)
+    assert "picture" not in got[-1] and got[-1]["pts"] == navy_pose(40)
+    assert await views_black() == {"side": False, "front45": False}
+    rec.on_pose(None, rec.fed[0].capture_ms, shut)
+    assert (await next_of(later, "pictures"))["black"] == ["side"]
+    await hub.on_gate(False)
+    assert (await next_of(later, "pictures"))["black"] == []
+    for ws in (side, front, later):
+        await ws.close()
+    await watcher.stop()
+    await bridge.close()
+
+
 async def test_a_pose_the_page_read_itself_goes_to_the_bridge(client, hub, front_page_reads_itself):
     """The same for a page whose own browser reads the pose: the hub sends the bridge the model's
     joints of the landmarks the page sent, as shares of the page's picture, with its size."""

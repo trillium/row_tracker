@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import head, moments
-from ..framing import Framing, shoulder_share
+from ..framing import Framing, black, shoulder_share
 from ..headtilt import frame_tilt
 from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
@@ -281,7 +281,7 @@ def live_worker(inq, outq, t0_ms: float, model: str) -> None:
                 stats.detected += lm is not None
                 stats.height, stats.width = image.shape[:2]
                 stats.lag_ms.append(time.time() * 1000.0 - when)
-                outq.put(("lm", when, image.shape[:2], lm))
+                outq.put(("lm", when, image.shape[:2], lm, black(image)))
             if stats.due() or stop:
                 outq.put(("stats", stats.report()))
 
@@ -353,14 +353,15 @@ class Recording:
         self._need_key = True
 
     def add_pose(self, capture_ms: float, shape: tuple, landmarks: np.ndarray | None, source: str = "browser",
-                 now_ms: float | None = None) -> None:
-        """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time."""
+                 now_ms: float | None = None, dark: bool = False) -> None:
+        """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time. `dark`:
+        the hub's model found the picture black (rowform.framing.black); a page's browser sends no picture to tell."""
         self._sink.add(capture_ms, shape, landmarks)
         self._sources.add(source)
         tilt = frame_tilt(landmarks)
         if math.isfinite(tilt):
             self.head_frames.append((capture_ms / 1000.0, tilt))
-        look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape)}
+        look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape, dark)}
         if self.view == "side":
             if landmarks is not None:
                 self._near[near_side(landmarks)] += 1
@@ -391,8 +392,8 @@ class Recording:
             except queue.Empty:
                 break
             if msg[0] == "lm":
-                _, when, shape, lm = msg
-                self.add_pose(when, shape, lm, source="hub")
+                _, when, shape, lm, dark = msg
+                self.add_pose(when, shape, lm, source="hub", dark=dark)
                 newest = msg
             elif msg[0] == "stats":
                 self.live_stats = msg[1]
@@ -400,7 +401,7 @@ class Recording:
                 self.live_error = msg[1]
                 log.error("%s live pose failed: %s", self.view, msg[1])
         if newest is not None and forward and self.on_pose:
-            _, when, shape, lm = newest
+            _, when, shape, lm, _ = newest
             self.on_pose(preview_pose(lm, shape), when, self.look)
 
     def suspend(self) -> None:

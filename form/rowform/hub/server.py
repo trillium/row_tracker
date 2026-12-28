@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from .. import moments
+from .. import framing, moments
 from ..headtilt import RowHead, with_head
 from ..join.live import LiveJoin
 from ..join.pm5 import PM5Stroke
@@ -149,6 +149,7 @@ class Hub:
         # bridge feed, whose /strokes page draws the poses as stick figures.
         self.pose_out: Callable[[str, dict], object] | None = None
         self._pose_out_at: dict[str, float] = {}
+        self.black_views: set[str] = set()  # the views whose picture is black now (Recording.black)
         self._rescore_queue: asyncio.Queue[Path | JoinJob] = asyncio.Queue()
         self._export_queue: asyncio.Queue[Path] = asyncio.Queue()
         self._keep_queue: asyncio.Queue[Path] = asyncio.Queue()
@@ -311,6 +312,9 @@ class Hub:
         # opens the next row's log, which this row must not clear.
         stroke_log, self._stroke_log = self._stroke_log, None
         back, self.back = self.back, None
+        if self.black_views:  # the cameras are off, so no page should still say a picture is black
+            self.black_views = set()
+            await self._broadcast(self.pictures_message())
         # The row's last recordings, once those of the minute after it are written too.
         self._voice_due = self._voice_soon = time.monotonic() + VOICE_AFTER_S
         if stroke_log is not None:
@@ -736,6 +740,8 @@ class Hub:
             target = self.clients.get(view)
             if target is None or not target.clock.ready or self.pose_source(target) != "hub":
                 return
+            # Before the pose goes up the bridge feed, so the first pose after the picture turns black already says so.
+            loop.call_soon_threadsafe(self._note_picture, view, look)
             # t: the frame's stamp back on the page's clock, so the page can time this pose itself.
             # lag_ms: from that stamp to now, both on the hub's clock.
             message = {"type": "pose", "pts": pose, "t": round(when_ms - target.clock.offset_ms, 1),
@@ -777,15 +783,36 @@ class Hub:
             self.head.note(t, tilt)
         self._head_at[view] = len(frames)
 
+    def _note_picture(self, view: str, look: dict | None) -> None:
+        """Tells every page and the log when a camera's picture turns black or comes back. The camera's own page
+        shows it as its hint, but a laptop with its lid shut shows nobody that page, so the other camera's page
+        names it too, and so does /strokes through the pose message (_to_bridge)."""
+        black = bool(look) and look.get("hint") == framing.BLACK
+        if black == (view in self.black_views):
+            return
+        if black:
+            self.black_views.add(view)
+            log.warning("%s camera: its picture is black, so its laptop's lid is closed or its camera covered", view)
+        else:
+            self.black_views.discard(view)
+            log.info("%s camera: its picture is no longer black", view)
+        asyncio.ensure_future(self._broadcast(self.pictures_message()))
+
+    def pictures_message(self) -> dict:
+        return {"type": "pictures", "black": sorted(self.black_views)}
+
     def _to_bridge(self, view: str, pts: dict | None, width: int, height: int, look: dict | None = None) -> None:
         """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
         The points are shares of the picture's width and height, so a drawing needs the picture's size
-        to keep the body's proportions. The side view's also carries its posture (Recording.look)."""
+        to keep the body's proportions. The side view's also carries its posture (Recording.look), and a view
+        whose picture is black says so."""
         now = time.monotonic()
         if self.pose_out is None or width <= 0 or height <= 0 or now - self._pose_out_at.get(view, -1e9) < 1 / POSE_OUT_HZ:
             return
         self._pose_out_at[view] = now
         message = {"type": "pose", "view": view, "w": width, "h": height, "pts": pts}
+        if view in self.black_views:
+            message["picture"] = "black"
         if look and "posture" in look:
             # A side camera turned from square sends no hinge (Recording.look), but the back is read from both.
             message["posture"] = {**(look["posture"] or {"hinge": None}),
@@ -890,6 +917,8 @@ class Hub:
         waiting = self.moments_message()
         if waiting["waiting"]:  # a new page shows no back-check link until told to
             await ws.send_json(waiting)
+        if self.black_views:  # nor a black camera
+            await ws.send_json(self.pictures_message())
         await ws.send_json(self.rig_message())
         return client
 
@@ -1019,6 +1048,7 @@ class Hub:
                 "frame_bytes": _median(c.frame_bytes) if c else None,
                 "transit_ms": _median(c.transit_ms) if c else None,
                 "recording": rec is not None,
+                "black": view in self.black_views,  # its picture is black: its laptop's lid is closed or its camera covered
                 "frames": rec.frames if rec else 0,
                 "dropped_by_live_model": rec.dropped if rec else 0,
                 "live_error": rec.live_error if rec else None,

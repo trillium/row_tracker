@@ -30,6 +30,8 @@ from rowform.hub.spool import read_meta
 from rowform.hub.video import FrameDecoder
 from rowform.track import JOINT_NAMES, read_csv
 
+from conftest import FIXTURES, SHUT_LID
+
 T0_MS = 1_800_000_000_000.0
 FPS = 30
 W, H = 640, 360
@@ -142,6 +144,31 @@ def test_the_live_model_runs_on_the_newest_picture_of_a_backlog(stream):
     assert [m[1] for m in said if m[0] == "lm"] == [T0_MS + 59 * 1000 / FPS]  # one model run, on the last picture
     (stats,) = [m[1] for m in said if m[0] == "stats"]
     assert stats["received"] == 60 and stats["skipped"] == 59 and stats["model_fps"] > 0
+
+
+def test_each_picture_the_hubs_model_reads_says_whether_it_was_black(tmp_path):
+    """On three rows of Dec 25-27, 2026 a side laptop filming with its lid shut sent black pictures all through, and
+    the hub took them for an empty room. Each reading of the hub's live model now says whether its picture was black,
+    and the recording's hint says so once a second of them was."""
+    import cv2
+
+    lit = cv2.imread(str(FIXTURES / "navy-finish.jpg"))
+    said = {}
+    for name, image in (("shut lid", SHUT_LID), ("lit", lit)):
+        inq, outq = queue.Queue(), queue.Queue()
+        for i, (kind, payload) in enumerate(encode(15, lambda i: image)):
+            inq.put(("frame", kind, T0_MS + i * 1000 / FPS, time.time() * 1000.0, payload))
+        inq.put(("stop",))
+        live_worker(inq, outq, T0_MS, "full")
+        said[name] = [m for m in (outq.get() for _ in range(outq.qsize())) if m[0] == "lm"]
+    (_, when, shape, lm, dark), = said["shut lid"]
+    assert dark is True and lm is None
+    assert said["lit"][0][4] is False
+    rec = Recording("side", T0_MS, tmp_path, model="full")
+    for i in range(40):  # 1.3 s of the shut lid's readings
+        rec.add_pose(when + i * 1000 / FPS, shape, lm, source="hub", dark=dark)
+    assert rec.look["hint"] == framing.BLACK
+    assert rec.finish(timeout=10)
 
 
 def test_the_side_view_is_read_by_rtmpose_live_and_after_the_row(tmp_path):

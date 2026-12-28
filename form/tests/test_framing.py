@@ -9,7 +9,7 @@ from rowform import framing
 from rowform.framing import STROKE_S, Framing
 from rowform.track import read_csv
 
-from conftest import FIXTURES
+from conftest import FIXTURES, RELAY_START, SHUT_LID
 
 
 def pictures(name: str):
@@ -77,3 +77,36 @@ def test_a_hint_waits_a_second_to_show_and_clears_within_a_strokes_time():
     cleared = next(t for t, h in shown if t > first and h is None)
     assert first == pytest.approx(1.0, abs=0.1)
     assert 0 < cleared - switch < STROKE_S
+
+
+def test_a_shut_lid_is_a_black_picture_and_a_dim_room_is_not():
+    # The rows of Dec 25-27, 2026 read as an empty room, and 1,710 strokes lost their side view. The Navy still is a
+    # lit gym; at a sixth of its light, a dimmer room than any row the cameras have filmed, it still shows something.
+    import cv2
+
+    lit = cv2.imread(str(FIXTURES / "navy-finish.jpg"))
+    assert framing.black(SHUT_LID) and framing.black(RELAY_START)
+    assert not framing.black(lit) and not framing.black(lit // 6)
+
+
+def test_a_black_picture_asks_to_open_the_lid_rather_than_saying_no_one_is_there():
+    assert framing.hint("side", None, SHUT_LID.shape, dark=True) == framing.BLACK
+    assert framing.hint("side", None, SHUT_LID.shape) == framing.NOBODY
+
+
+def test_a_black_picture_shows_after_a_second_and_clears_once_the_rower_is_seen():
+    # The relay's black start-up lasts under half a second on every kept row, so it never shows. A row that films the
+    # shut lid says so a second in; opened, the lid's hint goes within a stroke's time, once the body is in view.
+    f = Framing("side")
+    shape = SHUT_LID.shape
+    shown = [(i / 30, f.update(i / 30, None, shape, dark=True)) for i in range(12)]  # 0.4 s of the relay's black
+    assert {h for _, h in shown} == {None}
+    f = Framing("side")
+    shown = [(i / 30, f.update(i / 30, None, shape, dark=True)) for i in range(90)]
+    first = next(t for t, h in shown if h == framing.BLACK)
+    assert first == pytest.approx(1.0, abs=0.1)
+    opened = shown[-1][0] + 1 / 30
+    shown += [(opened + t - 1.0, f.update(opened + t - 1.0, lm, shape))
+              for t, lm, shape in pictures("navy-demo-stroke") if t >= 1.0]
+    cleared = next(t for t, h in shown if t > opened and h is None)
+    assert 0 < cleared - opened < STROKE_S
