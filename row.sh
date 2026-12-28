@@ -383,7 +383,7 @@ cmd_year() {
     echo "(no streaks)"
   fi
   if [ "$_ds" -gt "$best_ds" ]; then best_ds=$_ds; fi
-  if [ "$_rs" -gt "$best_rs" ]; then best_rs=$best_rs; fi
+  if [ "$_rs" -gt "$best_rs" ]; then best_rs=$_rs; fi
   if [ "$best_ds" -gt 0 ]; then
     printf "Best: ${GRN}%3dd %3dr${RST} | Current: %3dd %3dr (bank %3d)\n" "$best_ds" "$best_rs" "$_ds" "$_rs" "$_bank"
   fi
