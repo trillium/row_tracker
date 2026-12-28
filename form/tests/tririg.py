@@ -115,13 +115,25 @@ def film(body: np.ndarray, laptop: Laptop, view: str, noise_px: float = 0.0, del
     return PoseTrack(stamps + delay_s, xy, vis, np.full(p.shape, np.nan), W, H, {**real.meta, "view": view})
 
 
+def hips_of(body: np.ndarray) -> np.ndarray:
+    """Where the rower's hips are on average over the row: the middle of the two, forward, up and right of the rail."""
+    return np.nanmean(body[:, JOINT_NAMES.index("right_hip")], axis=0) * [1, 1, 0]
+
+
+def depth_of(body: np.ndarray, laptop: Laptop) -> float:
+    """How far in front of the laptop the rower's hips are, along its line of sight: its z."""
+    R, C = laptop.pose(middle_of(body))
+    return float((hips_of(body) - C) @ R[2])
+
+
 def true_rig(body: np.ndarray, side: Laptop, front: Laptop, lag_s: float = 0.0) -> Rig:
     """Where the two laptops really stand, as `calibrate` would say it."""
     (Rs, Cs), (Rf, Cf) = side.pose(middle_of(body)), front.pose(middle_of(body))
     axes = Rs @ np.array([[1.0, 0, 0], [0, 1.0, 0], [0, 0, -1.0]])
+    hips = (hips_of(body) - Cs) * [1, 1, -1]  # the rig's axes run forward, up and left
     return Rig({"side": (W, H), "front45": (W, H)}, {"side": side.K, "front45": front.K}, Rf @ Rs.T,
                (Rf @ (Cs - Cf)).reshape(3, 1), axes, float(Cs[2]), {j: w for j, (w, _) in WIDTHS.items()}, lag_s,
-               1.0, 250, "2026-12-21T10:00:00-08:00")
+               1.0, 250, "2026-12-21T10:00:00-08:00", tuple(float(x) for x in hips))
 
 
 def angle_at(body: np.ndarray, a: str, b: str, c: str) -> np.ndarray:

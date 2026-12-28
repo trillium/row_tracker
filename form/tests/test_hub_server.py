@@ -63,6 +63,13 @@ class FakeRecording:
     def feed_reset(self):
         pass
 
+    def park(self):
+        pass
+
+    def rename(self, view):  # the real one moves its files with it
+        self.view = view
+        self.paths.meta = self.paths.meta.with_name(f"{view}.json")
+
     def tail(self, seconds):
         return None
 
@@ -154,11 +161,13 @@ async def send_frame(ws, stamp, landmarks=None):
         await ws.send_str(json.dumps({**landmarks, "t": stamp}))
 
 
-async def test_page_needs_a_known_view(client):
-    assert (await client.get("/camera?view=side")).status == 200
-    assert (await client.get("/camera?view=front45")).status == 200
+async def test_both_laptops_open_one_link_and_an_unknown_view_is_refused(client):
+    # The rower, 2026-12-27: "allow both cameras to load the same link and determine their own viewing angle".
+    root = await client.get("/", allow_redirects=False)
+    assert root.status == 302 and root.headers["Location"] == "/camera"
+    assert (await client.get("/camera")).status == 200
+    assert (await client.get("/camera?view=side")).status == 200  # a link from before still opens
     assert (await client.get("/camera?view=top")).status == 400
-    assert (await client.get("/camera")).status == 400
 
 
 async def test_frames_land_on_hub_time_within_five_milliseconds(client, hub):
@@ -432,9 +441,10 @@ async def test_the_side_view_is_the_hubs_whatever_its_page_says(client, hub):
 
 
 async def test_each_page_is_told_that_the_hub_reads_its_view(client):
-    """Neither page then loads a model of its own, and each can say which one reads it."""
-    for view in ("side", "front45"):
-        assert "const HUB_MODEL = 'rtmpose-m';" in await (await client.get(f"/camera?view={view}")).text()
+    """Neither page then loads a model of its own, and each can say which one reads it. The one link both laptops
+    open does not know its place yet: the hub reads both places with the same model."""
+    for link in ("/camera", "/camera?view=side", "/camera?view=front45"):
+        assert "const HUB_MODEL = 'rtmpose-m';" in await (await client.get(link)).text()
 
 
 async def test_a_page_loading_its_model_gets_a_grace_then_the_hub_reads_it(client, hub, monkeypatch, front_page_reads_itself):

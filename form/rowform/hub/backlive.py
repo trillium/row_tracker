@@ -252,6 +252,13 @@ class BackLive:
         if view in VIEWS:
             self._need_key[view] = True
 
+    def swap_views(self) -> None:
+        """The two laptops traded places: each view's pictures start again from the other camera, and the readings
+        kept so far, in the old side camera's frame, would be drawn in the wrong place."""
+        for view in VIEWS:
+            self.feed_reset(view)
+        self._recent.clear()
+
     def drain(self) -> None:
         """Reads what the process has said; the hub calls it many times a second."""
         if self._proc is None:

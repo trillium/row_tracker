@@ -84,6 +84,15 @@ class LiveJoin:
         """Reads the strokes from here on with this rig. `placed`: from this very row, not an earlier one."""
         self.rig, self._placed = rig, placed
 
+    def swap_views(self) -> None:
+        """The two laptops traded places mid-row (rowform.tri.roles): the rig is turned round to match, and the lag
+        learned between them is the other way round. Strokes already sent keep their verdicts."""
+        with self._lock:
+            if self.rig is not None:
+                self.rig = self.rig.swapped()
+            self._offsets = [-o for o in self._offsets]
+            self._front_until = None
+
     def add_stroke(self, msg: dict) -> None:
         stroke = PM5Stroke.from_message(msg)
         if stroke is None:

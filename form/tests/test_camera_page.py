@@ -45,20 +45,54 @@ while (now < 60000) {
 process.stdout.write(JSON.stringify(reloads));
 """
 
-# The page's main script. Prints whether the lock it took is still held once the script has run.
+# The page's main script, opened from a link that still names its view. Prints whether the lock it took is still held
+# once the script has run, and what it told its worker.
 PAGE = r"""
 const vm = require('vm');
 const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const element = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => '' : element), set: () => true, apply: () => element });
 class PageURL extends URL { static createObjectURL() { return 'blob:page'; } }
-let held = false;
+const kept = new Map(), localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)) };
+let held = false, init = null;
 vm.runInNewContext(script, {
-  document: { getElementById: () => element }, Worker: class { postMessage() {} }, Blob: class {}, URL: PageURL, URLSearchParams, performance,
-  location: { search: '?view=side', href: 'https://hub/camera?view=side', protocol: 'https:', host: 'hub' },
+  document: { getElementById: () => element }, Blob: class {}, URL: PageURL, URLSearchParams, performance, crypto, localStorage,
+  Worker: class { postMessage(m) { if (m.type === 'init') init = m; } },
+  location: { search: '?view=side', pathname: '/camera', href: 'https://hub/camera?view=side', protocol: 'https:', host: 'hub' },
+  history: { replaceState() {} },
   navigator: { locks: { request: async (name, options, work) => { held = true; await work(); held = false; } } },
   setTimeout, setInterval: () => 0,
 });
-setTimeout(() => process.stdout.write(JSON.stringify(held)), 50);
+setTimeout(() => process.stdout.write(JSON.stringify({ held, url: init.url, place: init.place })), 50);
+"""
+
+# The page's worker joins a hub that moves this laptop to the other place, then restarts. Prints each address it
+# opened.
+PLACES = r"""
+const vm = require('vm');
+const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+let now = 0;
+const jobs = [], sockets = [];
+const later = (f, ms, every) => jobs.push({ at: now + ms, f, every });
+class WebSocket {
+  constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; sockets.push(this); later(() => { this.readyState = 1; this.onopen(); }, 5); }
+  send() {}
+}
+const worker = vm.createContext({
+  WebSocket, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, postMessage() {},
+  setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+});
+vm.runInContext(script, worker);
+worker.onmessage({ data: { type: 'init', url: 'wss://hub/ws?device=laptop-x', origin: 0, place: 'side' } });
+later(() => sockets[0].onmessage({ data: JSON.stringify({ type: 'view', view: 'front45', angle_rad: null, z_m: null, placed: null }) }), 100);
+later(() => { sockets[0].readyState = 3; sockets[0].onclose({ code: 1012, reason: '' }); }, 200);
+while (now < 3000) {
+  jobs.sort((a, b) => a.at - b.at);
+  const job = jobs.shift();
+  now = job.at;
+  if (job.every) later(job.f, job.every, job.every);
+  job.f();
+}
+process.stdout.write(JSON.stringify(sockets.map((s) => s.url)));
 """
 
 
@@ -153,7 +187,20 @@ def test_a_page_never_reloads_into_the_restart_that_follows_a_new_version(down, 
 
 
 def test_an_open_page_keeps_the_lock_that_stops_chrome_freezing_it():
-    assert run(PAGE, "\n<script>\n") is True
+    assert run(PAGE, "\n<script>\n")["held"] is True
+
+
+def test_a_link_from_before_still_tells_the_hub_where_its_laptop_stood():
+    # The rower, 2026-12-27: "allow both cameras to load the same link". The laptops' open pages reload onto this
+    # one mid-row, and must keep their places so neither stream takes the other laptop's pictures.
+    told = run(PAGE, "\n<script>\n")
+    assert told["url"].startswith("wss://hub/ws?device=") and told["place"] == "side"
+
+
+def test_after_a_hub_restart_a_laptop_asks_for_the_place_the_hub_last_gave_it():
+    first, again = run(PLACES, '<script id="worker-source" type="text/js-worker">')[:2]
+    assert first.startswith("wss://hub/ws?device=laptop-x&view=side&")
+    assert again.startswith("wss://hub/ws?device=laptop-x&view=front45&")
 
 
 def test_a_page_with_no_websocket_to_be_had_films_over_plain_requests():

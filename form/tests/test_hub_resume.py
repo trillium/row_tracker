@@ -12,6 +12,8 @@ import sys
 import time
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -112,6 +114,46 @@ async def test_a_restart_mid_row_films_on_into_the_same_spools_and_stroke_log_an
     assert sorted(rescores) == metas(tmp_path)
     (job,) = joins
     assert sorted(job.metas.values()) == metas(tmp_path) and job.strokes == log
+    await hub.stop()
+
+
+async def test_laptops_that_trade_places_mid_row_keep_one_camera_to_a_stream_through_a_restart(tmp_path, joins):
+    """Intent (the rower, 2026-12-27): both laptops open one link and the hub works out which one is the side
+    camera, moving them mid-row when it was wrong. Each stream must still hold one laptop's pictures only, under its
+    new place's name, also when a restart comes after the move."""
+    mirrored = cv2.imencode(".jpg", cv2.flip(cv2.imdecode(np.frombuffer(PICTURE, np.uint8), cv2.IMREAD_COLOR), 1))[1]
+    sees = {"x": PICTURE, "y": mirrored.tobytes()}  # what each laptop's camera shows, so its frames can be told apart
+    hub = a_hub(tmp_path)
+    await hub.start()
+    hub.gate.update(True)
+    await hub.on_gate(True)
+    start_ms = time.time() * 1000.0 - 2000.0 - STEPS[9]
+
+    def film(rec, laptop, steps):
+        for step in steps:
+            rec.feed(Frame(JPEG, start_ms + step, sees[laptop]), live=False)
+
+    for view, laptop in (("side", "x"), ("front45", "y")):
+        film(hub._recording_for(server.Client(view, ws=None), start_ms), laptop, STEPS[:4])
+    await hub._swap_places("laptop y stands square")
+    for view, laptop in (("side", "y"), ("front45", "x")):
+        film(hub.recordings[view], laptop, STEPS[4:8])
+    await hub.stop()
+
+    hub = a_hub(tmp_path)
+    await hub.start()
+    assert sorted(hub.recordings) == ["front45", "side"]
+    for view, laptop in (("side", "y"), ("front45", "x")):
+        film(hub.recordings[view], laptop, STEPS[8:10])
+    hub.gate.update(False)
+    hub.gate.resume(61.0)  # the PM5 has been gone past the grace
+    await hub.on_gate(False)
+    await until(lambda: joins)
+    for view, laptop in (("side", "y"), ("front45", "x")):
+        (meta,) = (tmp_path / ".spool").glob(f"*-hub-{view}.json")
+        assert read_meta(meta)["view"] == view
+        assert [f.payload == sees[laptop] for f in read_spool(meta.with_suffix(".spool"))] == [True] * 10
+    assert not list((tmp_path / ".spool").glob("*.swap"))
     await hub.stop()
 
 

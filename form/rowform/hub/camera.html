@@ -34,6 +34,7 @@
   <div id="pictures" role="status" aria-live="polite"></div>
   <div id="stage"><video id="preview" muted playsinline></video><canvas id="overlay"></canvas><div id="hint" role="status" hidden></div></div>
   <dl>
+    <dt>place</dt><dd id="place">-</dd>
     <dt>clock</dt><dd id="clock">-</dd>
     <dt>sent</dt><dd id="sent">-</dd>
     <dt>codec</dt><dd id="codec">-</dd>
@@ -176,11 +177,14 @@ class PostLink {
 }
 
 // Every attempt names this page and its number, so the hub can tell a late one this page gave up on from another page.
+// It also says where this laptop last stood (`place`, which the hub's word replaces), so after a hub restart each
+// laptop asks for its own place again.
 const PAGE_ID = crypto.randomUUID();
-let attempt = 0;
+const FULL_RETRY_MS = 5000;  // a third laptop asks again this often whether a place is free
+let attempt = 0, place = '';
 function connect(overRequests = false) {
   clockReady = false;
-  const address = `${url}&page=${PAGE_ID}&attempt=${++attempt}`;
+  const address = `${url}&view=${encodeURIComponent(place)}&page=${PAGE_ID}&attempt=${++attempt}`;
   const link = ws = overRequests ? new PostLink(address) : new WebSocket(address);
   if (!overRequests) setTimeout(() => {
     if (link.readyState !== 0) return;
@@ -211,14 +215,19 @@ function connect(overRequests = false) {
     } else if (m.type === 'pose') {
       if (typeof m.t === 'number') noteDrawn('hub', epoch() - m.t);
       say(m);
+    } else if (m.type === 'view') {
+      place = m.view;
+      say(m);
     } else if (m.type === 'page' || m.type === 'moments' || m.type === 'look' || m.type === 'rig' || m.type === 'pictures') say(m);
   };
   ws.onclose = (e) => {
-    say({ type: 'link', up: false, taken: /another page/.test(e.reason || '') });
+    const full = /places are taken/.test(e.reason || '');
+    say({ type: 'link', up: false, taken: /another page/.test(e.reason || ''), full });
     // The camera and encoder keep running and their frames are held. The first held one is a keyframe, so
     // the held stretch can be read even if the last frames sent were lost with the socket.
     clockReady = false; needKey = true;
     if (/another page/.test(e.reason || '')) { capturing = false; stopReader(); held = []; return; }
+    if (full) { capturing = false; stopReader(); held = []; setTimeout(() => connect(), FULL_RETRY_MS); return; }
     setTimeout(() => connect(), retryMs);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   };
@@ -325,7 +334,7 @@ async function pump(readable) {
 onmessage = (e) => {
   const m = e.data;
   if (m.type === 'init') {
-    url = m.url; pageOrigin = m.origin; forceJpeg = m.jpeg;
+    url = m.url; pageOrigin = m.origin; forceJpeg = m.jpeg; place = m.place || '';
     if (m.posePort) { posePort = m.posePort; posePort.onmessage = onPoseWorker; poseState = 'loading'; }
     else poseReason = m.noPose;
     connect();
@@ -387,10 +396,31 @@ onmessage = async (e) => {
 </script>
 
 <script>
-const view = new URLSearchParams(location.search).get('view');
 const $ = (id) => document.getElementById(id);
 const state = (text, cls) => { $('state').textContent = text; $('state').className = cls; };
-$('title').textContent = 'Rowing camera: ' + (view === 'side' ? 'right-hand view' : view === 'front45' ? 'front-left view (45°)' : view);
+// Both laptops open this one page, and the hub gives each its place from what it sees (rowform.tri.roles). The
+// browser keeps this laptop's id and its last place, so a reload or a restarted hub finds it again. A link that still
+// names a view is from before: it says where this laptop stood, once, and becomes the one link.
+const DEVICE_KEY = 'rowing-camera-device', PLACE_KEY = 'rowing-camera-place';
+const device = localStorage.getItem(DEVICE_KEY) || crypto.randomUUID();
+localStorage.setItem(DEVICE_KEY, device);
+const params = new URLSearchParams(location.search);
+if (params.has('view')) {
+  if (!localStorage.getItem(PLACE_KEY) && ['side', 'front45'].includes(params.get('view'))) localStorage.setItem(PLACE_KEY, params.get('view'));
+  params.delete('view');
+  history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : ''));
+}
+const PLACE_NAMES = { side: 'side view', front45: '45-degree view' };
+// Which way the camera faces in radians (0 square to the rower's right side, as the hub's rig counts it) and its z,
+// how far in front of it the rower's hips are.
+function showPlace(m) {
+  $('title').textContent = 'Rowing camera' + (PLACE_NAMES[m.view] ? ': ' + PLACE_NAMES[m.view] : '');
+  if (m.angle_rad == null) { $('place').textContent = 'worked out from the rowing'; return; }
+  const deg = Math.round(m.angle_rad * 180 / Math.PI);
+  const placed = m.placed ? new Date(m.placed).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  $('place').textContent = [`facing ${m.angle_rad.toFixed(2)} rad (${deg}°)`, m.z_m == null ? 'z not known yet' : `z ${m.z_m.toFixed(2)} m`,
+    placed && `placed ${placed}`].filter(Boolean).join(' · ');
+}
 
 // Chrome can freeze a background tab that is not filming, and a frozen page hears neither the row start nor the
 // hub come back. It never freezes a page that holds a lock.
@@ -399,7 +429,6 @@ if (navigator.locks) navigator.locks.request('camera-page', { mode: 'shared' }, 
 const PAGE_VERSION = '__PAGE_VERSION__';  // the hub writes in the version it served
 const POSE_BASE = new URL('__POSE_BASE__', location.href).href;
 const HUB_MODEL = '__HUB_MODEL__';  // the model the hub reads this view with, when it always does
-const params = new URLSearchParams(location.search);
 const blobUrl = (id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
 const worker = new Worker(blobUrl('worker-source'));
 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -407,7 +436,7 @@ const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 // ?pose=hub leaves the pose to the hub's model, as before this page could read it itself.
 const init = { type: 'init', origin: performance.timeOrigin, jpeg: params.get('codec') === 'jpeg', posePort: null,
   noPose: HUB_MODEL ? `it reads this view with ${HUB_MODEL}` : 'this page was opened with ?pose=hub',
-  url: `${proto}//${location.host}/ws?view=${encodeURIComponent(view)}` };
+  url: `${proto}//${location.host}/ws?device=${encodeURIComponent(device)}`, place: localStorage.getItem(PLACE_KEY) || '' };
 if (!HUB_MODEL && params.get('pose') !== 'hub') {
   const channel = new MessageChannel();
   try {
@@ -520,7 +549,13 @@ function draw() {
 }
 worker.onmessage = (e) => {
   const m = e.data;
-  if (m.type === 'link') { up = m.up; if (m.taken) state('Another page took this view; close this one.', 'bad'); else paint(); }
+  if (m.type === 'link') {
+    up = m.up;
+    if (m.taken) state('Another page on this laptop took its place; close this one.', 'bad');
+    else if (m.full) { cameraOff(); state('Two other laptops are filming already. This one joins once one of them closes.', 'bad'); }
+    else paint();
+  }
+  else if (m.type === 'view') { localStorage.setItem(PLACE_KEY, m.view); showPlace(m); }
   else if (m.type === 'capture') { capturing = m.on; m.on ? cameraOn() : cameraOff(); paint(); }
   else if (m.type === 'pose') {
     // This browser's own pose wins while it is fresh; the hub's comes only while the hub reads this view.

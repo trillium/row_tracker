@@ -32,6 +32,7 @@ from ..join.pm5 import PM5Stroke
 from ..tri import viewcheck
 from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, SpotsError, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
+from ..tri import roles
 from . import CAMERA_URL
 from .backlive import BackLive
 from .body3d import WINDOW_S as BODY_WINDOW_S, live_body
@@ -55,7 +56,6 @@ log = logging.getLogger("rowform.hub")
 
 PAGE = Path(__file__).with_name("camera.html")
 BACK_PAGE = Path(__file__).with_name("back.html")
-HOME_PAGE = Path(__file__).with_name("home.html")  # the landing page: which view is this device?
 GIF_NAME = re.compile(r"^[A-Za-z0-9_.-]+\.moment-\d{2}\.gif$")
 TLS_RETRY_S = 60.0
 VOICE_EVERY_S = 600.0  # Handy's log held 48 minutes when it was measured
@@ -101,6 +101,7 @@ class Client:
     ws: web.WebSocketResponse | PostLink
     page: str = ""  # the page's own id, and the number of this attempt of its to reach the hub
     attempt: int = 0
+    device: str = ""  # the laptop's own id, which its browser keeps; empty from a page that names its view itself
     clock: ClockSync = field(default_factory=ClockSync)
     samples: int = 0  # round trips reported
     placed: bool = False  # told that its clock is set
@@ -182,6 +183,11 @@ class Hub:
         self._new_room: dict[str, viewcheck.Reference] | None = None  # the rooms of a rig just found, as they come in
         self._told_source: str | None = None  # what the pages were last told about whose view is judged
         self.back: BackLive | None = None  # the row's live back curve, from both views through the rig
+        # Which place each laptop holds, by the id its browser keeps: both open the same page, and the hub gives each
+        # a place as it joins and moves them when what they see says the side one stands farther round.
+        self.places: dict[str, str] = {}
+        self._guessed = False  # this row's first guess from each picture alone has moved the laptops already
+        self.swaps = 0  # how often this row's laptops traded places
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -211,6 +217,7 @@ class Hub:
                 if meta_path not in self._awaiting_join:
                     self._queue_keep(meta_path)
         apply_retention(self.sessions_dir, self.keep)
+        self._saved_rig = self._load_rig()  # what the pages show of where they stand until a row places them
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop()),
@@ -255,6 +262,7 @@ class Hub:
 
     def _begin_row(self, row_ms: float) -> None:
         self.view_checks, self._check_tries, self._new_room = {}, {}, None
+        self._guessed, self.swaps = False, 0
         self.place_error = self.place_advice = None
         self._room, self._saved_rig = self._load_room(), self._load_rig()
         self.live = LiveJoin()
@@ -408,6 +416,8 @@ class Hub:
                 self.place_advice = exc.advice if isinstance(exc, SpotsError) else None
                 if self.rig_message() != said:
                     await self._broadcast(self.rig_message())
+                if live.rig is None and not self._guessed and live is self.live:
+                    await self._first_guess(tails)
                 continue
             except BrokenProcessPool:
                 log.error("the camera placing process died; a new one takes over")
@@ -421,11 +431,29 @@ class Hub:
             live.use(rig, placed=True)
             found_at, found_for, said = time.monotonic(), live, self.rig_message()
             self.place_error = self.place_advice = None
+            if roles.rig_crossed(rig):
+                await self._swap_places(f"placed at {rig.facing_deg('side'):.0f} and {rig.facing_deg('front45'):.0f} "
+                                        f"degrees, the side one farther round")
             if self.rig_message() != said:
                 await self._broadcast(self.rig_message())
+            rig = live.rig
             log.info("cameras placed: side %.0f deg, front-left %.0f deg from square; a joint misses by %.0f px",
                      rig.facing_deg("side"), rig.facing_deg("front45"), rig.miss_px)
             self._new_room = {}  # the next picture of each camera shows the room this rig belongs to
+            await self._tell_places()
+
+    async def _first_guess(self, tails: list) -> None:
+        """Before the cameras can be placed: if each picture alone says the side laptop stands farther round than
+        the other, they trade places now, so the row is read from the right one while the placing waits for strokes.
+        Once a row, as one picture tells a camera's direction only roughly; the placing settles it."""
+        try:
+            swap = await asyncio.get_running_loop().run_in_executor(None, roles.guess_crossed, *tails)
+        except Exception:
+            log.exception("could not guess which laptop stands square")
+            return
+        if swap:
+            self._guessed = True
+            await self._swap_places("their pictures say the side one stands farther round")
 
     async def _keep_room(self, view: str, frame) -> None:
         """One camera's room for the rig just found; with both, the rig is saved for the next row to start from."""
@@ -491,6 +519,7 @@ class Hub:
                   and not self.view_checks[v]["moved"]]
         if len(stayed) == len(VIEWS) and live.rig is None and self._saved_rig is not None:
             live.use(self._saved_rig, placed=False)
+            await self._tell_places()
 
     async def _broadcast(self, message: dict) -> None:
         for client in list(self.clients.values()):
@@ -735,8 +764,10 @@ class Hub:
     def _new_recording(self, view: str, started_ms: float) -> Recording:
         self._list_for_voice()
         loop = asyncio.get_running_loop()
+        rec = None
 
-        def on_pose(pose, when_ms, look=None, view=view):
+        def on_pose(pose, when_ms, look=None):
+            view = rec.view  # read at each pose: the laptops can trade places mid-row
             target = self.clients.get(view)
             if target is None or not target.clock.ready or self.pose_source(target) != "hub":
                 return
@@ -752,7 +783,8 @@ class Hub:
                 loop.call_soon_threadsafe(self._to_bridge, view, pose, w, h, look)
             loop.call_soon_threadsafe(self._send_look, target, look)
 
-        return self._recording_factory(view, started_ms, self.sessions_dir, on_pose=on_pose)
+        rec = self._recording_factory(view, started_ms, self.sessions_dir, on_pose=on_pose)
+        return rec
 
     def _list_for_voice(self) -> None:
         """Lists the row being filmed for the copy of its recordings, on disk so a restart keeps it: the copy
@@ -869,13 +901,18 @@ class Hub:
 
     # -- http --------------------------------------------------------------
     async def camera_page(self, request: web.Request) -> web.Response:
+        """The one page both laptops open; the hub gives each its place. A `view` a link still names is where that
+        laptop stood before, which the page offers the hub once."""
         view = request.query.get("view")
-        if view not in VIEWS:
+        if view is not None and view not in VIEWS:
             raise web.HTTPBadRequest(text=f"view must be one of: {', '.join(VIEWS)}")
+        # The page does not know its place until the hub says, so it loads its own pose model only where neither
+        # place has the hub read it.
+        models = {HUB_MODELS.get(v, "") for v in ([view] if view else VIEWS)}
         body = PAGE.read_bytes()
         body = body.replace(b"__PAGE_VERSION__", page_version().encode())
         body = body.replace(b"__POSE_BASE__", f"/pose/{webpose.VERSION}/".encode())
-        body = body.replace(b"__HUB_MODEL__", HUB_MODELS.get(view, "").encode())
+        body = body.replace(b"__HUB_MODEL__", (models.pop() if len(models) == 1 else "").encode())
         return web.Response(body=body, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def pose_asset(self, request: web.Request) -> web.StreamResponse:
@@ -889,21 +926,40 @@ class Hub:
         return web.FileResponse(path, headers={"Content-Type": content_type, "Cache-Control": "max-age=604800"})
 
     @staticmethod
-    def _caller(request: web.Request) -> tuple[str, str, int]:
-        """The view a page asks for, the page's id and the number of its attempt; refuses another site's page."""
-        view = request.query.get("view")
-        if view not in VIEWS:
+    def _caller(request: web.Request) -> tuple[str | None, str, int, str]:
+        """The view a page asks for (with a laptop's id, only where it last stood: None for no word), the page's id,
+        the number of its attempt and the laptop's id; refuses another site's page."""
+        view, device = request.query.get("view") or None, request.query.get("device", "")
+        if view not in VIEWS and not (device and view is None):
             raise web.HTTPBadRequest(text="unknown view")
         origin = request.headers.get("Origin")
         if origin and urlsplit(origin).netloc != request.headers.get("Host"):
             raise web.HTTPForbidden(text="cross-site connection refused")
         attempt = request.query.get("attempt", "0")
-        return view, request.query.get("page", ""), int(attempt) if attempt.isdecimal() else 0
+        return view, request.query.get("page", ""), int(attempt) if attempt.isdecimal() else 0, device
 
-    async def _join(self, view: str, ws: web.WebSocketResponse | PostLink, page: str, attempt: int) -> Client | None:
+    def place_for(self, device: str, last: str | None) -> str | None:
+        """The place a laptop joins in: the one the hub gave it, else where its page says it last stood, else the
+        free one; never one another laptop holds. None while two other laptops hold both."""
+        mine = self.places.get(device) or last
+        for view in sorted(VIEWS, key=lambda v: v != mine):
+            holder = self.clients.get(view)
+            if holder is None or holder.device == device:
+                self.places[device] = view
+                return view
+        return None
+
+    async def _join(self, view: str | None, ws: web.WebSocketResponse | PostLink, page: str, attempt: int,
+                    device: str = "") -> Client | None:
         """A page is here: it takes its view from any page before it, and hears where things stand. None for an
-        attempt the page gave up on, which can reach a busy hub after the one that took its place."""
-        client = Client(view, ws, page, attempt)
+        attempt the page gave up on, which can reach a busy hub after the one that took its place, and for a third
+        laptop while two others hold both places. A page that names its view itself and no laptop takes that view."""
+        if device:
+            view = self.place_for(device, view)
+            if view is None:
+                await ws.close(message=b"both camera places are taken")
+                return None
+        client = Client(view, ws, page, attempt, device)
         previous = self.clients.get(view)
         same_page = previous is not None and page != "" and previous.page == page
         if same_page and previous.attempt > attempt:
@@ -914,6 +970,7 @@ class Hub:
             await previous.ws.close(message=b"" if same_page else b"another page took this view")
         await ws.send_json({"type": "capture", "on": self.gate.on})
         await ws.send_json({"type": "page", "version": page_version()})
+        await ws.send_json(self.place_message(view))
         waiting = self.moments_message()
         if waiting["waiting"]:  # a new page shows no back-check link until told to
             await ws.send_json(waiting)
@@ -922,15 +979,62 @@ class Hub:
         await ws.send_json(self.rig_message())
         return client
 
+    def place_message(self, view: str) -> dict:
+        """Tells a page its place and where its camera stands: which way it faces, in radians from square to the
+        rower's right side, and its z, how far in front of it the rower's hips are. From this row's placing, or
+        until then the last saved one, with when it was made; both null where neither is known."""
+        rig = self.live.rig or self._saved_rig
+        if rig is None:
+            return {"type": "view", "view": view, "angle_rad": None, "z_m": None, "placed": None}
+        z = rig.depth_m(view)
+        return {"type": "view", "view": view, "angle_rad": round(math.radians(rig.facing_deg(view)), 3),
+                "z_m": None if z is None else round(z, 2), "placed": rig.created}
+
+    async def _tell_places(self) -> None:
+        for client in list(self.clients.values()):
+            try:
+                await client.ws.send_json(self.place_message(client.view))
+            except ConnectionError:
+                pass
+
+    async def _swap_places(self, why: str) -> None:
+        """The laptop in the side place stands farther round than the other: they trade places. Each stream so far
+        is one camera's all the same, so its files go on under the other view's name, the row's rig and lag are
+        turned round to match, and each page hears its new place."""
+        other = dict(zip(VIEWS, reversed(VIEWS)))
+        recs = list(self.recordings.values())
+        for rec in recs:  # both views' files can share a name but for the view: step aside first
+            rec.park()
+        for rec in recs:
+            rec.rename(other[rec.view])
+        self.recordings = {rec.view: rec for rec in recs}
+        clients = list(self.clients.values())
+        for client in clients:
+            client.view = other[client.view]
+        self.clients = {client.view: client for client in clients}
+        self.places = {device: other[view] for device, view in self.places.items()}
+        self.live.swap_views()
+        if self.back is not None:
+            self.back.swap_views()
+        if self._new_room is not None:
+            self._new_room = {other[v]: room for v, room in self._new_room.items()}
+        # Each camera is checked again against the room of its new place, so a row whose laptops only traded
+        # places since the last one still starts from that one's placing.
+        self.view_checks, self._check_tries = {}, {}
+        self._pose_out_at = {}
+        self.swaps += 1
+        log.info("the laptops traded places: %s", why)
+        await self._tell_places()
+
     def _leave(self, client: Client) -> None:
         if self.clients.get(client.view) is client:
             del self.clients[client.view]
 
     async def socket(self, request: web.Request) -> web.StreamResponse:
-        view, page, attempt = self._caller(request)
+        view, page, attempt, device = self._caller(request)
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 * 1024 * 1024)
         await ws.prepare(request)
-        client = await self._join(view, ws, page, attempt)
+        client = await self._join(view, ws, page, attempt, device)
         if client is None:
             return ws
         try:
@@ -945,7 +1049,7 @@ class Hub:
 
     async def link(self, request: web.Request) -> web.Response:
         """One post of a page that talks over plain requests (rowform.hub.link)."""
-        view, page, attempt = self._caller(request)
+        view, page, attempt, device = self._caller(request)
         key = (page, attempt)
         body = await request.read()
         link = self._links.get(key)
@@ -953,7 +1057,7 @@ class Hub:
             if self.stopping or not page or "open" not in request.query:
                 raise web.HTTPGone(text="no such link; open a new one")  # this hub started after the page's last post
             link = self._links[key] = PostLink()
-            link.client = await self._join(view, link, page, attempt)
+            link.client = await self._join(view, link, page, attempt, device)
             if link.client is None:
                 del self._links[key]
                 return web.json_response(link.answer())
@@ -965,7 +1069,7 @@ class Hub:
                 else:
                     await self._text(link.client, data.decode())
         except (ProtocolError, UnicodeDecodeError) as exc:
-            log.warning("%s sent a bad post: %s", view, exc)
+            log.warning("%s sent a bad post: %s", link.client.view if link.client else view, exc)
         if link.closed is not None:
             self._drop_link(key)
         return web.json_response(link.answer())
@@ -1062,7 +1166,9 @@ class Hub:
         return web.json_response({"capture": self.gate.on, "keep": self.keep, "views": views,
                                   **({"video": self.video_status()} if self.keep == "compressed" else {}),
                                   "rig": {"judged_from": self.live.source, "last_error": self.place_error,
-                                          "view_checks": self.view_checks,
+                                          "view_checks": self.view_checks, "swaps": self.swaps,
+                                          "cameras": {v: {k: m[k] for k in ("angle_rad", "z_m", "placed")}
+                                                      for v, m in ((v, self.place_message(v)) for v in VIEWS)},
                                           **({} if rig is None else {
                                               "placed": rig.created, "miss_px": round(rig.miss_px, 1),
                                               "side_deg": round(rig.facing_deg("side"), 1),
@@ -1070,11 +1176,11 @@ class Hub:
                                   "load_average": os.getloadavg(),
                                   "back": self.back.status() if self.back is not None else None})
 
-    # -- the after-row question about the back ----------------------------
-    async def home_page(self, request: web.Request) -> web.Response:
-        return web.Response(body=HOME_PAGE.read_bytes(), content_type="text/html",
-                            headers={"Cache-Control": "no-store"})
+    @staticmethod
+    async def root(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/camera")  # both laptops open the same page
 
+    # -- the after-row question about the back ----------------------------
     async def back_page(self, request: web.Request) -> web.Response:
         return web.Response(body=BACK_PAGE.read_bytes(), content_type="text/html",
                             headers={"Cache-Control": "no-store"})
@@ -1111,7 +1217,7 @@ class Hub:
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=MAX_POST_BYTES)
-        app.router.add_get("/", self.home_page)
+        app.router.add_get("/", self.root)
         app.router.add_get("/camera", self.camera_page)
         app.router.add_get("/ws", self.socket)
         app.router.add_post("/link", self.link)
