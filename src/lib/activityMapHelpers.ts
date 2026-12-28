@@ -17,8 +17,8 @@ import { ActivityByDate, ProcessedActivityData } from "../types/activityMap";
  * @returns An array of strings, each representing a day in "YYYY-MM-DD" format
  *
  * @example
- * const days = getYearDays(new Date());
- * // days: ["2024-10-07", "2024-10-08", ..., "2025-09-30"]
+ * const days = getYearDays(new Date(2025, 8, 30)); // Tuesday, Sep 30, 2025
+ * // days: ["2024-10-06", "2024-10-07", ..., "2025-10-04"] (364 days, Sunday to Saturday)
  */
 export function getYearDays(date: Date) {
     const currentWeekStart = startOfWeek(date, { weekStartsOn: 0 });

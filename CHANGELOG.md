@@ -1,5 +1,15 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — the activity map's tests check its 52-week window
+
+Files: src/__tests__/activityMapHelpers.test.ts, src/lib/activityMapHelpers.ts, CHANGELOG.md
+
+`npm test` failed on two `getYearDays` tests on every run. The tests passed a year (2025) to a function that takes a
+date and returns the 52 Sunday-to-Saturday weeks ending with that date's week, so each read a window around January
+1969. They now pass real rows from the log and check that window by hand-worked dates: for Tuesday, Sep 30, 2025, the
+364 days from Sunday, Oct 6, 2024 to Saturday, Oct 4, 2025. The function's doc example named the wrong first and last
+day and now matches. Nothing on the site changes.
+
 ## 2026-12-27 — both laptops open one link and find their own place
 
 Files: form/README.md, form/rowform/hub/camera.html, form/rowform/hub/server.py, form/rowform/hub/pipeline.py,
