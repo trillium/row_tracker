@@ -1,0 +1,17 @@
+# pnpm 11 and later read settings only from this file and ignore package.json's "pnpm" field. pnpm 9 and pnpm 10
+# before 10.5.1 read overrides only from package.json, and refuse this file without a packages list. Vercel builds
+# this project with pnpm 9 or 10, picked from the lockfile, so the overrides stay in both places: keep them equal, or a
+# frozen install fails under one of the two versions with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
+packages:
+  - .
+
+# pnpm 11 and later stop an install with ERR_PNPM_IGNORED_BUILDS when a dependency's build script has no ruling here,
+# so a new dependency with one needs an entry. These two scripts only check for a prebuilt binary, which each package
+# installs per platform (@img/sharp-*, @unrs/resolver-binding-*); pnpm 10 skips them by default, and false keeps that.
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
+
+overrides:
+  '@types/react': 19.2.2
+  '@types/react-dom': 19.2.2
