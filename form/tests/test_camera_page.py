@@ -45,20 +45,54 @@ while (now < 60000) {
 process.stdout.write(JSON.stringify(reloads));
 """
 
-# The page's main script. Prints whether the lock it took is still held once the script has run.
+# The page's main script, opened from a link that still names its view. Prints whether the lock it took is still held
+# once the script has run, and what it told its worker.
 PAGE = r"""
 const vm = require('vm');
 const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const element = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => '' : element), set: () => true, apply: () => element });
 class PageURL extends URL { static createObjectURL() { return 'blob:page'; } }
-let held = false;
+const kept = new Map(), localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)) };
+let held = false, init = null;
 vm.runInNewContext(script, {
-  document: { getElementById: () => element }, Worker: class { postMessage() {} }, Blob: class {}, URL: PageURL, URLSearchParams, performance,
-  location: { search: '?view=side', href: 'https://hub/camera?view=side', protocol: 'https:', host: 'hub' },
+  document: { getElementById: () => element }, Blob: class {}, URL: PageURL, URLSearchParams, performance, crypto, localStorage,
+  Worker: class { postMessage(m) { if (m.type === 'init') init = m; } },
+  location: { search: '?view=side', pathname: '/camera', href: 'https://hub/camera?view=side', protocol: 'https:', host: 'hub' },
+  history: { replaceState() {} },
   navigator: { locks: { request: async (name, options, work) => { held = true; await work(); held = false; } } },
   setTimeout, setInterval: () => 0,
 });
-setTimeout(() => process.stdout.write(JSON.stringify(held)), 50);
+setTimeout(() => process.stdout.write(JSON.stringify({ held, url: init.url, place: init.place })), 50);
+"""
+
+# The page's worker joins a hub that moves this laptop to the other place, then restarts. Prints each address it
+# opened.
+PLACES = r"""
+const vm = require('vm');
+const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+let now = 0;
+const jobs = [], sockets = [];
+const later = (f, ms, every) => jobs.push({ at: now + ms, f, every });
+class WebSocket {
+  constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; sockets.push(this); later(() => { this.readyState = 1; this.onopen(); }, 5); }
+  send() {}
+}
+const worker = vm.createContext({
+  WebSocket, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, postMessage() {},
+  setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+});
+vm.runInContext(script, worker);
+worker.onmessage({ data: { type: 'init', url: 'wss://hub/ws?device=laptop-x', origin: 0, place: 'side' } });
+later(() => sockets[0].onmessage({ data: JSON.stringify({ type: 'view', view: 'front45', angle_rad: null, z_m: null, placed: null }) }), 100);
+later(() => { sockets[0].readyState = 3; sockets[0].onclose({ code: 1012, reason: '' }); }, 200);
+while (now < 3000) {
+  jobs.sort((a, b) => a.at - b.at);
+  const job = jobs.shift();
+  now = job.at;
+  if (job.every) later(job.f, job.every, job.every);
+  job.f();
+}
+process.stdout.write(JSON.stringify(sockets.map((s) => s.url)));
 """
 
 
@@ -73,11 +107,14 @@ const element = (id) => els[id] || (els[id] = new Proxy({ textContent: '' },
   { get: (o, k) => (k in o ? o[k] : noop), set: (o, k, v) => { o[k] = v; return true; } }));
 const workers = [];
 class PageURL extends URL { static createObjectURL() { return 'blob:page'; } }
+const kept = new Map(), localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)) };
 vm.runInNewContext(script, {
   document: { getElementById: element }, Worker: class { constructor() { workers.push(this); } postMessage() {} },
-  Blob: class {}, URL: PageURL, URLSearchParams, performance, navigator: {}, setTimeout, setInterval: () => 0,
-  location: { search: `?view=${view}`, href: `https://hub/camera?view=${view}`, protocol: 'https:', host: 'hub' },
+  Blob: class {}, URL: PageURL, URLSearchParams, performance, navigator: {}, setTimeout, setInterval: () => 0, crypto, localStorage,
+  location: { search: '', pathname: '/camera', href: 'https://hub/camera', protocol: 'https:', host: 'hub' },
+  history: { replaceState() {} },
 });
+workers[0].onmessage({ data: { type: 'view', view, angle_rad: null, z_m: null, placed: null } });  // the hub gives its place
 process.stdout.write(JSON.stringify(messages.map((m) => { workers[0].onmessage({ data: m }); return element('pictures').textContent; })));
 """
 
@@ -128,6 +165,47 @@ later(() => vm.runInContext('for (let i = 0; i < 30; i++) send(epoch(), pack(KEY
 """
 
 
+# The page's worker as a third laptop, in a browser with no WebSocket to give: the hub refuses it while two other laptops
+# hold both places, until one closes at 12 s. Prints when each link opened and which the hub let join.
+THIRD = r"""
+const vm = require('vm');
+const { script } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+let now = 0;
+const jobs = [], out = { opened: [], joined: [] };
+const later = (f, ms, every) => { const job = { at: now + (ms || 0), f, every }; jobs.push(job); return job; };
+class WebSocket { constructor() { this.readyState = 0; } close() { this.readyState = 3; } }
+const refused = new Set();
+async function fetch(url) {
+  const attempt = url.match(/attempt=(\d+)/)[1], messages = [];
+  if (url.includes('open=1')) {
+    out.opened.push(now);
+    if (now < 12000) { refused.add(attempt); return { ok: true, json: async () => ({ messages: [], closed: 'both camera places are taken' }) }; }
+    out.joined.push(now);
+    messages.push({ type: 'capture', on: false });
+  } else if (refused.has(attempt)) return { ok: false, status: 410 };  // as the hub answers a link it closed
+  return { ok: true, json: async () => ({ messages: messages.map((m) => JSON.stringify(m)), closed: null }) };
+}
+const worker = vm.createContext({
+  WebSocket, fetch, Blob, TextEncoder, crypto, performance: { timeOrigin: 0, now: () => now }, postMessage() {},
+  AbortSignal: { timeout: () => undefined }, clearTimeout: (job) => { if (job && jobs.includes(job)) jobs.splice(jobs.indexOf(job), 1); },
+  setTimeout: (f, ms) => later(f, ms), setInterval: (f, ms) => later(f, ms, ms),
+});
+vm.runInContext(script, worker);
+worker.onmessage({ data: { type: 'init', url: 'wss://hub/ws?device=laptop-z', origin: 0, place: '' } });
+(async () => {
+  while (now < 30000) {
+    jobs.sort((a, b) => a.at - b.at);
+    const job = jobs.shift();
+    now = job.at;
+    if (job.every) later(job.f, job.every, job.every);
+    job.f();
+    for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
 def run(program, tag, **given):
     html = server.PAGE.read_text().replace("__HUB_MODEL__", "rtmpose-m")
     given["script"] = html.split(tag, 1)[1].split("</script>", 1)[0]
@@ -153,7 +231,20 @@ def test_a_page_never_reloads_into_the_restart_that_follows_a_new_version(down, 
 
 
 def test_an_open_page_keeps_the_lock_that_stops_chrome_freezing_it():
-    assert run(PAGE, "\n<script>\n") is True
+    assert run(PAGE, "\n<script>\n")["held"] is True
+
+
+def test_a_link_from_before_still_tells_the_hub_where_its_laptop_stood():
+    # The rower, 2026-12-27: "allow both cameras to load the same link". The laptops' open pages reload onto this
+    # one mid-row, and must keep their places so neither stream takes the other laptop's pictures.
+    told = run(PAGE, "\n<script>\n")
+    assert told["url"].startswith("wss://hub/ws?device=") and told["place"] == "side"
+
+
+def test_after_a_hub_restart_a_laptop_asks_for_the_place_the_hub_last_gave_it():
+    first, again = run(PLACES, '<script id="worker-source" type="text/js-worker">')[:2]
+    assert first.startswith("wss://hub/ws?device=laptop-x&view=side&")
+    assert again.startswith("wss://hub/ws?device=laptop-x&view=front45&")
 
 
 def test_a_page_with_no_websocket_to_be_had_films_over_plain_requests():
@@ -171,5 +262,14 @@ def test_the_other_cameras_page_names_a_black_picture_until_it_comes_back():
     (test_hub_pipeline)."""
     told = [{"type": "pictures", "black": ["side"]}, {"type": "pictures", "black": []}]
     assert run(LINES, "\n<script>\n", view="front45", messages=told) == [
-        "The right-hand camera's picture is black: open that laptop's lid or uncover its camera.", ""]
+        "The side camera's picture is black: open that laptop's lid or uncover its camera.", ""]
     assert run(LINES, "\n<script>\n", view="side", messages=told[:1]) == [""]
+
+
+def test_a_third_laptop_waits_with_one_link_and_joins_with_one_when_a_place_frees():
+    """A bug this change fixed before it shipped: a link the hub closed still sent the page's first words, came back
+    refused and closed a second time, which started a second chain of attempts. Two chains then took the place from
+    each other every quarter second once it was free."""
+    seen = run(THIRD, '<script id="worker-source" type="text/js-worker">')
+    assert seen["opened"] == [3000, 11000, 19000]  # each attempt waits 3 s for a WebSocket, then 5 s after a refusal
+    assert seen["joined"] == [19000]

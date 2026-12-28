@@ -1,5 +1,24 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — both laptops open one link and find their own place
+
+Files: form/README.md, form/rowform/hub/camera.html, form/rowform/hub/server.py, form/rowform/hub/pipeline.py,
+form/rowform/hub/backlive.py, form/rowform/hub/home.html (removed), form/rowform/join/live.py,
+form/rowform/tri/calibrate.py, form/rowform/tri/roles.py, form/tests/, CHANGELOG.md
+
+Each laptop had to open its own link, one for the side view and one for the 45-degree view, or pick one on the hub's
+first page. Both now open the same link, `https://studio.hippo-tilapia.ts.net:8766/`, and the hub works out which is
+which from what each camera sees.
+
+- **The side place goes to the laptop nearer square to the rower.** A first guess comes from each picture within about
+  ten seconds of rowing, and the placing of both cameras settles it. Laptops in each other's places trade mid-row,
+  and each stream still holds one laptop's pictures, also across a hub restart.
+- **Each page says where its camera stands:** which way it faces in radians, and its z, how far in front of it the
+  rower's hips are, in metres. `/api/status` has the same under `rig.cameras`.
+- **A laptop keeps its place** through reloads and hub restarts; a third laptop waits for a free one.
+
+The page that asked "Which view is this device?" is gone: the hub's address opens the camera page.
+
 ## 2026-12-27 — a black camera picture is named, not taken for an empty room
 
 Files: form/README.md, form/rowform/framing.py, form/rowform/hub/pipeline.py, form/rowform/hub/server.py,

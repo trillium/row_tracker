@@ -54,7 +54,7 @@ LIMB_SPREAD_M = 0.02  # a limb keeps its length all stroke long: how much the fo
 LIMB_SURE = 0.1  # a limb seen less surely than this, on average, counts for its share of it
 PRIOR_PX = 0.5
 
-# Where the fit starts: from what each picture says of its own camera (`_seen_from`), wherever the laptops stand, and
+# Where the fit starts: from what each picture says of its own camera (`seen_from`), wherever the laptops stand, and
 # from the places they usually have, as (facing in degrees from square to the rower's right side, metres away).
 STARTS = (((0.0, 1.4), (-135.0, 1.4)), ((-45.0, 1.4), (-135.0, 1.4)))
 DOWN_DEG = (0.0, 15.0)  # a laptop at the rower's height looks level, one on a table down at them
@@ -103,6 +103,9 @@ class Rig:
     miss_px: float  # the median sighting's distance from the fitted body
     moments: int
     created: str
+    # Where the rower's hips are, on average over the stretch: metres forward, up and left of the side camera, in the
+    # rower's axes. None in a rig saved before it was kept; such a rig places no camera's depth.
+    hips_m: tuple[float, float, float] | None = None
 
     def projection(self, view: str) -> np.ndarray:
         """3x4 matrix taking a point in the side camera's frame to this view's normalised image plane."""
@@ -116,6 +119,24 @@ class Rig:
         look = np.array([0, 0, 1.0]) if view == "side" else self.R.T @ [0, 0, 1.0]
         return float(np.degrees(np.arctan2(look @ self.axes[:, 0], look @ self.axes[:, 2])))
 
+    def depth_m(self, view: str) -> float | None:
+        """How far in front of this camera the rower's hips are, along its line of sight (its z), in metres by the
+        rower's torso; None where the rig does not know where the hips are."""
+        if self.hips_m is None:
+            return None
+        hips = self.axes @ np.asarray(self.hips_m, dtype=float)  # in the side camera's frame
+        return float(hips[2] if view == "side" else (self.R @ hips + self.T.reshape(3))[2])
+
+    def swapped(self) -> "Rig":
+        """The same two laptops with their views exchanged, so the front45 camera's frame is the one all is in."""
+        R, T = self.R.T, -self.R.T @ self.T.reshape(3, 1)
+        moved = (-self.R.T @ self.T.reshape(3)) @ self.axes  # the front45 camera, forward, up and left of the side one
+        other = {"side": "front45", "front45": "side"}
+        return Rig({v: self.size[other[v]] for v in VIEWS}, {v: self.K[other[v]] for v in VIEWS}, R, T,
+                   self.R @ self.axes, self.middle_m - float(moved[2]), dict(self.half_m), -self.lag_s,
+                   self.miss_px, self.moments, self.created,
+                   None if self.hips_m is None else tuple(float(x) for x in np.subtract(self.hips_m, moved)))
+
     def to_dict(self) -> dict:
         return {
             "format": FORMAT, "created": self.created,
@@ -124,6 +145,7 @@ class Rig:
             "R": self.R.tolist(), "T": self.T.reshape(-1).tolist(), "axes": self.axes.tolist(),
             "middle_m": self.middle_m, "half_m": self.half_m, "lag_s": self.lag_s,
             "miss_px": round(self.miss_px, 2), "moments": self.moments,
+            **({} if self.hips_m is None else {"hips_m": list(self.hips_m)}),
         }
 
     @classmethod
@@ -133,7 +155,8 @@ class Rig:
         v = d["views"]
         return cls({n: tuple(v[n]["size"]) for n in VIEWS}, {n: np.array(v[n]["K"]) for n in VIEWS},
                    np.array(d["R"]), np.array(d["T"]).reshape(3, 1), np.array(d["axes"]), d["middle_m"],
-                   dict(d["half_m"]), d["lag_s"], d["miss_px"], d["moments"], d["created"])
+                   dict(d["half_m"]), d["lag_s"], d["miss_px"], d["moments"], d["created"],
+                   tuple(d["hips_m"]) if "hips_m" in d else None)
 
     def save(self, path: str | Path) -> Path:
         path = Path(path)
@@ -238,7 +261,7 @@ class _Stretch:
         q, px, counted = places(s, _axes(R, p[_FACING]), p[_MIDDLE], half, self.spread, self.body,
                                 8 if self.body is None else 3)
         if keep:
-            self.body, self.px = q, px[s.trust > 0]
+            self.body, self.px, self.counted = q, px[s.trust > 0], counted
         n = max(int((s.trust > 0).sum()), 1)
         seen = (np.sqrt(s.trust) * SOFT_PX * np.sqrt(np.log1p((px / SOFT_PX) ** 2))).ravel() / np.sqrt(n)
         by_joint = q.reshape(len(self), len(FITTED), 4)
@@ -300,16 +323,24 @@ class _Stretch:
                                [rig.lag_s, np.radians(rig.facing_deg("side")), rig.middle_m],
                                [rig.half_m[j] for j in FITTED]])
 
+    def hips(self) -> tuple[float, float, float]:
+        """The kept body's hips, forward, up and left of the side camera: each moment counted by how surely its
+        sightings placed them, so a moment nobody saw the hips in counts for nothing."""
+        hip = FITTED.index("hip")
+        at = self.body.reshape(len(self), len(FITTED), 4)[:, hip]
+        sure = self.counted.reshape(4, len(self), len(FITTED)).sum(0)[:, hip] + 1e-9
+        return tuple(float(np.average(at[:, i], weights=sure)) for i in (0, 1, 3))
+
     def rig(self, p: np.ndarray, now: datetime | None) -> Rig:
         R = cv2.Rodrigues(p[_ROT].reshape(3, 1))[0]
         half = {j: w for j, (w, _) in WIDTHS.items()} | {j: float(w) for j, w in zip(FITTED, p[_HALF])}
         created = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
         return Rig(self.size, {v: self.K(v, f) for v, f in zip(VIEWS, p[_FOCAL])}, R, p[_T].reshape(3, 1).copy(),
                    _axes(R, p[_FACING]), float(p[_MIDDLE]), half, float(p[_LAG]), float(np.median(self.px)),
-                   len(self), created)
+                   len(self), created, self.hips())
 
 
-def _seen_from(track: PoseTrack) -> list[tuple[float, float]]:
+def seen_from(track: PoseTrack) -> list[tuple[float, float]]:
     """Roughly which way the camera faces, in degrees from square to the rower's right side, and how many metres off it
     stands, from its picture alone: across it lie the shoulders by the sine of the angle and the reach by its cosine.
     Both ways round where the rower comes nearly straight at the camera or goes straight from it."""
@@ -343,7 +374,7 @@ def calibrate(side: PoseTrack, front: PoseTrack, lag_s: float, near: Rig | None 
     if near is not None and near.size == stretch.size:
         best = stretch.fit(stretch.start_from(near), 20)
     if best is None or not best[2] or np.median(stretch.px) > MAX_MISS_PX:
-        seen = [(a, b) for a in _seen_from(side) for b in _seen_from(front)]
+        seen = [(a, b) for a in seen_from(side) for b in seen_from(front)]
         tries = [stretch.start(a, b, down, lag_s) for a, b in seen for down in DOWN_DEG] \
             + [stretch.start(a, b, 0.0, lag_s) for a, b in STARTS]
         if best:

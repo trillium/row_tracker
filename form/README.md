@@ -319,11 +319,15 @@ row form keep TARGET         # copy a stream into a small checked HEVC MP4 by ha
 row form reread              # read kept rows again with the slow models (overnight; the launchd job runs it)
 ```
 
-- **Pages.** `https://studio.hippo-tilapia.ts.net:8766/camera?view=side` (the
-  laptop at the rower's right) and `.../camera?view=front45` (the one at the front
-  left). Both may stand anywhere (The side view from two cameras below). Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
+- **Pages.** Both laptops open the same link, `https://studio.hippo-tilapia.ts.net:8766/`
+  (it opens `/camera`), and stand anywhere (The side view from two cameras below). The hub
+  gives each laptop a place as its page joins, `side` or `front45`, and moves them by what
+  they see (Which laptop is which, below); the page's title names its place and its
+  `place` line where its camera stands. A link that still names a view
+  (`/camera?view=side`, from before) opens the same page, which offers that view once as
+  where its laptop stood. Each page asks for 1280x720 at 30 fps and sends H.264 (WebCodecs; JPEG where that is missing, a key frame
   each second, about 2.5 Mbps) over one WebSocket. A worker thread reads and
-  sends the frames, so a background tab keeps capturing. `/camera?view=side&codec=jpeg`
+  sends the frames, so a background tab keeps capturing. `/camera?codec=jpeg`
   forces the JPEG path. `GET /api/status` shows each view's clock, frame rate,
   drops and capture delay, who reads its pose and how fast, and the load
   average, and where a pose's time goes: `frame_size` and `frame_bytes`
@@ -833,6 +837,27 @@ With the feet out of both pictures the leg checks show `-` and the rest is still
 rower could not fit a whole body at any tilt on two real rows; at 45 degrees about 1.8 m does.
 
 `rowform.tri.angles.triangulate` gives each joint's point in space from the same placing.
+
+**Which laptop is which** (`rowform.tri.roles`). Both laptops open the same link, and no two can stand in the same spot,
+so what each one sees tells them apart. Each browser keeps an id for its laptop and the place the hub last gave it;
+the first laptop to join takes the place it last had, else the free one, and a second page on the same laptop takes
+its laptop's place. A third laptop waits until one of the two closes. Then, while a row is filmed:
+
+- **A first guess, within about ten seconds.** Before the cameras can be placed, each picture alone says how far round
+  its camera stands (how far apart the shoulders look beside the torso's length). If the laptop in the side place
+  stands more than 25 degrees farther round than the other, they trade places, once a row.
+- **The placing settles it.** Once the hub has placed both cameras, the side place goes to the one nearer square to
+  the rower's side, on either side, when it is more than 10 degrees nearer.
+- **Trading places mid-row** loses nothing: each stream so far is one laptop's, so its files go on under the other
+  place's name, the placing and the clocks' lag are turned round to match, and each page is told its new place. A
+  hub restarted after it films on into the right streams, and a restarted hub gives each laptop the place its page
+  names.
+- **Where each camera stands.** From the placing, each page's `place` line gives which way its camera faces in radians
+  (and degrees: 0 is square to the rower's right side, -0.79 the front right, -2.36 the front left, 3.14 square to
+  their left) and its z: how far in front of the camera the rower's hips are along its line of sight, in metres (the
+  rower's torso sets the scale, as everywhere in the placing), with when it was placed. Between rows it shows the last saved placing.
+  `/api/status` has the same under `rig.cameras` (`angle_rad`, `z_m`, `placed`), and `rig.swaps` counts this row's
+  moves. A rig saved before the hips were kept gives no z until the next placing.
 
 ## The overnight re-read (`row form reread`)
 

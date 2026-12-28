@@ -352,6 +352,30 @@ class Recording:
         """The page restarted its encoder: the next picture starts a new stream for the decoder."""
         self._need_key = True
 
+    def park(self) -> None:
+        """The first half of trading places with the other view (rowform.tri.roles): the stream's files step
+        aside, since both views' files of one row can share a name but for the view."""
+        aside = Paths(self.paths.spool.with_name(self.paths.spool.name + ".swap"),
+                      self.paths.meta.with_name(self.paths.meta.name + ".swap"), self.paths.track)
+        self._move(aside)
+
+    def rename(self, view: str) -> None:
+        """This camera turned out to stand in the other place: everything it filmed is still one camera's, so its
+        stream goes on under the other view's name. The open spool keeps writing into the renamed file. The live
+        model stays, as both views are read with the same one (HUB_MODELS)."""
+        self._move(Paths.for_recording(self.paths.track.parent, view, self.started_ms))
+        self.view = self._sink.view = view
+        self._framing = Framing(view)
+        self._near, self._shoulders = {"left": 0, "right": 0}, deque(maxlen=self._shoulders.maxlen)
+        self.look = {"hint": None}
+        write_meta(self.paths, view=view)
+
+    def _move(self, to: Paths) -> None:
+        for old, new in ((self.paths.spool, to.spool), (self.paths.meta, to.meta)):
+            if old.exists():
+                os.replace(old, new)
+        self.paths = to
+
     def add_pose(self, capture_ms: float, shape: tuple, landmarks: np.ndarray | None, source: str = "browser",
                  now_ms: float | None = None, dark: bool = False) -> None:
         """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time. `dark`:
