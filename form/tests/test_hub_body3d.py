@@ -10,10 +10,12 @@ import numpy as np
 import pytest
 
 from rowform.hub import server
-from rowform.hub.body3d import WINDOW_S, live_body
+from rowform.hub.body3d import MAX_EPI_PX, WINDOW_S, live_body
 from rowform.hub.gate import CaptureGate
 from rowform.join.live import LiveJoin
 from rowform.track import JOINT_NAMES
+from rowform.tri.angles import triangulate
+from rowform.tri.sideview import PX_PER_M, build_side_view
 from test_hub_server import until, watched_bridge
 from tririg import FRONT_LEFT, FRONT_RIGHT, SQUARE, H, W, film, rower, true_rig
 
@@ -68,11 +70,37 @@ def test_the_feet_are_ahead_the_left_is_left_and_the_shoulders_are_up(body):
     assert shoulder[2] - hip[2] > 0.3
 
 
-def test_a_joint_the_two_views_disagree_on_is_left_out(body):
+def test_one_wrong_sighting_of_a_wrist_is_outvoted_where_the_plain_meeting_of_two_rays_drops_it(body):
+    # The rower's ask, 2026-12-27: show the 3D body accurately from the merged points. The front view's model puts
+    # the right hand a hand's width low: its ray no longer meets the side view's, but the other three sightings of
+    # the pair still say where both wrists are.
+    rig = true_rig(body, FRONT_RIGHT, FRONT_LEFT)
+    s, f, truth = filmed(body)
+    f.xy[:, JOINT_NAMES.index("right_wrist"), 1] += 40.0
+    meeting = triangulate(rig, s, f, 0.0)
+    missed = meeting.epi_px[:, JOINT_NAMES.index("right_wrist")]
+    assert np.nanmin(missed) > MAX_EPI_PX  # the plain meeting sees two different guesses and draws no wrist
+    pts = live_body(rig, s, f, 0.0).message()["pts"]
+    assert sorted(pts) == sorted(JOINTS)
+    for name in ("left_wrist", "right_wrist"):
+        assert pts[name] == pytest.approx(rowers_axes(at(truth, name) - at(truth, "right_hip")) + pts["right_hip"],
+                                          abs=0.04), name
+
+
+def test_the_live_body_is_the_fit_the_built_side_view_reads_for_the_same_moment(body):
+    # The built side view (sideview.build_side_view) lays the fit's forward and up out as picture x and -y at
+    # PX_PER_M, shifted as a whole: its distances between joints are the fit's, which the live body must repeat.
+    rig = true_rig(body, FRONT_RIGHT, FRONT_LEFT)
     s, f, _ = filmed(body)
-    f.xy[:, JOINT_NAMES.index("right_wrist"), 1] += 40.0  # the front view's model guesses the hand a hand's width low
-    pts = live_body(true_rig(body, FRONT_RIGHT, FRONT_LEFT), s, f, 0.0).message()["pts"]
-    assert sorted(pts) == sorted(set(JOINTS) - {"right_wrist"})
+    f.xy[:, JOINT_NAMES.index("right_wrist"), 1] += 40.0
+    live = live_body(rig, s, f, 0.0)
+    pts = live.message()["pts"]
+    built = build_side_view(rig, s, f, 0.0)
+    frame = int(np.searchsorted(s.t, live.t - float(s.meta["t0"])))
+    for a, b in (("right_wrist", "right_hip"), ("right_knee", "right_ankle"), ("left_elbow", "right_shoulder")):
+        flat = (built.joint(a)[frame] - built.joint(b)[frame]) / PX_PER_M
+        got = np.subtract(pts[a], pts[b])
+        assert [got[0], got[2]] == pytest.approx([flat[0], -flat[1]], abs=1e-3), (a, b)
 
 
 def test_with_no_rig_yet_the_page_is_told_the_rig_is_still_being_learned(body):
