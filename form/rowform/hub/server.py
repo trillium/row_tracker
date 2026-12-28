@@ -955,7 +955,8 @@ class Hub:
                     device: str = "") -> Client | None:
         """A page is here: it takes its view from any page before it, and hears where things stand. None for an
         attempt the page gave up on, which can reach a busy hub after the one that took its place, and for a third
-        laptop while two others hold both places. A page that names its view itself and no laptop takes that view."""
+        laptop while two others hold both places. A page from before, which names its view and no laptop, takes that
+        view as it always did."""
         if device:
             view = self.place_for(device, view)
             if view is None:
