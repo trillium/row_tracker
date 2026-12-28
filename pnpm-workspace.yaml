@@ -5,6 +5,13 @@
 packages:
   - .
 
+# pnpm 11 and later stop an install with ERR_PNPM_IGNORED_BUILDS when a dependency's build script has no ruling here,
+# so a new dependency with one needs an entry. These two scripts only check for a prebuilt binary, which each package
+# installs per platform (@img/sharp-*, @unrs/resolver-binding-*); pnpm 10 skips them by default, and false keeps that.
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
+
 overrides:
   '@types/react': 19.2.2
   '@types/react-dom': 19.2.2

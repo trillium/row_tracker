@@ -9,10 +9,16 @@ overrides: `pnpm install --frozen-lockfile` stopped with `ERR_PNPM_LOCKFILE_CONF
 dropped both overrides from the lockfile and rewrote about 270 of its lines. The overrides now also sit in a new
 `pnpm-workspace.yaml`, which pnpm 10.5.1 and later read. They stay in `package.json` too, since pnpm 9 and pnpm 10
 before 10.5.1 read only that copy, and Vercel builds with pnpm 9 or 10. The file lists `packages: [.]` because pnpm 9
-refuses a `pnpm-workspace.yaml` without one. A frozen install now passes under pnpm 9.0, 9.15, 10.0, 10.5, 10.34, 11.29,
-12.9 and 12.31, each with `@types/react` and `@types/react-dom` 19.2.2. A plain install leaves the lockfile unchanged.
-pnpm 11 and later still warn that they ignore `pnpm.overrides` in `package.json`; that copy is for the older versions.
-Nothing on the site changes.
+refuses a `pnpm-workspace.yaml` without one.
+
+pnpm 11 and later also stopped the install with `ERR_PNPM_IGNORED_BUILDS`, since nothing ruled on the build scripts of
+`sharp` and `unrs-resolver`. Both scripts only check for the prebuilt binary each package already installs, and pnpm 10
+skips them by default, so `allowBuilds` in `pnpm-workspace.yaml` now denies both, which pnpm 10.34 reads as well.
+
+A frozen install, build scripts included, now passes under pnpm 9.0, 9.15, 10.0, 10.5, 10.20, 10.34, 11.29, 12.9 and
+12.31, each with `@types/react` and `@types/react-dom` 19.2.2, and `sharp` and `unrs-resolver` load in every one. A plain
+install leaves the lockfile unchanged. pnpm 11 and later still warn that they ignore `pnpm.overrides` in
+`package.json`; that copy is for the older versions. Nothing on the site changes.
 
 ## 2026-12-28 — the yearly recap page moved to the row site
 

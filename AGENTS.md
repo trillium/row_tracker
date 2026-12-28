@@ -22,6 +22,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   §6 dispatch → §7 main log flow. Call `row --help` for subcommands.
 - pnpm overrides live twice, in `pnpm-workspace.yaml` (pnpm 10.5.1 and later) and in `package.json`'s
   `pnpm.overrides` (pnpm 9, which Vercel may build with). Change both together; the yaml's header says why.
+  pnpm 11 and later fail an install on a dependency build script that `allowBuilds` there does not rule on.
 - Bash tests for the streak rule: `npm run test:sh` (runs `tests/streak_test.sh`).
   Jest (`npm test`) covers the `src/` web view only. `row.sh` needs macOS
   `date -j`; where a GNU `date` comes first on PATH, run tests with
