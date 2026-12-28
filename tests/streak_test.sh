@@ -190,6 +190,44 @@ else
 fi
 rm -rf "$BARE_TMP"
 
+# ── Case 8: `row year`'s Best line takes the most rows of any streak, ─────────
+# the still-running one included (a fixed bug left a running streak with more
+# rows than every ended one out of Best). The fixture is the real log's 2025 rows
+# (tests/fixtures/rows-2025.txt, a copy of rows.txt up to 2026). A past year walks
+# Jan 01 -> Dec 31 whatever today is, so these readings never move; the streak
+# still running on Dec 31 is 2025-09-24 -> 2025-12-31, 99 days and 128 rows.
+year_best() {
+  local year="$1" rows_content="$2" tmp out
+  tmp="$(mktemp -d)"
+  cp "$ROW_SH" "$tmp/row.sh"
+  printf '%s' "$rows_content" > "$tmp/rows.txt"
+  out="$(cd "$tmp" && bash ./row.sh year "$year" 2>&1)"
+  rm -rf "$tmp"
+  grep -E '^Best:' <<<"$out" | sed -E $'s/\033\\[[0-9;]*m//g'
+}
+
+assert_equal() {
+  local name="$1" want="$2" got="$3"
+  if [ "$got" = "$want" ]; then
+    echo "ok   - $name ($got)"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL - $name: want '$want', got '$got'"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+YEAR_2025="$(cat "$SCRIPT_DIR/fixtures/rows-2025.txt")"
+# The same log from 2025-08-13 on: the ended streaks are 12, 6 and 6 rows, so the
+# running streak's 128 rows are the most.
+YEAR_2025_LATE="$(awk '$0 >= "2025-08-13" && $0 < "2026-"' <<<"$YEAR_2025")"
+assert_equal "case8: running streak holds the most rows" \
+  "Best:  99d 128r | Current:  99d 128r (bank  29)" "$(year_best 2025 "$YEAR_2025_LATE")"
+# The whole 2025 log: the ended 2025-03-10 -> 2025-08-06 streak (150 days, 150
+# rows) has more rows than the running one, so Best keeps it.
+assert_equal "case8: an ended streak with more rows stays Best" \
+  "Best: 150d 150r | Current:  99d 128r (bank  29)" "$(year_best 2025 "$YEAR_2025")"
+
 echo ""
 echo "streak tests: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

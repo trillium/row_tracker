@@ -1,5 +1,14 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — row year's Best counts the streak still running
+
+Files: row.sh, tests/streak_test.sh, tests/fixtures/rows-2025.txt, CHANGELOG.md
+
+`row year`'s Best line shows the most days and the most rows of any streak in the year. It left out the rows of the
+streak still running at the end of the walk, so a running streak with more rows than every ended one showed someone
+else's rows. On the 2025 log from Aug 13 on, Best read 99d 12r; it now reads 99d 128r. The whole 2025 and 2026 logs
+read the same as before (150d 150r and 137d 137r), since an ended streak holds the most rows there.
+
 ## 2026-12-27 — head tilt against this row's own level
 
 Files: form/README.md, form/rowform/headtilt.py, form/rowform/hub/pipeline.py, form/rowform/hub/server.py,
