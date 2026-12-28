@@ -9,8 +9,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   calendar day through the single `_streak_step` function so they can never
   disagree. Never edit `rows.txt` — it is the real training log; copy it into
   fixtures instead.
-- The yearly recap lives in `src/app/wrapped` and `src/lib/wrapped`; its streak walk
-  ports row.sh's `_streak_step` and must change with it; its Jest test
+- The yearly recap page lives in pm5-ha-bridge (`row.trilliumsmith.com/wrapped/<year>`), not here.
+  `src/lib/wrapped` keeps the year's numbers for the home page's link preview; its streak walk
+  ports row.sh's `_streak_step` and must change with it (as must pm5-ha-bridge's `pm5_wrapped.py`); its Jest test
   (`src/__tests__/wrappedStats.test.ts`) pins `row year`'s numbers on a copy of `rows.txt`.
   The home page's link preview (`src/app/opengraph-image.tsx`, `src/components/CelebrationCard.tsx`)
   draws pm5-ha-bridge's year-goal takeover (strokes.html) from the same walk; `src/__tests__/homePreview.test.ts`

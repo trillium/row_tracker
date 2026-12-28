@@ -1,5 +1,13 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — the yearly recap page moved to the row site
+
+Files: src/app/wrapped/ (removed), src/components/wrapped/ (removed), src/__tests__/wrappedStory.test.tsx (removed),
+AGENTS.md, CHANGELOG.md
+
+`/wrapped/<year>` is now served by pm5-ha-bridge on row.trilliumsmith.com, so the copy here is gone and its
+addresses answer 404. `src/lib/wrapped` stays: the home page's link preview reads the year's numbers from it.
+
 ## 2026-12-28 — the home page's link preview takes the look of the end-of-row celebration
 
 Files: src/app/opengraph-image.tsx, src/components/CelebrationCard.tsx, src/lib/preview.ts, src/lib/cardFonts.ts,
