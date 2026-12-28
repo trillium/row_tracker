@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..headtilt import attach_head
 from ..rules import RULES, TIMERS, StrokeResult, Thresholds, rested, score, timed_by
 from ..session import camera_info, link_row, view_warnings
 from ..strokes import segment
@@ -193,6 +194,7 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     sync: dict = {"pair_tolerance_s": PAIR_TOLERANCE_S, "front45_offset": None, "paired_frames": 0}
 
     fronts: list[FrontStroke]
+    offset = None
     if front is not None:
         views["front45"] = {"track": front_name, "model": front.meta.get("model"),
                             "frames": len(front), "t0": float(front.meta.get("t0", 0.0))}
@@ -227,6 +229,8 @@ def join_row(side: PoseTrack, front: PoseTrack | None, pm5: list[PM5Stroke], row
     for r in results if reading.source == SIDE_CAMERA else []:
         # Catch times are kept to the hundredth of a second (rowform.rules.score).
         r.posture = next((p for t, p in (posture or {}).items() if abs(t - r.t_catch) < 0.005), r.posture)
+    # After the kept posture replaces the track's, so the tilt stays with that stroke either way.
+    attach_head(results, side, front, offset)
     camera_only = [] if match is None else score(k, [s for i, s in enumerate(segments) if i not in paired_pm5], th)
     sync["pm5"] = {"strokes": len(pm5), "matched": 0 if match is None else len(match.pairs)}
     if match is not None:

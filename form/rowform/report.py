@@ -100,6 +100,16 @@ def posture_lines(strokes: list[dict]) -> list[str]:
              f"  {'Back curve':<13}{med('catch', 'back'):<9}{med('finish', 'back'):<9}roundest {med('back_roundest')}",
              "  hinge + toward the feet, - leaning back; neck + head forward of the torso line;",
              "  back + rounded, - arched; - where that part was not seen"]
+    heads = [p.get("head") or {} for p in rows]
+    tilts = [h.get("tilt") for h in heads if h.get("tilt") is not None]
+    diffs = [h.get("diff") for h in heads if h.get("diff") is not None]
+    if tilts:
+        shown = _median(diffs)
+        against = "the row's level is not set yet" if shown is None else (
+            "level with this row" if round(shown) == 0 else
+            f"{abs(shown):.0f}\u00b0 {'lower' if shown > 0 else 'higher'} than this row")
+        lines.append(f"  Head tilt {_deg(_median(tilts))}, {against}")
+        lines.append("  head + nose below the ear; compared with this row's own level, never a fixed angle")
     if any(p.get("neck_from") == NECK_FROM for p in rows):
         lines.append("  neck read again by RTMPose whole-body at the catch, the finish and its most forward picture")
     return lines
@@ -107,10 +117,18 @@ def posture_lines(strokes: list[dict]) -> list[str]:
 
 def stroke_posture_line(p: dict) -> str:
     c, f = p.get("catch", {}), p.get("finish", {})
-    return (f"Posture: hinge catch {_deg(c.get('hinge'))} finish {_deg(f.get('hinge'))} "
+    line = (f"Posture: hinge catch {_deg(c.get('hinge'))} finish {_deg(f.get('hinge'))} "
             f"({_deg(p.get('hinge_back_most'))} to {_deg(p.get('hinge_forward_most'))}); "
             f"neck catch {_deg(c.get('neck'))} finish {_deg(f.get('neck'))}; "
             f"back catch {_deg(c.get('back'))} finish {_deg(f.get('back'))} (roundest {_deg(p.get('back_roundest'))})")
+    head = p.get("head") or {}
+    if head.get("tilt") is not None:
+        diff = head.get("diff")
+        against = "" if diff is None else (
+            ", level with this row" if round(diff) == 0 else
+            f", {abs(diff):.0f}\u00b0 {'lower' if diff > 0 else 'higher'} than this row")
+        line += f"; head {_deg(head['tilt'])}{against}"
+    return line
 
 
 def render(session: dict, detail: bool = False, color: bool = False) -> str:

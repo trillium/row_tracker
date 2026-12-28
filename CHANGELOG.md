@@ -1,5 +1,18 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — head tilt against this row's own level
+
+Files: form/README.md, form/rowform/headtilt.py, form/rowform/hub/pipeline.py, form/rowform/hub/server.py,
+form/rowform/join/session.py, form/rowform/report.py, form/tests/test_headtilt.py, CHANGELOG.md
+
+The hub sends how far the head sits from this row's own usual, for the strokes page to print as "head 20° lower"
+once the bridge accepts the new posture name. The angle is the near ear to the nose, below level, from the 45-degree
+camera's live points (the side camera only when that one is not filming). Each stroke keeps the median, and the
+difference from the running median of the strokes before it. Nothing is sent until about 20 strokes have set the
+level: the angle moved 10 to 14 degrees between rows, so it is never a fixed angle. It is a measure, with no warning
+and no left or right turn. Restart the bridge onto that acceptance before restarting the hub, or the bridge refuses
+the pose.
+
 ## 2026-12-27 — a square side camera no longer hides which laptop to move
 
 Files: form/README.md, form/rowform/hub/server.py, form/tests/test_hub_placing.py, CHANGELOG.md
