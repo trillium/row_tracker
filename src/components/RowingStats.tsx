@@ -3,14 +3,14 @@ import {
   getCurrentDateInTimezone,
   getDaysPassedThisYear,
 } from "../lib/dateHelpers";
-import { countLines } from "../lib/countLines";
+import { countRowsInYear, readRowsFile } from "../lib/countRows";
 import clsx from "clsx";
 import React from "react";
 
 export async function RowingStats() {
   const timezone = await getTimezone();
   const today = await getCurrentDateInTimezone(timezone);
-  const rows = await countLines();
+  const rows = countRowsInYear(await readRowsFile(), today.getFullYear());
   const daysPassedThisYear = getDaysPassedThisYear(today);
   const rowBoolean = daysPassedThisYear - rows <= 0;
 
