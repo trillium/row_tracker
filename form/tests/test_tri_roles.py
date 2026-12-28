@@ -35,7 +35,7 @@ def test_the_rig_turned_round_is_the_same_two_laptops_seen_from_the_other(body, 
     (FRONT_RIGHT, Laptop(-160.0), True),  # nearly square on the rower's left side is the side camera too
     (SQUARE, FRONT_LEFT, False),
     (FRONT_RIGHT, FRONT_LEFT, False),  # both 45 degrees round: neither is the better side camera
-    (Laptop(-40.0), FRONT_LEFT, False),  # 5 degrees nearer square is no reason to trade
+    (FRONT_RIGHT, Laptop(-140.0), False),  # 5 degrees nearer square is no reason to trade
 ], ids=["crossed", "square on the left", "right", "both at 45", "nearly the same"])
 def test_the_placing_says_when_the_laptops_hold_each_others_places(body, side, front, crossed):
     assert rig_crossed(true_rig(body, side, front)) is crossed
