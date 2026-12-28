@@ -12,6 +12,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - The yearly recap lives in `src/app/wrapped` and `src/lib/wrapped`; its streak walk
   ports row.sh's `_streak_step` and must change with it; its Jest test
   (`src/__tests__/wrappedStats.test.ts`) pins `row year`'s numbers on a copy of `rows.txt`.
+  The home page's link preview (`src/app/opengraph-image.tsx`, `src/components/CelebrationCard.tsx`)
+  draws pm5-ha-bridge's year-goal takeover (strokes.html) from the same walk; `src/__tests__/homePreview.test.ts`
+  pins its numbers to the bridge's `pm5_activity.report`.
 - `row.sh` layout: §0 paths/colors (once) → §1 streak core (`_streak_step`,
   `compute_streaks`, must stay in sync) → §2 helpers (date/count, `mark_field`,
   `year_pace`, `slack_text`/`slack_post`) → §5 `cmd_*` subcommands →
