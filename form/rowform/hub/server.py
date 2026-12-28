@@ -26,7 +26,9 @@ from urllib.parse import urlsplit
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from .. import moments
+from ..headtilt import RowHead, with_head
 from ..join.live import LiveJoin
+from ..join.pm5 import PM5Stroke
 from ..tri import viewcheck
 from ..tri.calibrate import RIG_FILE, CalibrationError, Rig, SpotsError, place
 from ..tri.judge import BOTH_CAMERAS, UNREAD
@@ -162,6 +164,8 @@ class Hub:
         self.page_watch_s = PAGE_WATCH_S
         self.camera_url = camera_url
         self.live = LiveJoin()
+        self.head = RowHead()  # this row's head tilt; a new row replaces it (_begin_row)
+        self._head_at: dict[str, int] = {}
         self._stroke_log: StrokeLog | None = None  # the PM5's strokes of the row being filmed
         self._row_ms: float | None = None  # when the cameras came on for that row: what its streams share
         self.stopping = False
@@ -253,6 +257,8 @@ class Hub:
         self.place_error = self.place_advice = None
         self._room, self._saved_rig = self._load_room(), self._load_rig()
         self.live = LiveJoin()
+        self.head = RowHead()
+        self._head_at = {}
         self._row_ms = row_ms
         self._stroke_log = StrokeLog(self.sessions_dir, row_ms, after=earlier_piece(self.sessions_dir, row_ms))
         self.back = BackLive(self.sessions_dir, row_ms)
@@ -289,6 +295,10 @@ class Hub:
         if self._stroke_log is not None:
             self._stroke_log.add(msg)
         self.live.add_stroke(msg)
+        stroke = PM5Stroke.from_message(msg)
+        if stroke is not None:
+            self._feed_head()
+            self.head.stroke(stroke.t)
 
     def on_count(self, count: int | None) -> None:
         """The PM5's own stroke count, from the bridge's status messages: what the row's stroke log should reach."""
@@ -748,6 +758,25 @@ class Hub:
         except OSError as exc:  # the row is filmed all the same; its copy is asked for by name while it films
             log.warning("could not list row %s for the copy of its recordings: %s", stamp(self._row_ms), exc)
 
+    def _feed_head(self) -> None:
+        """The pictures the preferred camera has scored since the last stroke, into this row's level.
+
+        The 45-degree camera when it is filming, otherwise the side camera. A recording that keeps no
+        frames (a stand-in) changes nothing."""
+        view = "front45" if "front45" in self.recordings else ("side" if "side" in self.recordings else None)
+        if view != self.head.source:
+            self.head.use(view)
+            self._head_at.clear()
+        frames = getattr(self.recordings.get(view), "head_frames", None) if view else None
+        if not frames:
+            return
+        at = self._head_at.get(view, 0)
+        if at > len(frames):
+            at = 0
+        for t, tilt in frames[at:]:
+            self.head.note(t, tilt)
+        self._head_at[view] = len(frames)
+
     def _to_bridge(self, view: str, pts: dict | None, width: int, height: int, look: dict | None = None) -> None:
         """A view's newest pose up the bridge feed, at most POSE_OUT_HZ a second, from whichever source reads it.
         The points are shares of the picture's width and height, so a drawing needs the picture's size
@@ -761,6 +790,8 @@ class Hub:
             # A side camera turned from square sends no hinge (Recording.look), but the back is read from both.
             message["posture"] = {**(look["posture"] or {"hinge": None}),
                                   "back": self.back.now() if self.back is not None else None}
+        self._feed_head()
+        with_head(message, view, self.head.source, self.head.reading())
         self.pose_out(view, message)
 
     def accept_frame(self, client: Client, data: bytes) -> None:

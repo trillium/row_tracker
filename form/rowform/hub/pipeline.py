@@ -27,6 +27,7 @@ import socket
 import subprocess
 import sys
 import time
+import math
 from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -35,6 +36,7 @@ import numpy as np
 
 from .. import head, moments
 from ..framing import Framing, shoulder_share
+from ..headtilt import frame_tilt
 from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..session import TURNED
@@ -310,6 +312,8 @@ class Recording:
         # picture alone can name the far side (RTMPose, with no depth, in 4-19% of the Navy video's pictures).
         self._near = {"left": 0, "right": 0}
         self._shoulders: deque[float] = deque(maxlen=150)  # how wide apart they looked, over the last few seconds
+        # Each scored picture's head tilt, (epoch seconds, degrees), for the row's live level (rowform.headtilt).
+        self.head_frames: list[tuple[float, float]] = []
         self._need_key = True  # the hub's model starts on a keyframe, whenever it is first needed
         self._proc = None
         self._spool = SpoolWriter(self.paths)
@@ -353,6 +357,9 @@ class Recording:
         """One frame's landmarks, read by the page's browser or the hub's model; capture_ms is hub time."""
         self._sink.add(capture_ms, shape, landmarks)
         self._sources.add(source)
+        tilt = frame_tilt(landmarks)
+        if math.isfinite(tilt):
+            self.head_frames.append((capture_ms / 1000.0, tilt))
         look = {"hint": self._framing.update((capture_ms - self.started_ms) / 1000.0, landmarks, shape)}
         if self.view == "side":
             if landmarks is not None:

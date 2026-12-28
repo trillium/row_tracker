@@ -218,7 +218,9 @@ def test_each_stroke_keeps_the_posture_the_hub_read_after_the_row(tmp_path, scor
     save_posture(results, side)
 
     data = json.loads(run_join(JoinJob(tmp_path, {"side": meta}), rows_file=None).read_text())
-    assert [s["views"]["side"]["posture"] for s in data["strokes"]] == [r.posture for r in results]
+    # Head tilt is a later measure on the same posture (rowform.headtilt); this test owns the kept neck.
+    kept = [{k: v for k, v in s["views"]["side"]["posture"].items() if k != "head"} for s in data["strokes"]]
+    assert kept == [r.posture for r in results]
     assert {s["views"]["side"]["posture"]["neck_from"] for s in data["strokes"]} == {"rtmpose"}
     text = render(data, detail=True)
     assert "Posture, median of 2 strokes (measured, not judged):" in text

@@ -120,15 +120,18 @@ the legs were out of the picture for most of a row the report says so; rules
 
 ## Posture
 
-Beside the rules, each stroke records three posture measures from the side
-view (`rowform.posture`), at the catch, at the finish, and their extremes over
-the stroke. They are measures, not verdicts: no rule passes or fails on them.
+Beside the rules, each stroke records posture measures. The hinge, the neck
+and the back's curve come from the side view (`rowform.posture`), at the catch,
+at the finish, and their extremes over the stroke. Head tilt is the stroke's
+median, not a catch or a finish (`rowform.headtilt`). They are measures, not
+verdicts: no rule passes or fails on them.
 
 | Measure | What it is | Sign |
 | --- | --- | --- |
 | Torso hinge | the hip-to-shoulder line's angle from vertical | + toward the feet, - leaning back |
 | Neck | the shoulder-to-ear line's angle from the hip-to-shoulder line | + head forward of the torso's line, - back |
 | Back curve | the angle between straight lines along the lower and upper half of the back's outline | + rounded, - arched, 0 flat |
+| Head tilt | the near-ear-to-nose line's angle below level, each stroke's median, shown as the difference from this row's own running median | + nose below the ear; the difference + lower than this row |
 
 The back's outline is read from MediaPipe's body mask: at nine points
 along the hip-to-shoulder line, the edge of the body straight behind it. On the
@@ -147,6 +150,8 @@ comes only from the re-score. The camera hub reads the back's curve live another
 way, from both cameras in 3D, to warn of a rounded catch (Live back curve under
 Camera hub below). The report prints the session's medians; `--detail` adds each
 stroke's.
+
+Head tilt is read from the live RTMPose points (`rowform.headtilt`): the 45-degree camera when it is filming, and the side camera only when that one is not. The nose and the nearer ear must each score 0.3 or more. Nothing is shown until about 20 strokes have set this row's level, because the angle itself moved 10 to 14 degrees between rows (a cap, the chin or where the laptop stood), so it is never compared with a fixed angle. On the Dec 23, 2026 row in a ball cap, the hub's saved 45-degree track read 15 degrees lower than its running level from 4:55 to 5:00 PM (18 on the strongest RTMPose model, against the earlier 20-degree reading from that row's usual level); the lighter live model reads the usual level about 2 degrees higher, as ROT-51's live-model comparison showed. It is a measure: no warning, and it does not read a turn to the left or the right. Each stroke's tilt and that difference are kept with the stroke's posture in the joined session.
 
 The camera hub reads the neck again after the row with RTMPose whole-body
 (`rowform.head`, [rtmlib](https://github.com/Tau-J/rtmlib), Apache-2.0), whose
@@ -542,7 +547,15 @@ row form reread              # read kept rows again with the slow models (overni
   The side view's pose also carries its `posture` (`{"hinge": -37.6, "back":
   {"deg": 9.4, "trusted": true, "warn": false}}`, the hinge as the camera page
   prints it, the back as Live back curve above reads it, or null), which the
-  rowing page prints under the side figure.
+  rowing page prints under the side figure. Once about 20 strokes have set this
+  row's level, the pose of the camera that read the head (the 45-degree camera
+  when it is filming, otherwise the side camera) also carries `head`
+  (`{"tilt": 11.5, "diff": 19.8}`, the stroke's median angle below level and how
+  far that sits from this row's own median; positive is the nose below the ear,
+  and a positive difference is lower than this row). The rowing page prints
+  that difference under the 45-degree figure, such as `head 20° lower`, and
+  beside the hinge and the back under the 3D body where that figure stands
+  alone on a phone. It is a measure, with no warning.
 - **Live 3D body on `/strokes`.** At the same rate, while the cameras film, the hub
   pairs both views' last 3 s through the rig (`rowform.tri.angles.triangulate`) and
   sends the newest moment both saw as one body (`rowform.hub.body3d`):
