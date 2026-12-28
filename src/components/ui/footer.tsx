@@ -7,7 +7,7 @@ export default function Footer() {
         This website made by Trillium{" "}
         <Link
           className="font-bold text-primary-500 underline"
-          href="while_rowing"
+          href="/while_rowing"
         >
           while rowing
         </Link>
