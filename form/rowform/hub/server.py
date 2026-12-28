@@ -431,7 +431,8 @@ class Hub:
             live.use(rig, placed=True)
             found_at, found_for, said = time.monotonic(), live, self.rig_message()
             self.place_error = self.place_advice = None
-            if roles.rig_crossed(rig):
+            crossed = roles.rig_crossed(rig)
+            if crossed:  # which tells each page its place too
                 await self._swap_places(f"placed at {rig.facing_deg('side'):.0f} and {rig.facing_deg('front45'):.0f} "
                                         f"degrees, the side one farther round")
             if self.rig_message() != said:
@@ -440,7 +441,8 @@ class Hub:
             log.info("cameras placed: side %.0f deg, front-left %.0f deg from square; a joint misses by %.0f px",
                      rig.facing_deg("side"), rig.facing_deg("front45"), rig.miss_px)
             self._new_room = {}  # the next picture of each camera shows the room this rig belongs to
-            await self._tell_places()
+            if not crossed:
+                await self._tell_places()
 
     async def _first_guess(self, tails: list) -> None:
         """Before the cameras can be placed: if each picture alone says the side laptop stands farther round than
