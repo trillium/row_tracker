@@ -1,5 +1,22 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — the home page's link preview takes the look of the end-of-row celebration
+
+Files: src/app/opengraph-image.tsx, src/components/CelebrationCard.tsx, src/lib/preview.ts, src/lib/cardFonts.ts,
+src/lib/wrapped/stats.ts, src/assets/fonts/, src/__tests__/homePreview.test.ts,
+src/__tests__/fixtures/rows-2026-12-28.txt, AGENTS.md, CHANGELOG.md
+
+A shared link to the home page unfurled into a black box with a green or red border and three lines of plain text.
+The picture is now drawn as the end card of the year-goal celebration that pm5-ha-bridge's strokes page plays at the
+end of a row: a gold ring with one tick per row of the year's goal, lit for each row so far, the year's rows as a gold
+title, and the celebration's five numbers (km rowed, days rowed, day streak, most in a day, best row streak), with
+confetti round the edges. Once the goal is reached, the trophy stands in the ring and the line under the title reads
+"2026 goal complete"; until then the ring holds the year and that line says how many rows ahead of or behind pace the
+year is. The numbers come from the yearly recap's walk of rows.txt, which now also keeps the best row streak (the
+most rows in one streak, as `row`'s Highscores count them), and a test checks them against the bridge's own activity
+report on a copy of the log. The picture is still a still PNG, drawn by next/og at build time; four weights of Inter
+(SIL OFL) are bundled for the heavy numbers, since next/og ships only a regular weight.
+
 ## 2026-12-28 — a shared link to the home page shows its preview image
 
 Files: src/app/layout.tsx, src/app/wrapped/[year]/page.tsx, CHANGELOG.md

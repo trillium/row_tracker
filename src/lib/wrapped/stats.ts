@@ -32,6 +32,9 @@ export interface WrappedStats {
   daysInYear: number;
   goal: number;
   longestStreak: StreakSpan | null;
+  /** Most rows in one streak, as `row`'s Highscores count them: the running
+   * streak's rows after each day, so not always the longest streak's. */
+  bestRowStreak: number;
   activeStreak: { days: number; rows: number; bank: number } | null;
   coveredRestDays: number;
   streakCount: number;
@@ -109,6 +112,7 @@ interface Walk {
   daily: number[];
   daysRowed: number;
   longest: StreakSpan | null;
+  bestRowStreak: number;
   active: { days: number; rows: number; bank: number } | null;
   covered: number;
   streakCount: number;
@@ -129,7 +133,7 @@ function walkYear(lines: string[], year: number, asOf: string, undated: number):
   const start = dayStart(year);
 
   // Mirrors row.sh _streak_step: ds day streak, rs row streak, bank rest credits.
-  let ds = 0, rs = 0, bank = 0, covered = 0, streakCount = 0, daysRowed = 0;
+  let ds = 0, rs = 0, bank = 0, covered = 0, streakCount = 0, daysRowed = 0, bestRs = 0;
   let streakStart = "";
   let longest: StreakSpan | null = null;
   const closeStreak = (endIdx: number) => {
@@ -158,13 +162,14 @@ function walkYear(lines: string[], year: number, asOf: string, undated: number):
       closeStreak(i - 1);
       ds = 0; rs = 0; bank = 0;
     }
+    if (rs > bestRs) bestRs = rs;
   }
   let active: Walk["active"] = null;
   if (ds > 0) {
     closeStreak(last);
     active = { days: ds, rows: rs, bank };
   }
-  return { daily, daysRowed, longest, active, covered, streakCount, paceSeries };
+  return { daily, daysRowed, longest, bestRowStreak: bestRs, active, covered, streakCount, paceSeries };
 }
 
 function undatedFor(lines: string[], year: number): number {
@@ -279,6 +284,7 @@ export function wrappedStats(lines: string[], year: number, asOf: string): Wrapp
     daysInYear,
     goal: daysInYear,
     longestStreak: w.longest,
+    bestRowStreak: w.bestRowStreak,
     activeStreak: w.active,
     coveredRestDays: w.covered,
     streakCount: w.streakCount,
