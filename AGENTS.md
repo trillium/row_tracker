@@ -9,6 +9,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   calendar day through the single `_streak_step` function so they can never
   disagree. Never edit `rows.txt` — it is the real training log; copy it into
   fixtures instead.
+- The yearly recap lives in `src/app/wrapped` and `src/lib/wrapped`; its streak walk
+  ports row.sh's `_streak_step` and must change with it; its Jest test
+  (`src/__tests__/wrappedStats.test.ts`) pins `row year`'s numbers on a copy of `rows.txt`.
 - `row.sh` layout: §0 paths/colors (once) → §1 streak core (`_streak_step`,
   `compute_streaks`, must stay in sync) → §2 helpers (date/count, `mark_field`,
   `year_pace`, `slack_text`/`slack_post`) → §5 `cmd_*` subcommands →

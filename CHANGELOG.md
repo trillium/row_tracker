@@ -1,5 +1,12 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — a yearly rowing recap
+
+Files: src/app/wrapped/, src/components/wrapped/, src/lib/wrapped/, src/__tests__/, package.json, AGENTS.md, CHANGELOG.md
+
+The site has a yearly recap at /wrapped/<year>: a short story of the year's rows with a card to share. It reads
+rows.txt only and is built with the site, so it stays current after every row. The shared link shows the card.
+
 ## 2026-12-27 — row year's Best counts the streak still running
 
 Files: row.sh, tests/streak_test.sh, tests/fixtures/rows-2025.txt, CHANGELOG.md
