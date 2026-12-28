@@ -1,5 +1,16 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — the home page's link preview shows its whole border
+
+Files: src/app/opengraph-image.tsx, src/__tests__/opengraphImage.test.ts, CHANGELOG.md
+
+The 1200 x 630 preview picture drew its rounded green or red box with a 32 px margin beside width and height 100%, so
+the box sat 32 px right of and below the picture's corner: its right and bottom border fell outside the picture, and a
+32 px transparent strip ran along the top and left (57,782 transparent pixels). The 32 px inset is now the padding of a
+full-size black frame, and the bordered box fills the space inside it. The picture is fully opaque, the 8 px border
+shows on all four sides with its rounded corners, and the three lines of text sit centred in the box, 32 px higher than
+before. A Jest test renders the picture through next/og's own renderer and checks both.
+
 ## 2026-12-28 — a shared link to the home page shows its preview image
 
 Files: src/app/layout.tsx, src/app/wrapped/[year]/page.tsx, CHANGELOG.md

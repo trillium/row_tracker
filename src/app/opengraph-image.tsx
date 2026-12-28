@@ -64,32 +64,43 @@ export default async function Image() {
     );
   }
 
+  // The 32 px inset is the black frame's padding, not a margin on the bordered
+  // box: a margin beside width and height 100% pushes the box past the
+  // picture's right and bottom edges and leaves a transparent strip top and left.
   return new ImageResponse(
     (
       <div
         style={{
-          fontSize: 64,
           background: "black",
           width: "100%",
           height: "100%",
           display: "flex",
-          flexDirection: "column",
-          alignItems: "flex-start",
-          justifyContent: "center",
-          padding: 64,
-          margin: 32,
-          border: `8px solid ${rowBoolean ? "#22c55e" : "#ef4444"}`,
-          borderRadius: 32,
+          padding: 32,
           boxSizing: "border-box",
         }}
       >
         <div
-          style={{ fontWeight: 700, marginBottom: 24, color: "white" }}
-        >{`Days passed this year: ${daysPassedThisYear}`}</div>
-        <div
-          style={{ fontWeight: 700, marginBottom: 24, color: "white" }}
-        >{`Rows this year: ${rows}`}</div>
-        {statusDiv}
+          style={{
+            fontSize: 64,
+            flexGrow: 1,
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            justifyContent: "center",
+            padding: 64,
+            border: `8px solid ${rowBoolean ? "#22c55e" : "#ef4444"}`,
+            borderRadius: 32,
+            boxSizing: "border-box",
+          }}
+        >
+          <div
+            style={{ fontWeight: 700, marginBottom: 24, color: "white" }}
+          >{`Days passed this year: ${daysPassedThisYear}`}</div>
+          <div
+            style={{ fontWeight: 700, marginBottom: 24, color: "white" }}
+          >{`Rows this year: ${rows}`}</div>
+          {statusDiv}
+        </div>
       </div>
     ),
     {
