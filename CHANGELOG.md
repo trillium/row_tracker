@@ -1,5 +1,17 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — `npm run lint` loads its config and lints the site
+
+Files: eslint.config.mjs, CHANGELOG.md
+
+`npm run lint` stopped before linting anything. Its config imported `@eslint/eslintrc`, which `package.json` does not
+declare, so a pnpm install that does not hoist it ended in `ERR_MODULE_NOT_FOUND`; where it was hoisted, `FlatCompat`
+failed with "Converting circular structure to JSON", since `eslint-config-next` 16 ships flat configs. The config now
+spreads `eslint-config-next/core-web-vitals` and `eslint-config-next/typescript` directly. It also ignores
+`form/.venv/` and `coverage/`: the form checker's Python environment carries matplotlib's web backend scripts, which
+failed lint with five errors, and `jest --coverage` writes report scripts. Lint now checks the 49 files of the site and
+its config with no findings. Nothing on the site changes.
+
 ## 2026-12-27 — the activity map's tests check its 52-week window
 
 Files: src/__tests__/activityMapHelpers.test.ts, src/lib/activityMapHelpers.ts, CHANGELOG.md
