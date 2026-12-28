@@ -426,14 +426,26 @@ row form reread              # read kept rows again with the slow models (overni
 - **Repositioning hints.** From each live pose, whether the page's browser
   or the hub read it, the hub names the one change
   that would let that camera see what its checks need (`rowform.framing`), and
-  the camera page draws it over the video: "No one in view", "Turn the camera
-  left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
+  the camera page draws it over the video: "No one in view", "The picture is
+  black" (Black picture below), "Turn the camera left" or "right", "Tilt the camera up" or "down" (a body cut off at that edge
   of the picture), "Move the camera back" (cut off at both), "Move the camera
   closer" (the body under 40% of the picture each way). One stroke can move the
   body in and out of the picture, so a hint answers for the last 3 s together: it shows once 1 s of
   them asked for it and clears once under half a second did. Left and right are as the page
   shows the picture, unmirrored. The hub only reads the cameras while the PM5 is
   connected, so the hints show then.
+- **Black picture.** A laptop with its lid shut, or its camera covered, still films:
+  every picture black. On three rows of Dec 25-27, 2026 the side laptop filmed that way
+  from start to end, and the page said "No one in view", as for an empty room. Each picture
+  the hub's model reads is also checked for light (`rowform.framing.black`): its brightest 1%
+  of pixels under 24 of 255 is black (those rows read 4 at most, a lamplit room over 200).
+  After about 1 s of black pictures that camera's hint becomes "The picture is black: open
+  this laptop's lid or uncover its camera", and the other camera's page says which laptop's
+  picture is black, since nobody is looking at the shut one. Its live pose up the bridge feed
+  carries `"picture": "black"` (Live pose on `/strokes` below), the hub logs it once, and
+  `/api/status` has `black: true` for that view. It clears with the hint, about 2.5 s after the
+  picture is lit again. The black frame a camera sends as it starts (under half a second) never
+  shows. The hub cannot open a lid: it only says so while the row can still be filmed.
 - **Live posture.** While the side camera stands square, its page also prints the
   torso's hinge of the newest picture (as in Posture above). It prints no neck: each stroke's
   neck is read after the row by RTMPose whole-body (Posture above), and the
@@ -555,7 +567,9 @@ row form reread              # read kept rows again with the slow models (overni
   and a positive difference is lower than this row). The rowing page prints
   that difference under the 45-degree figure, such as `head 20° lower`, and
   beside the hinge and the back under the 3D body where that figure stands
-  alone on a phone. It is a measure, with no warning.
+  alone on a phone. It is a measure, with no warning. A view whose picture is
+  black (Black picture above) carries `"picture": "black"`, and the rowing page
+  says so in its figure.
 - **Live 3D body on `/strokes`.** At the same rate, while the cameras film, the hub
   pairs both views' last 3 s through the rig (`rowform.tri.angles.triangulate`) and
   sends the newest moment both saw as one body (`rowform.hub.body3d`):

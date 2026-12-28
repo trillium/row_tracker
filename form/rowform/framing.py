@@ -5,6 +5,7 @@ the cameras are is worked out from the rowing (rowform.tri).
 From the live pose of each picture this names the one change that would help
 most, worded for the person moving the camera, and None when the view is good:
 
+  the picture is black             BLACK: the laptop's lid is closed or its camera covered
   nobody seen                      "No one in view"
   the body runs off an edge        "Turn the camera left" / "right", "Tilt the camera up" / "down"
   it runs off opposite edges       "Move the camera back"
@@ -45,6 +46,21 @@ NOBODY = "No one in view"
 LEFT, RIGHT = "Turn the camera left", "Turn the camera right"
 UP, DOWN = "Tilt the camera up", "Tilt the camera down"
 BACK, CLOSER = "Move the camera back", "Move the camera closer"
+BLACK = "The picture is black: open this laptop's lid or uncover its camera"
+
+# A black picture is one whose brightest 1% of pixels, by their brightest channel, stay under DARK of 255. On three
+# rows of Dec 25-27, 2026 the side laptop filmed with its lid shut: every pixel of the kept videos read about
+# (R, G, B) = (0, 7, 0), the brightest 1% at 4 at most, while rows filmed in the same room in daylight and lamplight
+# read 217 and over. A dim room still has a lamp, a window or a wall in light; only a closed lid or a covered lens
+# leaves nothing.
+DARK = 24
+SAMPLE = 8  # every 8th pixel each way: about 14,000 of a 1280x720 picture, read in well under a millisecond
+
+
+def black(image: np.ndarray) -> bool:
+    """Whether a camera picture (H, W, 3) shows nothing at all."""
+    brightest = image[::SAMPLE, ::SAMPLE].max(axis=2)
+    return float(np.percentile(brightest, 99)) < DARK
 
 
 def _joints(view: str) -> list[int]:
@@ -62,8 +78,11 @@ def shoulder_share(landmarks: np.ndarray) -> float:
     return float(np.linalg.norm(sh[0] - sh[1]) / torso) if torso > 0 else float("nan")
 
 
-def hint(view: str, landmarks: np.ndarray | None, shape: tuple) -> str | None:
-    """The hint for one picture: landmarks (J, 6) in pixels as rowform.pose reads them, shape its (h, w)."""
+def hint(view: str, landmarks: np.ndarray | None, shape: tuple, dark: bool = False) -> str | None:
+    """The hint for one picture: landmarks (J, 6) in pixels as rowform.pose reads them, shape its (h, w), and
+    whether the picture was black (`black`), which no move of the camera mends."""
+    if dark:
+        return BLACK
     if landmarks is None:
         return NOBODY
     h, w = shape[:2]
@@ -93,9 +112,9 @@ class Framing:
         self.shown: str | None = None
         self._recent: deque[tuple[float, str | None]] = deque()  # each picture's time and own hint, STROKE_S of them
 
-    def update(self, t: float, landmarks: np.ndarray | None, shape: tuple) -> str | None:
+    def update(self, t: float, landmarks: np.ndarray | None, shape: tuple, dark: bool = False) -> str | None:
         """t in seconds, increasing. Returns the hint to show now."""
-        self._recent.append((t, hint(self.view, landmarks, shape)))
+        self._recent.append((t, hint(self.view, landmarks, shape, dark)))
         while t - self._recent[0][0] > STROKE_S:
             self._recent.popleft()
         each_s = (t - self._recent[0][0]) / len(self._recent)

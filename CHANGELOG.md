@@ -1,5 +1,17 @@
 # row_tracker — Changelog
 
+## 2026-12-27 — a black camera picture is named, not taken for an empty room
+
+Files: form/README.md, form/rowform/framing.py, form/rowform/hub/pipeline.py, form/rowform/hub/server.py,
+form/rowform/hub/camera.html, form/tests/, CHANGELOG.md
+
+On three rows of Dec 25-27 the side laptop filmed a black picture from start to end, most likely with its lid shut,
+and its page said "No one in view". The hub now checks each picture it reads for light. After about a second of black
+pictures, that camera's page asks to open the lid or uncover the camera, and the other camera's page says which
+laptop's picture is black. The pose sent up the bridge feed says `"picture": "black"`, for the strokes page to say
+"black picture" once the bridge passes it on; `/api/status` has `black` per view. A dim room is not black, and the
+black frame a camera sends as it starts never shows.
+
 ## 2026-12-27 — the home page counts only this year's rows
 
 Files: src/lib/countRows.ts (was src/lib/countLines.ts), src/components/RowingStats.tsx, src/app/opengraph-image.tsx,

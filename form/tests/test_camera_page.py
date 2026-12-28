@@ -62,6 +62,26 @@ setTimeout(() => process.stdout.write(JSON.stringify(held)), 50);
 """
 
 
+# The page's main script for one view, given the messages its worker passes on. Prints what the page's line about the
+# other cameras said after each.
+LINES = r"""
+const vm = require('vm');
+const { script, view, messages } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const noop = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => '' : noop), apply: () => noop });
+const els = {};
+const element = (id) => els[id] || (els[id] = new Proxy({ textContent: '' },
+  { get: (o, k) => (k in o ? o[k] : noop), set: (o, k, v) => { o[k] = v; return true; } }));
+const workers = [];
+class PageURL extends URL { static createObjectURL() { return 'blob:page'; } }
+vm.runInNewContext(script, {
+  document: { getElementById: element }, Worker: class { constructor() { workers.push(this); } postMessage() {} },
+  Blob: class {}, URL: PageURL, URLSearchParams, performance, navigator: {}, setTimeout, setInterval: () => 0,
+  location: { search: `?view=${view}`, href: `https://hub/camera?view=${view}`, protocol: 'https:', host: 'hub' },
+});
+process.stdout.write(JSON.stringify(messages.map((m) => { workers[0].onmessage({ data: m }); return element('pictures').textContent; })));
+"""
+
+
 # The page's worker in a browser with no WebSocket left to give, against a hub that answers posts. `joined` is when each
 # link opened, `pings` how long each ping waited for its post (ms), `frames` the frames that reached the hub.
 FULL_BROWSER = r"""
@@ -143,3 +163,13 @@ def test_a_page_with_no_websocket_to_be_had_films_over_plain_requests():
     assert seen["waiting"] == 0  # the attempt that got no answer is given up, not left in Chrome's queue
     assert seen["frames"] == 30
     assert len(seen["pings"]) >= 6 and max(seen["pings"]) == 0
+
+
+def test_the_other_cameras_page_names_a_black_picture_until_it_comes_back():
+    """On three rows of Dec 25-27, 2026 the side laptop filmed with its lid shut, so nobody saw its own page. The
+    45-degree page says which camera's picture is black; the black camera's own page leaves that to its hint
+    (test_hub_pipeline)."""
+    told = [{"type": "pictures", "black": ["side"]}, {"type": "pictures", "black": []}]
+    assert run(LINES, "\n<script>\n", view="front45", messages=told) == [
+        "The right-hand camera's picture is black: open that laptop's lid or uncover its camera.", ""]
+    assert run(LINES, "\n<script>\n", view="side", messages=told[:1]) == [""]
