@@ -420,9 +420,12 @@ if (params.has('view')) {
   history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : ''));
 }
 const PLACE_NAMES = { side: 'side view', front45: '45-degree view' };
+let view = '', black = [];  // this laptop's place, as the hub last said; the places whose picture is black
 // Which way the camera faces in radians (0 square to the rower's right side, as the hub's rig counts it) and its z,
 // how far in front of it the rower's hips are.
 function showPlace(m) {
+  view = m.view;
+  showPictures(black);
   $('title').textContent = 'Rowing camera' + (PLACE_NAMES[m.view] ? ': ' + PLACE_NAMES[m.view] : '');
   if (m.angle_rad == null) { $('place').textContent = 'worked out from the rowing'; return; }
   const deg = Math.round(m.angle_rad * 180 / Math.PI);
@@ -526,8 +529,9 @@ function showPosture(p) {
 }
 // Another camera whose picture is black (rowform.framing.black). Its own page shows it as its hint, but a laptop with its
 // lid shut shows nobody that page.
-const VIEW_NAMES = { side: 'right-hand', front45: 'front-left' };
-function showPictures(black) {
+const VIEW_NAMES = { side: 'side', front45: '45-degree' };
+function showPictures(places) {
+  black = places;
   $('pictures').textContent = black.filter((v) => v !== view)
     .map((v) => `The ${VIEW_NAMES[v] || v} camera's picture is black: open that laptop's lid or uncover its camera.`).join(' ');
 }

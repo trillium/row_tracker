@@ -1024,9 +1024,15 @@ class Hub:
         # places since the last one still starts from that one's placing.
         self.view_checks, self._check_tries = {}, {}
         self._pose_out_at = {}
+        # The row's head level is the 45-degree camera's own, and another laptop stands there now (rowform.headtilt).
+        self.head.use(None)
+        self._head_at.clear()
+        self.black_views = {other[v] for v in self.black_views}
         self.swaps += 1
         log.info("the laptops traded places: %s", why)
         await self._tell_places()
+        if self.black_views:
+            await self._broadcast(self.pictures_message())
 
     def _leave(self, client: Client) -> None:
         if self.clients.get(client.view) is client:

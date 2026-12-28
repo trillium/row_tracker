@@ -107,11 +107,14 @@ const element = (id) => els[id] || (els[id] = new Proxy({ textContent: '' },
   { get: (o, k) => (k in o ? o[k] : noop), set: (o, k, v) => { o[k] = v; return true; } }));
 const workers = [];
 class PageURL extends URL { static createObjectURL() { return 'blob:page'; } }
+const kept = new Map(), localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)) };
 vm.runInNewContext(script, {
   document: { getElementById: element }, Worker: class { constructor() { workers.push(this); } postMessage() {} },
-  Blob: class {}, URL: PageURL, URLSearchParams, performance, navigator: {}, setTimeout, setInterval: () => 0,
-  location: { search: `?view=${view}`, href: `https://hub/camera?view=${view}`, protocol: 'https:', host: 'hub' },
+  Blob: class {}, URL: PageURL, URLSearchParams, performance, navigator: {}, setTimeout, setInterval: () => 0, crypto, localStorage,
+  location: { search: '', pathname: '/camera', href: 'https://hub/camera', protocol: 'https:', host: 'hub' },
+  history: { replaceState() {} },
 });
+workers[0].onmessage({ data: { type: 'view', view, angle_rad: null, z_m: null, placed: null } });  // the hub gives its place
 process.stdout.write(JSON.stringify(messages.map((m) => { workers[0].onmessage({ data: m }); return element('pictures').textContent; })));
 """
 
@@ -259,7 +262,7 @@ def test_the_other_cameras_page_names_a_black_picture_until_it_comes_back():
     (test_hub_pipeline)."""
     told = [{"type": "pictures", "black": ["side"]}, {"type": "pictures", "black": []}]
     assert run(LINES, "\n<script>\n", view="front45", messages=told) == [
-        "The right-hand camera's picture is black: open that laptop's lid or uncover its camera.", ""]
+        "The side camera's picture is black: open that laptop's lid or uncover its camera.", ""]
     assert run(LINES, "\n<script>\n", view="side", messages=told[:1]) == [""]
 
 
