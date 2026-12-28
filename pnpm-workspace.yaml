@@ -1,0 +1,10 @@
+# pnpm 11 and later read settings only from this file and ignore package.json's "pnpm" field. pnpm 9 and pnpm 10
+# before 10.5.1 read overrides only from package.json, and refuse this file without a packages list. Vercel builds
+# this project with pnpm 9 or 10, picked from the lockfile, so the overrides stay in both places: keep them equal, or a
+# frozen install fails under one of the two versions with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH.
+packages:
+  - .
+
+overrides:
+  '@types/react': 19.2.2
+  '@types/react-dom': 19.2.2

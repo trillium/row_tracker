@@ -1,5 +1,19 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — a frozen install works under pnpm 12 as well as pnpm 9 and 10
+
+Files: pnpm-workspace.yaml (new), AGENTS.md, CHANGELOG.md
+
+pnpm 11 and later ignore the `pnpm` field in `package.json`, so they missed the `@types/react` and `@types/react-dom`
+overrides: `pnpm install --frozen-lockfile` stopped with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`, and a plain install
+dropped both overrides from the lockfile and rewrote about 270 of its lines. The overrides now also sit in a new
+`pnpm-workspace.yaml`, which pnpm 10.5.1 and later read. They stay in `package.json` too, since pnpm 9 and pnpm 10
+before 10.5.1 read only that copy, and Vercel builds with pnpm 9 or 10. The file lists `packages: [.]` because pnpm 9
+refuses a `pnpm-workspace.yaml` without one. A frozen install now passes under pnpm 9.0, 9.15, 10.0, 10.5, 10.34, 11.29,
+12.9 and 12.31, each with `@types/react` and `@types/react-dom` 19.2.2. A plain install leaves the lockfile unchanged.
+pnpm 11 and later still warn that they ignore `pnpm.overrides` in `package.json`; that copy is for the older versions.
+Nothing on the site changes.
+
 ## 2026-12-28 — the yearly recap page moved to the row site
 
 Files: src/app/wrapped/ (removed), src/components/wrapped/ (removed), src/__tests__/wrappedStory.test.tsx (removed),
