@@ -15,8 +15,6 @@ export async function generateMetadata({ params }: { params: Promise<{ year: str
   const description = `${s.rows} rows, ${s.daysRowed} days on the erg, a longest streak of ${s.longestStreak?.days ?? 0} days.`;
   const image = `/wrapped/${year}/opengraph-image`;
   return {
-    // Social image URLs must be absolute; the root layout sets no base.
-    metadataBase: new URL("https://row-tracker.vercel.app"),
     title: `Rowing Wrapped ${year}`,
     description,
     robots: { index: false, follow: false },

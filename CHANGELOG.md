@@ -1,5 +1,15 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — a shared link to the home page shows its preview image
+
+Files: src/app/layout.tsx, src/app/wrapped/[year]/page.tsx, CHANGELOG.md
+
+A link to the home page unfurled in chat apps with no picture. Its `og:image` and `twitter:image` tags named the
+Vercel project's production domain, which answers 503 and serves no site, because the root layout set no
+`metadataBase` and Next falls back to that domain on Vercel. The root layout now sets `https://row-tracker.vercel.app`,
+so both tags name `https://row-tracker.vercel.app/opengraph-image`, which serves the stats picture. The Wrapped pages
+already set the same base on their own; they now take it from the root layout, and their tags are unchanged.
+
 ## 2026-12-28 — `npm run lint` loads its config and lints the site
 
 Files: eslint.config.mjs, CHANGELOG.md
