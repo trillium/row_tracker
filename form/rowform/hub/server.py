@@ -557,9 +557,16 @@ class Hub:
             await asyncio.sleep(self.page_watch_s)
 
     async def _rescore_loop(self) -> None:
+        """Each finished stream's re-score, and each row's join behind them, one at a time. A re-score starts only
+        while nobody rows, and one a row starts during waits it out itself (rowform.hub.pipeline.rescore): its
+        model and the live ones share the GPU, which its nice level does not reach."""
         loop = asyncio.get_running_loop()
         while True:
             meta_path = await self._rescore_queue.get()
+            if not isinstance(meta_path, JoinJob):
+                # Outside the lock, as the export waits: once the row is over, its exports may take the first turn.
+                while self.rowing():
+                    await asyncio.sleep(self.export_poll_s)
             async with self._after_row:
                 if isinstance(meta_path, JoinJob):
                     try:

@@ -189,6 +189,8 @@ async def test_the_row_is_joined_starting_from_where_its_live_verdicts_had_the_l
     await until(lambda: len(FakeRecording.made) == 2)
     found = true_rig(body, FRONT_RIGHT, FRONT_LEFT)
     hub.live.use(found, placed=True)
-    await hub.on_gate(False)  # the PM5 is gone: the row is over
+    hub.gate.update(False)  # the PM5 is gone
+    await until(lambda: not hub.gate.on)  # its grace is over: the row is over, as the bridge watcher then says
+    await hub.on_gate(False)
     await until(lambda: joins)
     assert joins[0].rig is found

@@ -420,6 +420,10 @@ row form reread              # read kept rows again with the slow models (overni
   the picture or sits in the dark: keep the whole body, from the catch to the
   layback at the finish, in frame, and light it. The whole stream goes to the hub
   either way, and once the cameras go off a low-priority process re-scores it.
+  Its model and the live one share the GPU, where nice does not reach, so the
+  hub starts a re-score only while nobody rows; one that a row starts during
+  stops reading pictures within a second while any `.spool/*.json` reads
+  `recording`, and goes on once the row is over.
 - **Pose rate and delay.** `/api/status` gives each view's `pose_source`
   (`browser` or `hub`), `pose` (landmark sets a second reaching the hub, and
   their median and 95th-percentile delay after capture, from whichever source),

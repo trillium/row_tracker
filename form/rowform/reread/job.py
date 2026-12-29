@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 
 from ..hub.export import video_dir
-from ..hub.keep import recording
+from ..hub.keep import Quiet
 from ..hub.pipeline import TrackSink
 from ..hub.spool import read_meta, stamp
 from ..hub.video import pictures
@@ -47,7 +47,6 @@ MODELS = ("rtmpose-x", "rtmw-x", "vitpose-l")  # fastest first: a row stopped pa
 STRIDE = 2  # every second picture, as the models were compared on
 TEACHER_DIR = "teacher"
 CHECKPOINT_EVERY = 200  # pictures between the checkpoint's flushes
-LOOK_EVERY_S = 1.0  # how often the cameras' state is read
 ROW_GAP_S = 30.0  # a side and a front-left stream that started this close are one row
 PM5_GAP_S = 120.0  # without row_ms: the PM5 file, named for the row's start, is this close before its streams
 
@@ -70,28 +69,6 @@ def one_job(sessions_dir: Path) -> Iterator[None]:
             yield
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
-
-
-class Quiet:
-    """Waits while the hub films. Each call is cheap; it looks at the cameras once in LOOK_EVERY_S."""
-
-    def __init__(self, sessions_dir: Path, sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic):
-        self._dir, self._sleep, self._clock = Path(sessions_dir), sleep, clock
-        self._looked = -math.inf
-        self.waited_s = 0.0
-
-    def __call__(self) -> None:
-        if self._clock() - self._looked < LOOK_EVERY_S:
-            return
-        told = False
-        while recording(self._dir):
-            if not told:
-                log.info("a row is being filmed: the re-read waits for it to end")
-                told = True
-            self._sleep(LOOK_EVERY_S)
-            self.waited_s += LOOK_EVERY_S
-        self._looked = self._clock()
 
 
 @dataclass
@@ -291,7 +268,7 @@ def run(sessions_dir: Path, open_reader: Callable, models: tuple[str, ...] = MOD
         only: str | None = None, quiet: Callable[[], None] | None = None) -> list[Path]:
     """Every kept row not yet re-read, oldest first; the records written. `only` names one row by its stamp."""
     sessions_dir = Path(sessions_dir)
-    quiet = quiet or Quiet(sessions_dir)
+    quiet = quiet or Quiet(sessions_dir, "the re-read")
     done = []
     with one_job(sessions_dir):
         for row in find_rows(sessions_dir):

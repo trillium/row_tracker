@@ -5,8 +5,10 @@ film.
 
 The asks (Dec 23): the command "consistent across the runs", "we get our like raw video and then we process it
 immediately"; then "I don't want it to block active work. So if, for example, I'm rowing on my stream and the
-device is streaming, then I shouldn't be like taking resources away from that." The pictures are rendered and
-encoded here (test_hub_pipeline.encode); their stamps are real hub stamps (fixtures/README.md)."""
+device is streaming, then I shouldn't be like taking resources away from that." The re-score takes its turn the
+same way: on Dec 27, 2026 one ran through a whole row beside the live pose model, on the GPU, which nice does not
+reach. The pictures are rendered and encoded here (test_hub_pipeline.encode); their stamps are real hub stamps
+(fixtures/README.md)."""
 
 import asyncio
 import json
@@ -213,6 +215,29 @@ async def test_an_export_waits_while_the_cameras_film_and_runs_once_they_stop(tm
     hub.recordings = {}
     await until(lambda: ran and ran[0].poll() == 0)
     assert [(j.kind, j.name) for j in ran] == [("export", left.meta.stem)]
+    await hub.stop()
+
+
+@pytest.mark.parametrize("filming", ["PM5 connected", "a recording still open"])
+async def test_a_rescore_waits_while_the_cameras_film_and_starts_once_they_stop(tmp_path, units, filming):
+    # A stream from an earlier row, exported but not re-scored, as the hub finds it when it restarts mid-row.
+    stamps = STAMPS["front45-steady"]
+    left = spool_of(tmp_path, [Frame(kind, t, payload) for (kind, payload), t in zip(units[30:60], stamps)],
+                    exported_at=time.time())
+    ran = []
+    hub = lane_hub(tmp_path, ran)
+    if filming == "PM5 connected":
+        hub.gate.update(True)
+    else:
+        hub.recordings = {"side": FakeRecording("side", stamps[0], tmp_path)}
+    await hub.start()
+
+    await asyncio.sleep(0.3)  # fifteen looks at the cameras
+    assert ran == []
+    hub.gate.update(False)
+    hub.recordings = {}
+    await until(lambda: ran and ran[0].poll() == 0)
+    assert [(j.kind, j.name) for j in ran] == [("rescore", left.meta.stem)]
     await hub.stop()
 
 
