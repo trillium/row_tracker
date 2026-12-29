@@ -810,6 +810,8 @@ async def test_after_a_row_the_pages_point_to_the_back_check(client, hub, tmp_pa
     ws = await client.ws_connect("/ws?view=side")
     await next_of(ws, "page")
     kept_moment(tmp_path)
+    hub.gate.update(False)  # the PM5 is gone; once its grace is over, so is the row, and its re-score may start
+    await until(lambda: not hub.rowing())
     await hub._rescore_queue.put(tmp_path / "side.json")
     assert await next_of(ws, "moments") == {"type": "moments", "waiting": 1}
     late = await client.ws_connect("/ws?view=front45")  # a page opened later is told at once
