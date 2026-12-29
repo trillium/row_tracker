@@ -41,6 +41,7 @@ from ..posture import frame_posture, near_side
 from ..rtmpose import MODEL_NAME as RTMPOSE
 from ..session import TURNED
 from ..track import JOINT_NAMES, JOINTS, PoseTrack, TrackBuilder, read_csv, write_csv
+from .keep import Quiet
 from .protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from .resume import FILMING
 from .spool import Paths, SpoolWriter, apply_retention, read_meta, whole_frames, write_meta
@@ -459,8 +460,13 @@ class Recording:
         return ok
 
 
-def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep: str = "none") -> Path | None:
-    """Re-runs the pose model over the whole spooled stream and replaces the live track with it."""
+def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep: str = "none",
+            quiet: Callable[[], None] | None = None) -> Path | None:
+    """Re-runs the pose model over the whole spooled stream and replaces the live track with it.
+
+    Every picture any of its steps reads waits first while the hub films (`quiet`): its models run on the GPU
+    beside the live ones, where the process's nice level does not reach."""
+    quiet = quiet or Quiet(sessions_dir, "the re-score")
     paths = Paths.from_meta(sessions_dir, meta_path)
     meta = read_meta(meta_path)
     model = model or HUB_MODELS.get(meta["view"], RESCORE_MODEL)
@@ -468,6 +474,7 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     # Only the side view's sessions use the back's outline, and reading it costs model time on every picture.
     with open_reader(model, outline=meta["view"] == "side") as extractor:
         for when, image in pictures(paths.film()):
+            quiet()
             lm = extractor.process((when - meta["started_ms"]) / 1000.0, image)
             sink.add(when, image.shape, lm, extractor.back)
     if not sink.write(paths.track):
@@ -479,7 +486,7 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
         track = read_csv(paths.track)
         for step in (save_side_posture, save_moments):
             try:
-                step(track, paths, sessions_dir)
+                step(track, paths, sessions_dir, quiet)
             except Exception:  # the track is safe on disk; one step failing must not lose the rest
                 log.exception("%s after the re-score of %s failed", step.__name__, paths.spool.name)
     # A kept video re-scored with a newer model stays kept: the spool is gone and its state says so.
@@ -489,13 +496,17 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
     return paths.track
 
 
-def spool_pictures(paths: Paths, t0_ms: float) -> Iterator[tuple[float, np.ndarray]]:
-    """The film again, from its spool or its kept video, as (track seconds, BGR picture)."""
+def spool_pictures(paths: Paths, t0_ms: float, quiet: Callable[[], None] | None = None
+                   ) -> Iterator[tuple[float, np.ndarray]]:
+    """The film again, from its spool or its kept video, as (track seconds, BGR picture), each after `quiet`."""
     for when, image in pictures(paths.film()):
+        if quiet is not None:
+            quiet()
         yield (when - t0_ms) / 1000.0, image
 
 
-def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path,
+                      quiet: Callable[[], None] | None = None) -> Path | None:
     """Each stroke's posture, its neck read again by RTMPose whole-body from the film (rowform.head), kept
     beside the track for the row's joined session (rowform.join.session.read_posture). None when the row had
     no stroke the video could see, or the camera did not stand square to the rower."""
@@ -512,20 +523,22 @@ def save_side_posture(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Pat
     if not results:
         return None
     try:
-        head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0),
+        head.reread_necks(results, strokes, k, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0, quiet),
                           head.Reader())
     except Exception:  # the posture is still worth keeping with the track's own necks
         log.exception("RTMPose could not read the necks of %s", paths.spool.name)
     return save_posture(results, paths.track)
 
 
-def save_moments(track: PoseTrack, paths: Paths, sessions_dir: Path) -> Path | None:
+def save_moments(track: PoseTrack, paths: Paths, sessions_dir: Path,
+                 quiet: Callable[[], None] | None = None) -> Path | None:
     """The moments a hand went to the lower back, each with its GIF from the spooled film."""
-    return moments.save(paths.track, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0))
+    return moments.save(paths.track, track, spool_pictures(paths, float(track.meta["t0"]) * 1000.0, quiet))
 
 
 def start_rescore(meta_path: Path, sessions_dir: Path, keep: str) -> subprocess.Popen:
-    """The re-score in its own low-priority process, so a long one never slows the live cameras."""
+    """The re-score in its own low-priority process. nice reaches only its CPU work, so the hub starts it while
+    nobody rows and it waits out a row that starts (rescore's `quiet`)."""
     # `nice` rather than preexec_fn: running Python code between fork and exec can deadlock in a threaded process.
     cmd = ["nice", "-n", "10", sys.executable, "-m", "rowform", "--sessions-dir", str(sessions_dir), "hub",
            "rescore", str(meta_path), "--keep", keep]

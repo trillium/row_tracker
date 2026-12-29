@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -51,6 +52,7 @@ CHECK_EVERY = 100  # pictures between a look at whether a row has started
 LUMA_EVERY = 50  # pictures whose brightness the copy is compared on, to catch a black or garbled encode
 LUMA_TOLERANCE = 12  # of 255: the lossy copy's mean luma against the source's
 STEP_TOLERANCE = 1  # ticks: the muxed clock's rounding
+LOOK_EVERY_S = 1.0  # how often a Quiet reads the cameras' state
 
 
 class KeepError(RuntimeError):
@@ -86,6 +88,29 @@ def wait_for_quiet(sessions_dir: Path, poll_s: float = 5.0, sleep: Callable[[flo
             log.info("a row is being filmed: the video copy waits for it to end")
             told = True
         sleep(poll_s)
+
+
+class Quiet:
+    """Waits while the hub films. Each call is cheap; it looks at the cameras once in LOOK_EVERY_S. `who` names
+    the job that waits in its log line."""
+
+    def __init__(self, sessions_dir: Path, who: str = "the job", sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic):
+        self._dir, self._who, self._sleep, self._clock = Path(sessions_dir), who, sleep, clock
+        self._looked = -math.inf
+        self.waited_s = 0.0
+
+    def __call__(self) -> None:
+        if self._clock() - self._looked < LOOK_EVERY_S:
+            return
+        told = False
+        while recording(self._dir):
+            if not told:
+                log.info("a row is being filmed: %s waits for it to end", self._who)
+                told = True
+            self._sleep(LOOK_EVERY_S)
+            self.waited_s += LOOK_EVERY_S
+        self._looked = self._clock()
 
 
 def _context(codec: str, hardware: bool) -> av.CodecContext:

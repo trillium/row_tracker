@@ -1,5 +1,20 @@
 # row_tracker — Changelog
 
+## 2026-12-28 — the camera hub's re-score waits while a row films
+
+Files: form/rowform/hub/server.py, form/rowform/hub/pipeline.py, form/rowform/hub/keep.py, form/rowform/reread/job.py,
+form/tests/test_hub_export.py, form/tests/test_hub_pipeline.py, form/README.md, CHANGELOG.md
+
+After a row the hub re-scores each camera's stream with RTMPose in a process at nice 10. Its model runs on Core ML's
+GPU, as the live model does, and nice does not reach GPU work, yet the hub started a re-score as soon as a row ended
+and let it run through the next one. On Dec 27, 2026 the afternoon row's re-score ran through the whole evening row.
+The hub now starts a re-score only while nobody rows, as it already did for the export. A re-score that a row starts
+during looks at the cameras once a second, as the overnight re-read does, and reads no picture while any stream reads
+`recording`: not for the model, the neck re-read or the moments' clips. It goes on from the same picture once the
+row is over. The wait the re-read used moved beside the video keep's in `rowform/hub/keep.py`, so all three share it.
+A re-score paused by a row still holds the hub's one turn after it, so that row's exports wait for it to finish, as
+they waited for a running one before.
+
 ## 2026-12-28 — a frozen install works under pnpm 12 as well as pnpm 9 and 10
 
 Files: pnpm-workspace.yaml (new), AGENTS.md, CHANGELOG.md

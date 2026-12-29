@@ -9,6 +9,7 @@ The pictures are rendered here (a moving figure on a plain wall, encoded by libx
 encoder's Annex B output arrives), one test's from a still of a rower: there is no camera in the tests."""
 
 import io
+import itertools
 import json
 import multiprocessing as mp
 import queue
@@ -22,9 +23,11 @@ import numpy as np
 import pytest
 
 from rowform import framing
-from rowform.hub import webpose
+from rowform.hub import pipeline, webpose
 from rowform.hub.export import export
-from rowform.hub.pipeline import Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore
+from rowform.hub.keep import LOOK_EVERY_S, Quiet
+from rowform.hub.pipeline import (Recording, TrackSink, _newest_first, live_worker, page_landmarks, rescore,
+                                  spool_pictures)
 from rowform.hub.protocol import H264_DELTA, H264_KEY, JPEG, Frame
 from rowform.hub.spool import read_meta
 from rowform.hub.video import FrameDecoder
@@ -229,6 +232,91 @@ def test_keep_week_leaves_the_video_after_the_rescore(tmp_path, stream):
     rescore(rec.paths.meta, tmp_path, model="full", keep="week")
     assert rec.paths.spool.exists()
     assert read_meta(rec.paths.meta)["state"] == "rescored"
+
+
+# -- a row that starts during a re-score ------------------------------------------------------------------------
+# On m1studio1 on Dec 27, 2026 the afternoon row's re-score ran through the whole evening row: its model and the
+# live one shared the GPU, which the re-score's nice level does not reach. The export, the video keep and the
+# overnight re-read all wait while a stream reads `recording`; the re-score's every picture now does too.
+
+def filmed(sessions_dir, stream) -> Recording:
+    """A row's front-left stream, spooled as the page sent it; the hub's own live model does not read it."""
+    rec = Recording("front45", T0_MS, sessions_dir, model="full")
+    for i, (kind, payload) in enumerate(stream):
+        rec.feed(Frame(kind, T0_MS + i * 1000 / FPS, payload), live=False)
+    rec.finish(timeout=60)
+    return rec
+
+
+def next_row_starts(sessions_dir) -> Recording:
+    """The next row's side camera, as the hub opens it on the row's first frame: its stream reads `recording`."""
+    return Recording("side", T0_MS + 600_000, sessions_dir, model="full")
+
+
+def looked_every_call():
+    ticks = itertools.count(0.0, LOOK_EVERY_S)
+    return lambda: next(ticks)
+
+
+def test_a_rescore_reads_no_picture_while_a_row_that_started_during_it_films(tmp_path, stream, monkeypatch):
+    rec = filmed(tmp_path, stream)
+    read, rows, waits = [], [], []
+    real_open = pipeline.open_reader
+
+    class Watched:
+        """The re-score's own model, its reads noted; the next row starts after its 20th picture."""
+
+        def __init__(self, *args, **kwargs):
+            self._reader = real_open(*args, **kwargs)
+
+        def __enter__(self):
+            self._model = self._reader.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._reader.__exit__(*exc)
+
+        @property
+        def back(self):
+            return self._model.back
+
+        def process(self, t, image):
+            lm = self._model.process(t, image)
+            read.append(t)
+            if len(read) == 20:
+                rows.append(next_row_starts(tmp_path))
+            return lm
+
+    def sleep(s):
+        waits.append(len(read))
+        if len(waits) == 3:
+            rows[0].finish(timeout=10)  # the next row is over
+
+    monkeypatch.setattr(pipeline, "open_reader", Watched)
+    rescore(rec.paths.meta, tmp_path, model="full", keep="week",
+            quiet=Quiet(tmp_path, "the re-score", sleep=sleep, clock=looked_every_call()))
+
+    assert waits == [20, 20, 20]  # three looks at a filming row, and not one picture read meanwhile
+    track = read_csv(rec.paths.track)
+    assert len(read) == 60 and len(track) == 60 and track.meta["rescored"] == "1"  # it went on once the row was over
+
+
+def test_the_posture_and_moment_steps_read_the_film_only_while_nobody_rows(tmp_path, stream):
+    rec = filmed(tmp_path, stream)
+    got, rows, waits = [], [], []
+
+    def sleep(s):
+        waits.append(len(got))
+        if len(waits) == 2:
+            rows[0].finish(timeout=10)
+
+    quiet = Quiet(tmp_path, "the re-score", sleep=sleep, clock=looked_every_call())
+    for t, image in spool_pictures(rec.paths, T0_MS, quiet):
+        got.append(t)
+        if len(got) == 10:
+            rows.append(next_row_starts(tmp_path))
+
+    assert waits == [10, 10] and len(got) == 60
 
 
 def test_a_stream_with_nothing_decodable_keeps_its_video_and_live_track(tmp_path):
