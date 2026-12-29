@@ -464,8 +464,8 @@ def rescore(meta_path: Path, sessions_dir: Path, model: str | None = None, keep:
             quiet: Callable[[], None] | None = None) -> Path | None:
     """Re-runs the pose model over the whole spooled stream and replaces the live track with it.
 
-    Every picture any of its steps reads waits first while the hub films (`quiet`): its models run on the GPU
-    beside the live ones, where the process's nice level does not reach."""
+    Every picture any of its steps reads waits first while the hub films (`quiet`): its pose model shares the GPU
+    with the live one, where the process's nice level does not reach."""
     quiet = quiet or Quiet(sessions_dir, "the re-score")
     paths = Paths.from_meta(sessions_dir, meta_path)
     meta = read_meta(meta_path)
