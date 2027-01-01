@@ -41,6 +41,7 @@ from .export import start_export, unexported
 from .link import MAX_POST_BYTES, PostLink, messages
 from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, ready,
                    start_keep, to_keep)
+from .gaps import FeedWatch
 from .gate import BridgeWatcher, CaptureGate
 from . import webpose
 from .. import rtmpose, spine
@@ -169,6 +170,7 @@ class Hub:
         self.head = RowHead()  # this row's head tilt; a new row replaces it (_begin_row)
         self._head_at: dict[str, int] = {}
         self._stroke_log: StrokeLog | None = None  # the PM5's strokes of the row being filmed
+        self._feed = FeedWatch()  # what the bridge feed's connection has shown; it outlives each row's stroke log
         self._row_ms: float | None = None  # when the cameras came on for that row: what its streams share
         self.stopping = False
         self._http = None
@@ -269,7 +271,8 @@ class Hub:
         self.head = RowHead()
         self._head_at = {}
         self._row_ms = row_ms
-        self._stroke_log = StrokeLog(self.sessions_dir, row_ms, after=earlier_piece(self.sessions_dir, row_ms))
+        self._stroke_log = StrokeLog(self.sessions_dir, row_ms, after=earlier_piece(self.sessions_dir, row_ms),
+                                     feed=self._feed)
         self.back = BackLive(self.sessions_dir, row_ms)
         self._voice_due = time.monotonic() + self.voice_every_s
 
@@ -286,7 +289,8 @@ class Hub:
         await self._broadcast(self.rig_message())
 
     def feed_params(self) -> dict:
-        """What the hub asks of the bridge's feed: the strokes of this row it has not logged."""
+        """What the hub asks of the bridge's feed as a connection opens: the strokes of this row it has not logged."""
+        self._feed.opened()
         return self._stroke_log.gaps.params() if self._stroke_log is not None else {}
 
     def wants_replay(self) -> bool:
@@ -311,6 +315,7 @@ class Hub:
 
     def on_count(self, count: int | None) -> None:
         """The PM5's own stroke count, from the bridge's status messages: what the row's stroke log should reach."""
+        self._feed.counted(count)
         if self._stroke_log is not None:
             self._stroke_log.gaps.counted(count)
 

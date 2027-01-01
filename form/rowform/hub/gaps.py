@@ -9,12 +9,17 @@ the same piece comes first, or when the PM5's own count, which the bridge's stat
 past the newest logged stroke by the time the PM5 left the piece. The hub then opens the feed again, asking
 from the first missing stroke.
 
-A piece's first strokes can be counted before the bridge reads the PM5 at all: its link comes up while the rower
-is already rowing, most often during stroke 3 or 4. The bridge learns a count only from each stroke's Stroke Data;
-until the first one its status messages repeat the last piece's final count. So the lowest count they carry before
-the piece's first stroke message is the stroke the bridge first read, and the strokes below it never existed on the
-bridge: the hub names them, and never asks for them. A piece first read past stroke 4 or 30 s in, which the bridge
-itself scores as joined midway, names every stroke below its first logged one the same way.
+A piece's first strokes can be counted by the PM5 and never exist on the bridge. Its link comes up while the rower
+is already rowing, most often during stroke 3 or 4. Or the link is up and the PM5's count rises while the distance
+the bridge holds is still 0 m: the bridge makes no stroke of a count it first reads there (pm5_db's observe), though
+its status messages carry that count once the distance is above 0. So the counts on the feed do not say which
+stroke the bridge made first: on three of seven real rows they ran one below it. The feed connection says it. The
+bridge sends a piece's strokes in order and drops none from an open socket, so on a connection that has shown the
+PM5 before the bridge made a stroke of the piece (in no piece, at a count of 0, or at a count that then started
+over), the piece's first stroke message is the first stroke the bridge made. The hub names the strokes below it,
+and never asks for them. On a connection that opened with the piece under way the bridge may have sent earlier
+strokes to no one, so the hub asks for every stroke below the first. A piece first read past stroke 4 or 30 s in,
+which the bridge itself scores as joined midway, names every stroke below its first logged one and asks for none.
 
 The cameras can go off and on again inside one piece, as when the bridge feed stalls past the gate's grace; each
 stretch gets a stroke log of its own, and the strokes the bridge counted between them reach neither. So a log whose
@@ -39,7 +44,7 @@ ASKS = 2
 FRESH_COUNT = 4
 FRESH_S = 30.0
 
-UNREAD = "counted by the PM5 before the bridge first read the piece"
+UNREAD = "counted by the PM5 before the bridge's first stroke of the piece"
 JOINED = "counted by the PM5 before the bridge or the hub joined the piece midway"
 REFUSED = "the bridge did not send it again when asked: it never had the stroke, or no longer kept it"
 GONE = f"the bridge keeps only its piece's newest {BRIDGE_KEEPS} strokes to send again"
@@ -64,15 +69,38 @@ def named(numbers) -> str:
     return ("stroke " if len(numbers) == 1 else "strokes ") + spans(numbers)
 
 
+class FeedWatch:
+    """Whether the bridge feed's current connection has shown the PM5 before the bridge made a stroke of the piece
+    to come. The hub keeps one for its feed and each row's stroke log reads it, since a connection's first messages
+    come before the row's log exists."""
+
+    def __init__(self) -> None:
+        self.before_piece = False
+        self._count: int | None = None
+
+    def opened(self) -> None:
+        """A new connection: what the one before it showed says nothing of this one."""
+        self.before_piece, self._count = False, None
+
+    def counted(self, count: int | None) -> None:
+        """The PM5's own count as the bridge's status messages carry it; None while the PM5 is in no piece."""
+        # The bridge makes a stroke only of a count above its last one, read at a distance above 0, and the feed
+        # carries no count at 0 m. So at each of these the bridge had made no stroke of the piece to come.
+        if count is None or count < 1 or (self._count is not None and count < self._count):
+            self.before_piece = True
+        self._count = count
+
+
 class StrokeGaps:
     """The newest piece's stroke numbers as one stroke log has them. `took` and `heard` follow the stroke
     messages, `counted` the PM5's count, `params` is what a new feed connection asks the bridge for, and
     `wants_replay` says once when the feed should open again for it. Each stroke of the piece below the newest is
     logged, missing (asked for), lost, or unsent: counted before the bridge, or this log, reached the piece."""
 
-    def __init__(self, name: str, after: tuple[int, int] | None = None):
+    def __init__(self, name: str, after: tuple[int, int] | None = None, feed: FeedWatch | None = None):
         self.name = name  # the stroke log's file, for the hub's log lines
         self._after = after  # the bridge piece the stroke log before this one ended on, and its newest stroke there
+        self._feed = feed or FeedWatch()  # without the hub's, nothing is known of the connection
         self.session: int | None = None  # the bridge's id of the newest piece, once a message has carried it
         self.newest: int | None = None  # the highest stroke of that piece logged
         self.missing: dict[int, int] = {}  # stroke -> times a replay has come without it
@@ -83,7 +111,6 @@ class StrokeGaps:
         self.recovered: list[int] = []
         self._ended: list[tuple[list[int], str]] = []  # earlier pieces' lost strokes, for the row's summary
         self._pm5_count: int | None = None
-        self._lowest: int | None = None  # the lowest PM5 count heard since the last logged stroke
         # The last ask: the highest stroke it is answered by (the newest logged then, or a later one it asked for), and
         # the strokes it asked for.
         self._asked: tuple[int, frozenset[int]] | None = None
@@ -93,7 +120,6 @@ class StrokeGaps:
     def took(self, stroke: PM5Stroke, quiet: bool = False) -> None:
         """A stroke message the log has just kept: each stroke once. `quiet` for a reopened log's own lines."""
         n = stroke.stroke
-        lowest, self._lowest = self._lowest, None
         if self.newest is None and self._after is not None:
             (session, newest), self._after = self._after, None
             if stroke.session == session and n > newest:
@@ -104,7 +130,8 @@ class StrokeGaps:
         if self.newest is None or self._new_piece(stroke):
             self._end_piece()
             self.session, self.newest = stroke.session, n
-            self._before_first(stroke, lowest, quiet)
+            # A reopened log's own first stroke was judged, and asked about, when it first came.
+            self._before_first(stroke, self._feed.before_piece or quiet, quiet)
             return
         if stroke.session is not None:
             self.session = stroke.session
@@ -139,10 +166,6 @@ class StrokeGaps:
 
     def counted(self, count: int | None) -> None:
         """The PM5's own count as the bridge's status messages carry it; None once the PM5 has left the piece."""
-        if count is None:
-            self._lowest = None
-        elif count >= 1:  # a count of 0 is no stroke yet
-            self._lowest = count if self._lowest is None else min(self._lowest, count)
         if self.newest is None:
             return
         if count is not None and count >= self.newest:
@@ -194,16 +217,15 @@ class StrokeGaps:
             log.log(level, "%s misses %d of the PM5's strokes: %s", self.name, sum(len(s) for s, _ in lost),
                     "; ".join(f"{spans(s)}: {reason}" for s, reason in lost))
 
-    def _before_first(self, stroke: PM5Stroke, lowest: int | None, quiet: bool) -> None:
-        """The strokes a piece counted before its first logged one. The bridge read the piece from the lowest PM5
-        count heard before it, so the strokes from there on are asked for and those below it are named."""
+    def _before_first(self, stroke: PM5Stroke, watched: bool, quiet: bool) -> None:
+        """The strokes a piece counted before its first logged one. On a feed connection that `watched` the piece
+        from before its first stroke none of them exists on the bridge, so they are named; on one that opened with
+        the piece under way they are asked for."""
         first = stroke.stroke
-        read = first if lowest is None else min(lowest, first)
-        fresh = read <= FRESH_COUNT and (stroke.elapsed_s is None or stroke.elapsed_s <= FRESH_S)
-        if not fresh:
-            # Joined midway: the bridge keeps no message of its first reading then (pm5_db's observe), and the strokes
-            # before this log's first were rowed before its cameras came on. Nothing is asked for.
-            read = first
+        fresh = first <= FRESH_COUNT and (stroke.elapsed_s is None or stroke.elapsed_s <= FRESH_S)
+        # Not fresh is joined midway: the bridge keeps no message of its first reading then (pm5_db's observe), and
+        # the strokes before this log's first were rowed before its cameras came on. Nothing is asked for.
+        read = first if watched or not fresh else 1
         unsent = range(1, read)
         for k in unsent:
             self.unsent[k] = UNREAD if fresh else JOINED
@@ -216,8 +238,8 @@ class StrokeGaps:
                 self.missing[k] = 0
             self._want = True
             if not quiet:
-                log.warning("%s: %s did not come on the bridge feed (stroke %d came first, after the PM5 counted "
-                            "%d); asking the bridge to send again", self.name, named(skipped), first, read)
+                log.warning("%s: the bridge feed opened with the piece under way and brought stroke %d first; "
+                            "asking the bridge for %s", self.name, first, named(skipped))
 
     def _same_piece(self, stroke: PM5Stroke) -> bool:
         return stroke.session is None or self.session is None or stroke.session == self.session

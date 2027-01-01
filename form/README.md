@@ -621,18 +621,26 @@ row form reread              # read kept rows again with the slow models (overni
   the gate's 60 s grace), the second stroke log counts the piece on from the
   first one's newest stroke, so the strokes counted between the two are asked
   for or named too, and the strokes before them are left to the first log.
-- **A row's first strokes.** The bridge's link to the PM5 often comes up while
-  the rower is already rowing, during stroke 3 or 4, so strokes 1 and 2 (or 1
-  to 3) never exist on the bridge. The bridge learns a count only from each
-  stroke's Stroke Data, so the lowest count its status messages carry before
-  the piece's first stroke message is the stroke it first read. The hub names
-  the strokes below it as counted before the bridge first read the piece and
-  never asks for them, so the feed does not open again on a normal row. One
-  from that stroke on that the feed skipped is asked for like any other gap. A
-  piece first read past stroke 4 or 30 s in, which the bridge itself scores as
-  joined midway, has every stroke before its first logged one named as counted
-  before the bridge or the hub joined it. The row's end line is a warning only
-  when it names a stroke lost some other way.
+- **A row's first strokes.** The PM5 can count a piece's first strokes without
+  the bridge ever making one of them. Its link to the PM5 often comes up while
+  the rower is already rowing, during stroke 3 or 4. Or the link is up and the
+  PM5's first count reaches the bridge at 0 m, where it makes no stroke
+  (`observe` in pm5-ha-bridge's `pm5_db`): the piece then begins at stroke 2 or
+  3 on the bridge, though its status messages carry the lower count once the
+  distance rises. So the hub goes by its feed connection, not by those counts.
+  The bridge sends a piece's strokes in order and drops none from an open
+  socket, so on a connection that showed the PM5 before the bridge made a
+  stroke of the piece (in no piece, at a count of 0, or at a count that then
+  started over), the first stroke message is the first stroke the bridge made.
+  The hub names the strokes below it as counted before the bridge's first
+  stroke of the piece and never asks for them, so the feed does not open again
+  on a normal row. On a connection that opened with the piece under way, as
+  after a hub or bridge restart in a row's first strokes, the hub asks the
+  bridge for every stroke below the first one it brought. A piece first read
+  past stroke 4 or 30 s in, which the bridge itself scores as joined midway,
+  has every stroke before its first logged one named as counted before the
+  bridge or the hub joined it. The row's end line is a warning only when it
+  names a stroke lost some other way.
 - **tailscaled.** Every link above crosses tailscaled on m1studio1: the pages'
   frames, the agent's bridge feed (traffic to the computer's own tailnet
   address goes out through tailscaled and back in) and Caddy's copy of the
