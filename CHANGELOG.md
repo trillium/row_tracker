@@ -1,5 +1,35 @@
 # row_tracker — Changelog
 
+## 2026-12-31 — the hub no longer asks the bridge for a first stroke it never made
+
+Files: form/rowform/hub/gaps.py, form/rowform/hub/rowjoin.py, form/rowform/hub/server.py,
+form/tests/test_hub_stroke_gaps.py, form/README.md, CHANGELOG.md
+
+The Dec 24 change took the lowest PM5 count in the bridge's status messages before a piece's first stroke message
+as the first stroke the bridge had. Seven real rows since then showed that wrong on three. The bridge makes no
+stroke of a count it first reads at 0 m, yet its status messages carry that count once the distance rises. On the
+Dec 26 and Dec 27 morning rows the link was up before the row, the feed carried a count of 1 and the piece began at
+stroke 2 on the bridge; on Dec 25 it began at stroke 3 after a count of 2. Each time the hub opened the feed again
+twice for a stroke the bridge never had, and the row's end line warned that the bridge did not send it again.
+
+- The hub now goes by what its feed connection has shown. The bridge sends a piece's strokes in order and drops
+  none from an open socket, so on a connection that showed the PM5 before the bridge made a stroke of the piece (in
+  no piece, at a count of 0, or at a count that then started over), the first stroke message is the bridge's first
+  stroke. The strokes below it are named at the row's end and never asked for: `misses 1 of the PM5's strokes: 1:
+  counted by the PM5 before the bridge's first stroke of the piece`.
+- The reason no longer says "before the bridge first read the piece": the link can be up for those strokes.
+- On a connection that opened with the piece under way, as after a hub or bridge restart in a row's first strokes,
+  the hub asks the bridge for every stroke below the first one it brought. Before, it asked only from the lowest
+  count it had heard.
+- Given up: a piece's first stroke whose message an open socket skipped is named, not asked for. The bridge has
+  dropped no stroke message from an open socket since Dec 23 (`pm5_sendq`), and the counts cannot tell such a
+  stroke from one the bridge never made.
+
+Verified: the hub's stroke-gap tests, two of them new on the Dec 25 and Dec 27 rows' first strokes and failing on
+the old rule, and the bridge's own recorder and feed server run against the hub's feed reader through a start
+with the PM5's first count read at 0 m (before: two extra feed openings and a warning; after: none) and through
+the Dec 22 row's late link.
+
 ## 2026-12-28 — the camera hub's re-score waits while a row films
 
 Files: form/rowform/hub/server.py, form/rowform/hub/pipeline.py, form/rowform/hub/keep.py, form/rowform/reread/job.py,

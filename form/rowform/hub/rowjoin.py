@@ -15,7 +15,7 @@ from ..join.pm5 import PM5Stroke, read_strokes
 from ..join.session import JoinedSession, join_row, read_posture, save
 from ..track import PoseTrack, read_csv
 from ..tri.calibrate import Rig
-from .gaps import StrokeGaps, named
+from .gaps import FeedWatch, StrokeGaps, named
 from .spool import Paths, stamp
 
 log = logging.getLogger("rowform.hub.rowjoin")
@@ -28,13 +28,15 @@ class StrokeLog:
     hub opens the same file again, and each stroke stays in it once. A stroke the bridge sends again after the
     feed skipped it is added when it comes, so the lines are in the order they came, not by stroke."""
 
-    def __init__(self, sessions_dir: Path, started_ms: float, after: tuple[int, int] | None = None):
-        """`after` is the piece and newest stroke the stroke log before this one ended on (`earlier_piece`)."""
+    def __init__(self, sessions_dir: Path, started_ms: float, after: tuple[int, int] | None = None,
+                 feed: FeedWatch | None = None):
+        """`after` is the piece and newest stroke the stroke log before this one ended on (`earlier_piece`), and
+        `feed` what the hub's bridge feed has shown."""
         self.path = sessions_dir / f"{stamp(started_ms)}-hub-pm5.strokes.jsonl"
         logged = read_strokes(self.path) if self.path.exists() else []
         self._seen = {(s.session, s.stroke) for s in logged}
         self._count = len(logged)
-        self.gaps = StrokeGaps(self.path.name, after)
+        self.gaps = StrokeGaps(self.path.name, after, feed)
         for stroke in logged:
             self.gaps.took(stroke, quiet=True)
         if self.gaps.missing:
