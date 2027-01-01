@@ -89,7 +89,8 @@ the report never waits on MediaPipe. Form results are never sent to Slack.
 
 Each session is saved as `form/sessions/<time>-<source>.json`, with the pose
 track beside it as `.pose.csv`. They measure a person's body, so the folder is
-ignored by git and stays on this computer; the repository is public. The
+ignored by git and stays on this computer; the repository is public. The hub shows a row's worst strokes only
+to a coach holding a private link (Coach page section). The
 session links to the nearest row logged in `rows.txt` on the same day.
 
 ## The rules
@@ -282,6 +283,32 @@ the first hub start with reviews; older rows are reviewed by hand) and none of i
 `.spool`. `row form review ROW [--footage video|skeleton|none]` rebuilds one row by hand, keeping clips
 already cut. The skeleton's 3D body uses the rig file as the latest placed row left it, so an older row's may
 stand a little off if the cameras moved since.
+
+## Coach page (`row form coach`)
+
+The hub serves a coach's page at `/coach/<link>` on its tailnet HTTPS port and on 127.0.0.1:8767, in the back
+page's dark look. It lists the reviewed rows filmed since the link was made, newest first; for the picked row,
+its 12 worst strokes ranked by fault with the failed checks named; for the picked stroke, the two clips side by
+side (`--review video`) or stick figures with the back line and the 3D body (`--review skeleton`), the checks,
+the PM5 numbers beside the row's median, and a note box. Notes append to `sessions/coach/notes.jsonl`. On day 14
+after a link's first visit the page asks the coach once, until answered, whether they would use it with their
+athletes and what they would pay a month; the answer goes to `sessions/coach/asks.jsonl`.
+
+```
+row form coach link NAME     # a new link: 128-bit random token, 30 days; the URL is shown once
+row form coach revoke NAME   # ends it
+row form coach list          # names, states and dates (no tokens: only their hashes are kept)
+```
+
+Links live in `sessions/coach/links.json` (mode 600, SHA-256 of each token). A new link for a name ends the
+older one. An unknown, revoked or expired link answers 404, as does a row filmed before the link or a clip the
+review does not name. Clips are sent with HTTP range requests, `Cache-Control: no-store` and no download control
+on the page; a screen recording cannot be stopped. Pages carry `no-referrer` and `noindex`.
+
+`/coach/you` (tailnet only: it answers 404 to a request carrying a proxy's forwarding headers, so a public proxy
+must not pass it) shows the rower each note under its stroke, new ones marked. `row` adds `Coach: N new notes`
+to the day's report until `/coach/you` is opened (`rowform/daily.py`, the marker is `sessions/coach/rower-seen.json`).
+A public route to `/coach/<link>` is a later part.
 
 ## Voice (`row form voice`)
 

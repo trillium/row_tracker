@@ -241,6 +241,38 @@ def cmd_review(args: argparse.Namespace) -> None:
     print("\n".join(made.lines()))
 
 
+def cmd_coach(args: argparse.Namespace) -> None:
+    from datetime import datetime
+
+    from .coach import store
+
+    sessions = Path(args.sessions_dir)
+    if args.action in ("link", "revoke") and not args.name:
+        raise SystemExit(f"row form coach {args.action} needs the coach's name")
+    try:
+        if args.action == "link":
+            token, link = store.make_link(sessions, args.name)
+            where = f"/coach/{token}"
+            try:
+                from .hub import TLS_PORT
+                from .hub.server import tailnet_name_and_ip
+
+                where = f"https://{tailnet_name_and_ip()[0]}:{TLS_PORT}{where}"
+            except Exception:  # no tailscale here: the path alone, to put after the hub's address
+                pass
+            print(f"{where}\nfor {link['name']}, good until {datetime.fromtimestamp(link['expires_at']):%Y-%m-%d}. "
+                  "This is the only time the link is shown.")
+        elif args.action == "revoke":
+            print(f"ended {store.revoke(sessions, args.name)} link(s) named {args.name}")
+        else:
+            for l in store.listing(sessions):
+                when = lambda t: "never" if not t else datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+                print(f"{l['name']:<20} {l['state']:<8} made {when(l['created_at'])} expires {when(l['expires_at'])} "
+                      f"first visit {when(l['first_visit'])}")
+    except store.CoachError as exc:
+        raise SystemExit(str(exc))
+
+
 def cmd_voice(args: argparse.Namespace) -> None:
     import socket
 
@@ -509,6 +541,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "skeleton: their bodies as points at 30 a second; none: the ranking only")
     rv.set_defaults(func=cmd_review)
 
+    co = sub.add_parser("coach", help="private links to the coach review page (/coach/<link> on the hub)")
+    co.add_argument("action", choices=["link", "revoke", "list"], help="link: a new 30-day link; revoke: end it")
+    co.add_argument("name", nargs="?", help="the coach's name, for link and revoke")
+    co.set_defaults(func=cmd_coach)
+
     vo = sub.add_parser("voice", help="a kept row's video with its sound rebuilt from the Talon and Handy recordings")
     vo.add_argument("row", help="the row's stamp (20261223T153559) or one of its videos'")
     which = vo.add_mutually_exclusive_group()
@@ -552,7 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "review", "clip", "clip-outline", "voice", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "review", "coach", "clip", "clip-outline", "voice", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Rowing form review</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #111; color: #eee; }
+  main { max-width: 1080px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; color: #ccc; }
+  p.lead { color: #aaa; margin: 0 0 12px; }
+  .muted { color: #aaa; font-size: 14px; }
+  .rows { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid #555; background: #222; color: #eee; cursor: pointer; }
+  button[aria-pressed="true"], button.on { background: #2e6b45; border-color: #6fdc8c; }
+  button:disabled { opacity: .5; cursor: default; }
+  .layout { display: grid; grid-template-columns: minmax(230px, 300px) 1fr; gap: 16px; align-items: start; }
+  .strokes { display: flex; flex-direction: column; gap: 6px; }
+  .strokes button { text-align: left; }
+  .strokes small { display: block; color: #bbb; font-size: 13px; margin-top: 2px; }
+  .picked { padding-top: 0; }
+  .clips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .clips.one { grid-template-columns: 1fr; }
+  .clips figure, .clips canvas { margin: 0; width: 100%; background: #000; border-radius: 4px; }
+  figcaption { color: #aaa; font-size: 13px; margin-top: 4px; }
+  video { width: 100%; display: block; background: #000; border-radius: 4px; }
+  .controls { display: flex; gap: 8px; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+  .controls input[type=range] { flex: 1; min-width: 140px; }
+  table { border-collapse: collapse; margin: 6px 0; }
+  th, td { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid #2a2a2a; font-weight: normal; }
+  th { color: #aaa; }
+  .fail { color: #ff8a80; } .pass { color: #6fdc8c; } .skip { color: #888; }
+  textarea, input[type=text] { font: inherit; background: #1b1b1b; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 8px; width: 100%; box-sizing: border-box; }
+  .note { border-left: 3px solid #2e6b45; padding: 2px 10px; margin: 8px 0; white-space: pre-wrap; }
+  .ask { border: 1px solid #6fdc8c; border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .ask label { display: block; margin: 8px 0 4px; }
+  .saved { color: #6fdc8c; font-size: 13px; min-height: 1.2em; } .saved.bad { color: #ff8a80; }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .clips { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Rowing form review</h1>
+  <p class="lead" id="lead">Loading…</p>
+  <div id="ask"></div>
+  <div class="rows" id="rows"></div>
+  <div id="row"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const base = location.pathname.replace(/\/+$/, '');
+const day = (s) => new Date(s * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+}
+const num = (v, d = 1) => (v === null || v === undefined) ? '–' : Number(v).toFixed(d);
+const split = (s) => { if (s === null || s === undefined) return '–'; const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`; };
+async function get(path) { const r = await fetch(base + path); if (!r.ok) throw new Error(await r.text() || r.status); return r.json(); }
+async function post(path, body) {
+  const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text() || r.status);
+  return r.json();
+}
+
+function askView() {
+  const saved = el('div', { class: 'saved' });
+  const pay = el('input', { type: 'text', maxlength: 1000, placeholder: 'For example: 20 dollars a month for 10 athletes, or nothing' });
+  const group = el('div', {}, ...['yes', 'maybe', 'no'].map((v) =>
+    el('label', {}, el('input', { type: 'radio', name: 'use', value: v }), ' ' + v[0].toUpperCase() + v.slice(1))));
+  const send = el('button', { type: 'button' }, 'Send my answers');
+  send.onclick = async () => {
+    const use = group.querySelector('input:checked');
+    if (!use) { saved.className = 'saved bad'; saved.textContent = 'Choose yes, maybe or no first.'; return; }
+    try {
+      await post('/api/ask', { would_use: use.value, would_pay_a_month: pay.value });
+      $('ask').replaceChildren(el('p', { class: 'saved' }, 'Thank you: your answers are saved.'));
+    } catch (e) { saved.className = 'saved bad'; saved.textContent = 'Not saved: ' + e.message; }
+  };
+  return el('section', { class: 'ask' }, el('h2', {}, 'Two questions, after two weeks'),
+    el('label', {}, 'Would you use this with your athletes?'), group,
+    el('label', {}, 'What would you pay a month for it?'), pay, el('p', {}, send), saved);
+}
+
+// -- the picked stroke's footage ------------------------------------------------------------------
+function videoPair(row, s) {
+  const views = s.footage.views;
+  const vids = views.map((v) => {
+    const e = el('video', { src: `${base}/clip/${row}/${s.number}/${v}`, preload: 'auto', muted: '', playsinline: '',
+      controlsList: 'nodownload noplaybackrate', disablePictureInPicture: '', disableRemotePlayback: '' });
+    e.muted = true; e.addEventListener('contextmenu', (ev) => ev.preventDefault());
+    return e;
+  });
+  const names = { side: 'Side', front45: 'Front, 45 degrees' };
+  const grid = el('div', { class: 'clips' + (vids.length === 1 ? ' one' : '') },
+    ...vids.map((e, i) => el('figure', {}, e, el('figcaption', {}, names[views[i]]))));
+  const play = el('button', { type: 'button' }, 'Play');
+  const slider = el('input', { type: 'range', min: 0, max: 1000, value: 0 });
+  const rates = [0.25, 0.5, 1].map((r) => { const b = el('button', { type: 'button', 'aria-pressed': String(r === 0.5) }, r + '×'); b.onclick = () => { vids.forEach((v) => v.playbackRate = r); rates.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }; return b; });
+  vids.forEach((v) => v.playbackRate = 0.5);
+  play.onclick = () => { if (vids[0].paused) { vids.forEach((v) => v.play()); play.textContent = 'Pause'; } else { vids.forEach((v) => v.pause()); play.textContent = 'Play'; } };
+  vids[0].addEventListener('timeupdate', () => { if (vids[0].duration) slider.value = 1000 * vids[0].currentTime / vids[0].duration; vids.slice(1).forEach((v) => { if (Math.abs(v.currentTime - vids[0].currentTime) > 0.08) v.currentTime = vids[0].currentTime; }); });
+  vids[0].addEventListener('ended', () => { play.textContent = 'Play'; vids.forEach((v) => v.pause()); });
+  slider.oninput = () => vids.forEach((v) => { v.pause(); v.currentTime = v.duration * slider.value / 1000; play.textContent = 'Play'; });
+  return el('div', {}, grid, el('div', { class: 'controls' }, play, slider, ...rates));
+}
+
+const BONES = [['shoulder', 'elbow'], ['elbow', 'wrist'], ['shoulder', 'hip'], ['hip', 'knee'], ['knee', 'ankle'], ['ankle', 'heel'], ['heel', 'foot_index']];
+function bonesOf(names, pts, draw) {
+  for (const side of ['left', 'right']) for (const [a, b] of BONES) {
+    const pa = pts[names.indexOf(`${side}_${a}`)], pb = pts[names.indexOf(`${side}_${b}`)];
+    if (pa && pb) draw(pa, pb, side);
+  }
+}
+function fit(points, w, h, pad = 24) {
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = Math.min((w - 2 * pad) / Math.max(x1 - x0, 1e-6), (h - 2 * pad) / Math.max(y1 - y0, 1e-6));
+  return (p) => [pad + (p[0] - x0) * k + ((w - 2 * pad) - (x1 - x0) * k) / 2, pad + (p[1] - y0) * k + ((h - 2 * pad) - (y1 - y0) * k) / 2];
+}
+function figure2d(data, key, withSpine) {
+  const canvas = el('canvas', { width: 480, height: 360 });
+  const all = data[key].filter(Boolean).flat().filter(Boolean);
+  const map = all.length ? fit(all, 480, 360) : null;
+  return { canvas, draw(i) {
+    const g = canvas.getContext('2d'); g.clearRect(0, 0, 480, 360);
+    const f = data[key][i]; if (!f || !map) return;
+    g.lineWidth = 3; g.lineCap = 'round';
+    bonesOf(data.joints, f, (a, b, side) => { g.strokeStyle = side === 'left' ? '#7fb5ff' : '#ffd479'; const A = map(a), B = map(b); g.beginPath(); g.moveTo(...A); g.lineTo(...B); g.stroke(); });
+    const sp = withSpine && data.spine[i];
+    if (sp) { g.strokeStyle = '#6fdc8c'; g.lineWidth = 4; g.beginPath(); sp.forEach((p, n) => { const P = map(p); n ? g.lineTo(...P) : g.moveTo(...P); }); g.stroke(); }
+  } };
+}
+function figure3d(data) {
+  const canvas = el('canvas', { width: 480, height: 360 });
+  let yaw = 0.6;
+  const frames = data.body3d.frames;
+  const project = (p) => { const f = p[0], l = p[1], u = p[2]; return [f * Math.cos(yaw) + l * Math.sin(yaw), u]; };
+  const all = frames.filter(Boolean).flatMap((fr) => Object.values(fr).flatMap((p) => [project(p)]));
+  let map = all.length ? fit(all, 480, 360) : null;
+  let index = 0;
+  const draw = (i) => {
+    index = i;
+    const g = canvas.getContext('2d'); g.clearRect(0, 0, 480, 360);
+    const fr = frames[i]; if (!fr) return;
+    map = fit(frames.filter(Boolean).flatMap((x) => Object.values(x).map(project)), 480, 360);
+    g.lineCap = 'round'; g.lineWidth = 3;
+    const at = (n) => fr[n] ? map(project(fr[n])) : null;
+    for (const side of ['left', 'right']) for (const [a, b] of BONES) {
+      const A = at(`${side}_${a}`), B = at(`${side}_${b}`);
+      if (A && B) { g.strokeStyle = side === 'left' ? '#7fb5ff' : '#ffd479'; g.beginPath(); g.moveTo(...A); g.lineTo(...B); g.stroke(); }
+    }
+    const mid = (a, b) => fr[a] && fr[b] ? [0, 1, 2].map((k) => (fr[a][k] + fr[b][k]) / 2) : null;
+    const hip = mid('left_hip', 'right_hip'), sh = mid('left_shoulder', 'right_shoulder');
+    if (hip && sh) { g.strokeStyle = '#6fdc8c'; g.lineWidth = 5; g.beginPath(); g.moveTo(...map(project(hip))); g.lineTo(...map(project(sh))); g.stroke(); }
+  };
+  canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); canvas.dataset.x = e.clientX; });
+  canvas.addEventListener('pointermove', (e) => { if (canvas.dataset.x === undefined || !canvas.hasPointerCapture(e.pointerId)) return; yaw += (e.clientX - Number(canvas.dataset.x)) / 120; canvas.dataset.x = e.clientX; draw(index); });
+  canvas.addEventListener('pointerup', () => { delete canvas.dataset.x; });
+  return { canvas, draw };
+}
+async function skeletonPlayer(row, s) {
+  const data = await get(`/skeleton/${row}/${s.number}`);
+  const figures = [figure2d(data, 'side_2d', true)];
+  if (data.front45_2d) figures.push(figure2d(data, 'front45_2d', false));
+  if (data.body3d) figures.push(figure3d(data));
+  const names = ['Side, with the back line', 'Front, 45 degrees', '3D body (drag to turn)'];
+  const grid = el('div', { class: 'clips' }, ...figures.map((f, i) => el('figure', {}, f.canvas, el('figcaption', {}, names[i]))));
+  const play = el('button', { type: 'button' }, 'Play');
+  const slider = el('input', { type: 'range', min: 0, max: data.side_2d.length - 1, value: 0 });
+  let timer = null, i = 0;
+  const show = (n) => { i = n; slider.value = n; figures.forEach((f) => f.draw(n)); };
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = 'Play'; };
+  play.onclick = () => { if (timer) return stop(); play.textContent = 'Pause'; timer = setInterval(() => { if (i >= data.side_2d.length - 1) { stop(); return; } show(i + 1); }, 1000 / data.fps * 2); };
+  slider.oninput = () => { stop(); show(Number(slider.value)); };
+  show(0);
+  return el('div', {}, grid, el('div', { class: 'controls' }, play, slider, el('span', { class: 'muted' }, 'half speed')));
+}
+
+// -- one row --------------------------------------------------------------------------------------
+function checksTable(s) {
+  return el('table', {}, ...s.checks.map((c) => el('tr', {}, el('td', {}, c.title), el('td', { class: c.status }, c.status))));
+}
+function pm5Table(s, median) {
+  const p = s.pm5 || {};
+  const rows = [['Split /500 m', split(p.split_s), split(median.split_s)], ['Rate (spm)', num(p.rate_spm, 0), num(median.rate_spm, 0)],
+    ['Drive (s)', num(p.drive_s, 2), num(median.drive_s, 2)], ['Recovery (s)', num(p.recovery_s, 2), num(median.recovery_s, 2)],
+    ['Drive length (m)', num(p.drive_length_m, 2), num(median.drive_length_m, 2)], ['Peak force (lbf)', num(p.peak_force_lbf, 0), num(median.peak_force_lbf, 0)],
+    ['Average force (lbf)', num(p.avg_force_lbf, 0), num(median.avg_force_lbf, 0)]];
+  const back = s.back_at_catch;
+  return el('div', {},
+    el('table', {}, el('tr', {}, el('th', {}, ''), el('th', {}, 'This stroke'), el('th', {}, "Row's median")),
+      ...rows.map((r) => el('tr', {}, ...r.map((c) => el('td', {}, c))))),
+    el('p', { class: 'muted' }, back.deg === null ? 'Back at the catch: not read.' :
+      `Back at the catch: ${num(back.deg, 0)}° (${back.source === 'live3d' ? 'live 3D' : 'side mask'}${back.rounded ? ', rounded' : ''}; positive is rounder). Hinge ${num(s.catch.hinge, 0)}°, neck ${num(s.catch.neck, 0)}° at the catch.`));
+}
+function noteBox(row, s, listEl) {
+  const text = el('textarea', { rows: 4, maxlength: 2000, placeholder: 'A note on this stroke for the rower' });
+  const saved = el('div', { class: 'saved' });
+  const send = el('button', { type: 'button' }, 'Save note');
+  send.onclick = async () => {
+    send.disabled = true; saved.className = 'saved'; saved.textContent = 'Saving…';
+    try {
+      const n = await post('/api/note', { row, stroke: s.number, text: text.value });
+      listEl.append(el('div', { class: 'note' }, n.text)); text.value = ''; saved.textContent = 'Saved.';
+    } catch (e) { saved.className = 'saved bad'; saved.textContent = 'Not saved: ' + e.message; }
+    send.disabled = false;
+  };
+  return el('div', {}, text, el('p', {}, send), saved);
+}
+async function showStroke(row, d, s, into) {
+  let footage;
+  if (s.footage.kind === 'video') footage = videoPair(row, s);
+  else if (s.footage.kind === 'skeleton') footage = await skeletonPlayer(row, s).catch((e) => el('p', { class: 'muted' }, 'No picture: ' + e.message));
+  else footage = el('p', { class: 'muted' }, 'No footage was kept for this stroke.');
+  const list = el('div', {}, ...s.notes.map((n) => el('div', { class: 'note' }, n.text)));
+  into.replaceChildren(
+    el('h2', { class: 'picked' }, `Stroke ${s.number}: ${s.failed.join(', ') || 'no failed checks'}`),
+    footage, el('h2', {}, 'Checks'), checksTable(s), el('h2', {}, 'PM5'), pm5Table(s, d.median),
+    el('h2', {}, 'Your notes on this stroke'), list, noteBox(row, s, list));
+}
+async function showRow(row) {
+  const d = await get(`/api/rows/${row}`);
+  const picked = el('div', {});
+  const buttons = d.worst_strokes.map((s) => {
+    const b = el('button', { type: 'button', 'aria-pressed': 'false' }, `${s.rank}. Stroke ${s.number}`,
+      el('small', {}, s.failed.join(', ') || 'no failed checks'));
+    b.onclick = () => { buttons.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); showStroke(row, d, s, picked); };
+    return b;
+  });
+  const head = el('p', { class: 'lead' }, `${day(d.t0)}: ${d.strokes} strokes, ${d.faulty} with a failed check. ` +
+    (buttons.length ? `The ${buttons.length} worst, most faults first:` : 'No stroke failed a check.'));
+  $('row').replaceChildren(head, el('div', { class: 'layout' }, el('div', { class: 'strokes' }, ...buttons), picked));
+  if (buttons.length) buttons[0].click();
+}
+async function load() {
+  try {
+    const d = await get('/api/rows');
+    $('lead').textContent = `Hello ${d.coach}. Rows filmed since your link was made, newest first. Your notes reach the rower.`;
+    if (d.ask) $('ask').replaceChildren(askView());
+    if (!d.rows.length) { $('rows').replaceChildren(el('p', { class: 'muted' }, 'No row has been reviewed yet. A row appears here some minutes after it ends.')); return; }
+    const buttons = d.rows.map((r) => {
+      const b = el('button', { type: 'button', 'aria-pressed': 'false' }, day(r.t0));
+      b.onclick = () => { buttons.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); showRow(r.row).catch((e) => $('row').replaceChildren(el('p', { class: 'saved bad' }, e.message))); };
+      return b;
+    });
+    $('rows').replaceChildren(...buttons);
+    buttons[0].click();
+  } catch (e) { $('lead').textContent = 'This page could not load: ' + e.message; }
+}
+load();
+</script>
+</body>
+</html>

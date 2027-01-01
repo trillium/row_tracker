@@ -55,13 +55,29 @@ def summary_line(sessions_dir: str | Path, day: str) -> str:
     return line
 
 
+def coach_line(sessions_dir: str | Path) -> str:
+    """'Coach: N new notes' for notes the rower has not opened yet, else ''. The store is loaded by path: this file
+    runs as a script with the system python3, where the package is not importable."""
+    import importlib.util
+
+    path = Path(__file__).with_name("coach") / "store.py"
+    try:
+        spec = importlib.util.spec_from_file_location("rowform_coach_store", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        n = module.new_note_count(sessions_dir)
+    except (OSError, ValueError, KeyError, AttributeError):
+        return ""
+    return f"Coach: {n} new note{'' if n == 1 else 's'}" if n else ""
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: daily.py SESSIONS_DIR YYYY-MM-DD", file=sys.stderr)
         return 2
-    line = summary_line(argv[0], argv[1])
-    if line:
-        print(line)
+    for line in (summary_line(argv[0], argv[1]), coach_line(argv[0])):
+        if line:
+            print(line)
     return 0
 
 
