@@ -253,6 +253,36 @@ where it differs from the room. `"anchor"` names the fixed part to follow (defau
 you never cover, such as the rear stand). `"still": [x0, y0, x1, y1]` names the corner when the default, top
 right, is not one you never enter.
 
+## Coach review (`row form review`)
+
+After a row is joined and its videos kept, the hub starts `row form review` for it (its own process, `nice 20`
+and in macOS's background band, waiting while any camera films) and it writes `sessions/<row>-hub-review.json`,
+`rowform-review/1`. Per counted stroke: its number and hub time; the ten checks' verdicts (`checks`, with the
+failed keys in `failed`; the 3D hip hinge is shown but not counted); `back_at_catch`, the back's bend at the
+catch in degrees, positive rounded, from the live 3D reading (`source` `live3d`) where the back watch was
+steady (`rowform.backwatch`) within 0.35 s of the catch, else the side re-score's mask curve (`mask`), rounded
+there when 8 degrees over the row's median catch; hinge and neck at the catch and finish; the PM5's split
+and rate (from the bridge's `~/.pm5-bridge/rowing.db`, read-only; null where it is not there), drive and
+recovery times, drive length, peak and average force and force-curve flags; and `video`, its seconds and
+picture numbers in each kept video (the front camera read at the row's learned offset). `fault` is the failed
+checks plus one for a rounded catch, and `worst` names the 12 strokes with the most (faulty ones only,
+ties by stroke number).
+
+The hub's `--review` picks what else is made, into `sessions/clips/review/` (git-ignored, excluded from Time
+Machine, never copied off the computer):
+
+| `--review` | makes |
+| --- | --- |
+| `video` (default) | `<row>-sNNN-<view>.mp4` for each worst stroke and each kept view: 3 seconds, H.264, 720p, from a quarter second before the catch |
+| `skeleton` | `<row>-sNNN-skeleton.json` (`rowform-skeleton/1`): both views' 2D points, the live spine's points and, where `sessions/rig-calibration.json` is the row's rig, the 3D body, all at 30 a second |
+| `none` | no review |
+
+A row is reviewed once its joined session has no review, it was joined after `sessions/.review-since` (written at
+the first hub start with reviews; older rows are reviewed by hand) and none of its streams is still in
+`.spool`. `row form review ROW [--footage video|skeleton|none]` rebuilds one row by hand, keeping clips
+already cut. The skeleton's 3D body uses the rig file as the latest placed row left it, so an older row's may
+stand a little off if the cameras moved since.
+
 ## Voice (`row form voice`)
 
 The cameras record no sound, but Talon and Handy on the MacBook keep what they heard through the same microphone.
@@ -533,8 +563,8 @@ row form reread              # read kept rows again with the slow models (overni
   `--keep week` keeps it 7 days, `--keep all` keeps it. A stream whose re-score, export
   or keep job failed, or that a restart interrupted, is kept and tried again when the
   hub next starts. All of it stays out of git, and the footage never leaves the
-  hub's computer: `sessions/video` is excluded from Time Machine (`tmutil addexclusion`,
-  which the hub runs at each start).
+  hub's computer: `sessions/video` and `sessions/clips/review` are excluded from Time Machine
+  (`tmutil addexclusion`, which the hub runs at each start).
   After the side view's re-score the hub keeps each stroke's posture, its
   neck read again by RTMPose (Posture above), in
   `<time>-hub-side.posture.json`, where the row's joined session takes it

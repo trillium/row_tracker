@@ -397,14 +397,18 @@ def clear_parts(sessions_dir: Path) -> list[Path]:
     return gone
 
 
-def exclude_from_backup(sessions_dir: Path) -> bool:
-    """Time Machine skips the footage folder; it never leaves the computer. Sticky: the mark is on the folder."""
-    folder = video_dir(sessions_dir)
+def exclude_folder(folder: Path) -> bool:
+    """Time Machine skips a folder of footage or of what was cut from it; it never leaves the computer. Sticky:
+    the mark is on the folder."""
     folder.mkdir(parents=True, exist_ok=True)
     tmutil = shutil.which("tmutil")
     if tmutil is None:
         return False
     return subprocess.run([tmutil, "addexclusion", str(folder)], capture_output=True, timeout=30).returncode == 0
+
+
+def exclude_from_backup(sessions_dir: Path) -> bool:
+    return exclude_folder(video_dir(sessions_dir))
 
 
 def kept_videos(sessions_dir: Path) -> list[Path]:

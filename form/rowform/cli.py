@@ -224,6 +224,23 @@ def cmd_clip(args: argparse.Namespace) -> None:
     print("\n".join(made.lines()))
 
 
+def cmd_review(args: argparse.Namespace) -> None:
+    import cv2
+
+    from .clip.footage import ClipError
+    from .review import job
+    from .review.files import ReviewError
+
+    # The lowest priority: a row being filmed comes first. Set, not added: macOS refuses os.nice at 20.
+    os.setpriority(os.PRIO_PROCESS, 0, 20)
+    cv2.setNumThreads(2)
+    try:
+        made = job.make(Path(args.sessions_dir), args.row, args.footage)
+    except (ReviewError, ClipError) as exc:
+        raise SystemExit(str(exc))
+    print("\n".join(made.lines()))
+
+
 def cmd_voice(args: argparse.Namespace) -> None:
     import socket
 
@@ -297,7 +314,7 @@ def cmd_hub(args: argparse.Namespace) -> None:
 
         voice = gather.start_gather if socket.gethostname().split(".")[0] == HOST else None
         hub = server.Hub(sessions, keep=args.keep, camera_url=None if args.no_verdicts else args.camera_url,
-                         voice=voice)
+                         voice=voice, review=args.review)
         try:
             asyncio.run(server.serve(hub, args.bridge, args.port, args.tls_port, args.local_only))
         except KeyboardInterrupt:
@@ -485,6 +502,13 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--room-too", action="store_true", help="also write the removed room alone")
     cl.set_defaults(func=cmd_clip)
 
+    rv = sub.add_parser("review", help="rank a joined row's strokes by fault for a coach and cut clips of the worst")
+    rv.add_argument("row", help="the row's stamp (20261227T130443) or its joined session")
+    rv.add_argument("--footage", default="video", choices=["video", "skeleton", "none"],
+                    help="video: 3-second clips of the 12 worst strokes from each kept video (default); "
+                         "skeleton: their bodies as points at 30 a second; none: the ranking only")
+    rv.set_defaults(func=cmd_review)
+
     vo = sub.add_parser("voice", help="a kept row's video with its sound rebuilt from the Talon and Handy recordings")
     vo.add_argument("row", help="the row's stamp (20261223T153559) or one of its videos'")
     which = vo.add_mutually_exclusive_group()
@@ -511,6 +535,10 @@ def build_parser() -> argparse.ArgumentParser:
     hb.add_argument("--keep", default="compressed", choices=["none", "week", "all", "compressed"],
                     help="video after the re-score: compressed (default) keeps a small checked copy and deletes the "
                          "spool, none deletes it after the export, week keeps the spool 7 days, all keeps it")
+    hb.add_argument("--review", default="video", choices=["video", "skeleton", "none"],
+                    help="after a row is joined and kept, rank its strokes (sessions/<row>-hub-review.json) and cut "
+                         "3-second clips of the 12 worst from each kept video (video, default) or save their bodies "
+                         "as points (skeleton); none writes no review")
     hb.add_argument("--port", type=int, default=LOCAL_PORT, help="loopback port (default 8767)")
     hb.add_argument("--tls-port", type=int, default=TLS_PORT, help="HTTPS port on the tailnet address (default 8766)")
     hb.add_argument("--bridge", default=BRIDGE_FEED, help="the bridge feed that says the PM5 is connected")
@@ -524,7 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "clip", "clip-outline", "voice", "-h", "--help"}
+    commands = {"video", "live", "track", "report", "today", "hub", "join", "export", "keep", "reread", "review", "clip", "clip-outline", "voice", "-h", "--help"}
     # `row form clip.mp4` is short for `row form video clip.mp4`.
     first = next((i for i, a in enumerate(argv) if not a.startswith("--")
                   and (i == 0 or argv[i - 1] not in ("--sessions-dir", "--rows-file"))), None)

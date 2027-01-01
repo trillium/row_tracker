@@ -74,6 +74,18 @@ def rower_axes(rig: Rig) -> np.ndarray:
     return rig.axes[:, [0, 2, 1]].T
 
 
+def paired_joints(fitted: dict) -> dict[str, np.ndarray]:
+    """`fit_pairs`' result as joint name -> (N, 3) in the rower's axes f, l, u, NaN where not placed; the pair's
+    left joint is its middle plus half its width, the right its middle minus."""
+    placed = {}
+    for joint, (at, ok, _) in fitted.items():
+        for half, sign in (("left", 1.0), ("right", -1.0)):
+            name = f"{half}_{joint}"
+            if name in PREVIEW_JOINTS:
+                placed[name] = np.where(ok[:, None], np.stack([at[:, 0], at[:, 3] + sign * at[:, 2], at[:, 1]], 1), np.nan)
+    return placed
+
+
 def live_body(rig: Rig | None, side: PoseTrack | None, front: PoseTrack | None,
               offset_s: float | None) -> LiveBody | None:
     """The newest moment both views saw, from the last `WINDOW_S` of the side and front-left views.
@@ -94,12 +106,7 @@ def live_body(rig: Rig | None, side: PoseTrack | None, front: PoseTrack | None,
         met = triangulate(rig, newest, front, lag)
     except RigMismatch:  # the pictures' size changed since the rig was worked out
         return LiveBody(LEARNING)
-    placed = {}  # joint name -> (N, 3) in the rower's axes f, l, u, NaN where not placed
-    for joint, (at, ok, _) in fitted.items():
-        for half, sign in (("left", 1.0), ("right", -1.0)):
-            name = f"{half}_{joint}"
-            if name in PREVIEW_JOINTS:
-                placed[name] = np.where(ok[:, None], np.stack([at[:, 0], at[:, 3] + sign * at[:, 2], at[:, 1]], 1), np.nan)
+    placed = paired_joints(fitted)
     nose = JOINT_NAMES.index("nose")
     with np.errstate(invalid="ignore"):
         placed["nose"] = np.where((met.epi_px[:, nose] <= MAX_EPI_PX)[:, None],
