@@ -39,7 +39,7 @@ from .body3d import WINDOW_S as BODY_WINDOW_S, live_body
 from .clock import ClockSync
 from .export import start_export, unexported
 from .link import MAX_POST_BYTES, PostLink, messages
-from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_from_backup, ready,
+from .keep import (FLOOR_BYTES, archive_status, clear_parts, enforce_floor, exclude_folder, exclude_from_backup, ready,
                    start_keep, to_keep)
 from .gaps import FeedWatch
 from .gate import BridgeWatcher, CaptureGate
@@ -49,6 +49,8 @@ from ..voice import gather as voice
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
 from .resume import Unfinished, unfinished
+from ..review import clips as review_clips, job as review_job
+from ..review.job import start_review
 from .rowjoin import JoinJob, StrokeLog, earlier_piece, put_camera, run_join
 from .spool import KEEP_CHOICES, Paths, apply_retention, stamp, write_meta
 from .video import FrameDecoder
@@ -132,13 +134,19 @@ class Hub:
     def __init__(self, sessions_dir: Path, keep: str = "none", gate: CaptureGate | None = None,
                  recording_factory=Recording, rescorer=start_rescore, camera_url: str | None = CAMERA_URL,
                  place_try_s: float = PLACE_TRY_S, placer: Executor | None = None, exporter=start_export, keeper=start_keep,
-                 floor_bytes: int = FLOOR_BYTES, voice=None):
+                 floor_bytes: int = FLOOR_BYTES, voice=None, review: str = "video", reviewer=start_review):
         if keep not in KEEP_CHOICES:
             raise ValueError(f"keep must be one of {KEEP_CHOICES}")
         self.sessions_dir, self.keep = Path(sessions_dir), keep
         self.gate = gate or CaptureGate()
         self._recording_factory, self._rescorer, self._exporter = recording_factory, rescorer, exporter
         self._keeper, self.floor_bytes = keeper, floor_bytes
+        if review not in review_job.FOOTAGE:
+            raise ValueError(f"review must be one of {review_job.FOOTAGE}")
+        self.review, self._reviewer = review, reviewer
+        self._review_wake = asyncio.Event()  # a row may be ready for its review: a start, or a keep job ended
+        self.review_running: str | None = None
+        self._review_since = 0.0
         self._voice = voice  # starts the copy of a row's recordings (rowform.voice.gather); None where there is no one to ask
         self.voice_every_s = VOICE_EVERY_S
         self._voice_due = time.monotonic() + VOICE_AFTER_S  # a row a restart found uncopied goes first
@@ -218,12 +226,18 @@ class Hub:
             for meta_path in to_keep(self.sessions_dir):
                 if meta_path not in self._awaiting_join:
                     self._queue_keep(meta_path)
+        if self.review != "none":
+            if not exclude_folder(review_clips.review_dir(self.sessions_dir)):
+                log.warning("could not exclude %s from Time Machine", review_clips.review_dir(self.sessions_dir))
+            self._review_since = review_job.review_since(self.sessions_dir)
+            self._review_wake.set()
         apply_retention(self.sessions_dir, self.keep)
         self._saved_rig = self._load_rig()  # what the pages show of where they stand until a row places them
         self._tasks = [asyncio.create_task(self._drain_loop()), asyncio.create_task(self._rescore_loop()),
                        asyncio.create_task(self._export_loop()), asyncio.create_task(self._keep_loop()), asyncio.create_task(self._page_loop()),
                        asyncio.create_task(self._verdict_loop()), asyncio.create_task(self._place_loop()),
-                       asyncio.create_task(self._link_loop()), asyncio.create_task(self._body_loop())]
+                       asyncio.create_task(self._link_loop()), asyncio.create_task(self._body_loop()),
+                       asyncio.create_task(self._review_loop())]
         if self._voice is not None:
             self._tasks.append(asyncio.create_task(self._voice_loop()))
 
@@ -583,6 +597,7 @@ class Hub:
                             write_meta(Paths.from_meta(self.sessions_dir, kept), join="done")
                         self._awaiting_join.discard(kept)
                         self._queue_keep(kept)
+                    self._review_wake.set()
                     continue
                 try:
                     proc = self._rescorer(meta_path, self.sessions_dir, self.keep)
@@ -689,6 +704,48 @@ class Hub:
                 self.keep_running = None
                 self._keep_queued.discard(meta_path)
                 self._video_read = None
+                self._review_wake.set()
+
+    async def _review_loop(self) -> None:
+        """One review at a time, each its own background process (rowform.review.job). A row is due once it is
+        joined and its videos are kept; the process waits for the cameras by itself, so this loop only starts and
+        watches it. A failed review is tried again at the next start."""
+        loop = asyncio.get_running_loop()
+        failed: set[str] = set()
+        while True:
+            await self._review_wake.wait()
+            self._review_wake.clear()
+            if self.review == "none":
+                continue
+            try:
+                todo = [r for r in review_job.due(self.sessions_dir, self._review_since, self.keep == "compressed")
+                        if r not in failed]
+            except OSError:
+                log.exception("could not look for rows to review")
+                continue
+            for row in todo:
+                self.review_running = row
+                try:
+                    footage = self.review if self.keep == "compressed" else "none"
+                    proc = self._reviewer(self.sessions_dir, row, footage)
+                    try:
+                        while (code := proc.poll()) is None:
+                            await asyncio.sleep(self.export_poll_s)
+                    except asyncio.CancelledError:  # the hub stops: the restart reviews the row again
+                        proc.terminate()
+                        raise
+                    if code:
+                        failed.add(row)
+                        log.error("the review of %s failed (exit %s); tried again at the next start", row, code)
+                    else:
+                        log.info("reviewed %s", row)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    failed.add(row)
+                    log.exception("the review of %s could not start", row)
+                finally:
+                    self.review_running = None
 
     def video_status(self) -> dict:
         """The /api/status video block, read from disk at most every few seconds."""

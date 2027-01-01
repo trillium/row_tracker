@@ -77,6 +77,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - `row form clip` (`form/rowform/clip/`) makes a room-removed video of a kept row, on m1studio1 only (README's
   Clips section). The matting weights are GPL-3.0: downloaded and hash-checked at first run, never committed.
 
+- `row form review` (`form/rowform/review/`, README's Coach review section) ranks a kept row's strokes by fault
+  into `sessions/<row>-hub-review.json` and cuts clips of the 12 worst from `sessions/video` into
+  `sessions/clips/review/`, on m1studio1 only; never commit or post them, or copy the footage to another computer.
+
 ## Maintaining this file
 
 Keep this file for knowledge useful to almost every future agent session in this project.
