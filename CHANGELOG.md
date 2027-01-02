@@ -1,5 +1,23 @@
 # row_tracker — Changelog
 
+## 2027-01-01 — the hub serves a private coach review page
+
+Files: form/rowform/coach/, form/rowform/hub/server.py, form/rowform/cli.py, form/rowform/daily.py,
+form/tests/test_coach.py, form/README.md, AGENTS.md, CHANGELOG.md
+
+`/coach/<link>` on the hub's tailnet HTTPS port and 127.0.0.1:8767 shows a coach the reviewed rows filmed since their
+link was made, newest first: each row's 12 worst strokes ranked by fault with the failed checks named, the picked
+stroke's two clips side by side (or stick figures and the 3D body with its back line, where the review kept
+skeletons), its checks, its PM5 numbers beside the row's median and a note box. Notes append to
+`sessions/coach/notes.jsonl`; `/coach/you` (tailnet only) shows the rower each one under its stroke and the `row`
+report adds `Coach: N new notes` until it is opened. Fourteen days after a link's first visit the page asks the coach
+once whether they would use it and what they would pay a month; answers go to `sessions/coach/asks.jsonl`.
+
+`row form coach link NAME` makes a link of a 128-bit random token that expires after 30 days (only its hash is
+kept), `row form coach revoke NAME` ends it, `row form coach list` shows them. Clips are sent with range requests and
+`Cache-Control: no-store` and the page has no download control. AGENTS.md now says form data is shown only to a coach
+through a private link. The public route to these pages is a later part.
+
 ## 2026-12-31 — the hub no longer asks the bridge for a first stroke it never made
 
 Files: form/rowform/hub/gaps.py, form/rowform/hub/rowjoin.py, form/rowform/hub/server.py,

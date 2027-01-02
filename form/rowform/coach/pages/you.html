@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Coach notes</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 15px system-ui, sans-serif; background: #111; color: #eee; }
+  main { max-width: 760px; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 22px 0 8px; color: #ccc; }
+  h3 { font-size: 15px; margin: 14px 0 4px; }
+  p.lead, .muted { color: #aaa; }
+  .note { border-left: 3px solid #555; padding: 2px 10px; margin: 8px 0; white-space: pre-wrap; }
+  .note.new { border-left-color: #6fdc8c; }
+  .note small { display: block; color: #aaa; }
+  .tag { color: #6fdc8c; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Coach notes</h1>
+  <p class="lead" id="lead">Loading…</p>
+  <div id="rows"></div>
+</main>
+<script>
+const day = (s) => new Date(s * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+}
+fetch('/coach/you/api').then((r) => r.json()).then((d) => {
+  document.getElementById('lead').textContent = d.rows.length
+    ? `${d.new} new note${d.new === 1 ? '' : 's'} since you last looked. Each sits under the stroke it is about.` : 'No coach has written a note yet.';
+  document.getElementById('rows').replaceChildren(...d.rows.map((r) => el('section', {}, el('h2', {}, r.recorded_at.replace('T', ' ').slice(0, 16)),
+    ...r.strokes.map((s) => el('div', {}, el('h3', {}, `Stroke ${s.number}`, s.failed.length ? el('span', { class: 'muted' }, ': ' + s.failed.join(', ')) : ''),
+      ...s.notes.map((n) => el('div', { class: 'note' + (n.new ? ' new' : '') }, el('small', {}, `${n.coach}, ${day(n.at)}`, n.new ? el('span', { class: 'tag' }, ' new') : ''), n.text)))))));
+}).catch((e) => { document.getElementById('lead').textContent = 'Could not load: ' + e.message; });
+</script>
+</body>
+</html>

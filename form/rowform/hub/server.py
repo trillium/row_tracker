@@ -49,6 +49,7 @@ from ..voice import gather as voice
 from .pipeline import HUB_MODELS, Recording, page_landmarks, pending, preview_pose, start_rescore
 from .protocol import H264_KEY, JPEG, VIEWS, ProtocolError, unpack
 from .resume import Unfinished, unfinished
+from ..coach.web import CoachPages
 from ..review import clips as review_clips, job as review_job
 from ..review.job import start_review
 from .rowjoin import JoinJob, StrokeLog, earlier_piece, put_camera, run_join
@@ -1303,6 +1304,7 @@ class Hub:
         app.router.add_get("/pose/{version}/{name}", self.pose_asset)
         app.router.add_get("/back", self.back_page)
         app.router.add_get("/back/gif/{name}", self.moment_gif)
+        CoachPages(self.sessions_dir).add_routes(app)
         app.router.add_get("/api/moments", self.moments_list)
         app.router.add_post("/api/moments/answer", self.moment_answer)
         return app
